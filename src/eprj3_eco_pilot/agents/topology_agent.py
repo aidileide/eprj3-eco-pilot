@@ -13,6 +13,7 @@ from eprj3_eco_pilot.graph import (
 )
 from eprj3_eco_pilot.models import BomAuditReport, ConstraintLock, ImpactAnalysis, ProjectModel
 from eprj3_eco_pilot.parser import load_project
+from eprj3_eco_pilot.signoff import SignoffReport, run_hardware_signoff
 
 EventCallback = Callable[[AgentEvent], None]
 
@@ -47,7 +48,7 @@ class TopologyImpactAgent:
         self,
         request: EcoRequest,
         emit: EventCallback | None = None,
-    ) -> tuple[ProjectModel, ImpactAnalysis, BomAuditReport, ConstraintLock]:
+    ) -> tuple[ProjectModel, ImpactAnalysis, BomAuditReport, ConstraintLock, SignoffReport]:
         def log(phase: str, status: str, message: str, **payload: object) -> None:
             if emit:
                 emit(AgentEvent(agent="topology", phase=phase, status=status, message=message, payload=dict(payload)))
@@ -77,6 +78,16 @@ class TopologyImpactAgent:
             ignore_power_nets=True,
         )
         bom_report = audit_bom_and_supply_chain(project)
+        signoff_before = run_hardware_signoff(project)
+
+        inst_lower = request.instruction.lower()
+        is_heal_mode = any(
+            kw in inst_lower for kw in ("排雷", "自愈", "急救", "降本", "平替", "基础库", "heal", "rescue", "signoff")
+        )
+        is_unsafe_move = bool(
+            re.search(r"(?:移动|平移|挪动|move)\s*([A-Za-z]{1,4}\d{1,3}).*?([+-]?\d+(?:\.\d+)?)\s*mil", request.instruction, re.I)
+            or re.search(r"(?:缩窄|缩放|调整|resize).*?板框.*?([+-]?\d+(?:\.\d+)?)\s*mil", request.instruction, re.I)
+        )
 
         if request.locked_designators is not None:
             lock = ConstraintLock(
@@ -84,9 +95,30 @@ class TopologyImpactAgent:
                 locked_designators=sorted(set(request.locked_designators)),
                 tolerance_mil=0.001,
             )
+        elif is_heal_mode and not is_unsafe_move:
+            # 投产排雷与基础库替料属于纯原理图/BOM 自愈：锁死全板全部 PCB 封装物理位姿（0.00 mil 零漂移）
+            all_pcb = sorted({c.designator for c in project.pcb_components if c.designator})
+            lock = ConstraintLock(
+                lock_board_outline=request.lock_board_outline,
+                locked_designators=all_pcb,
+                tolerance_mil=0.001,
+            )
         else:
             lock = suggest_constraint_locks(project, impact, lock_untouched=True)
             lock.lock_board_outline = request.lock_board_outline
+
+        log(
+            "signoff_scan",
+            "info" if signoff_before.critical_count == 0 else "started",
+            (
+                f"投产前排雷体检完成：健康分 {signoff_before.health_score}/100，"
+                f"DRC 漏报致命雷 {signoff_before.critical_count} 项，"
+                f"可无损平替节省 SMT 换料费 ¥{signoff_before.total_potential_savings_rmb:.0f}。"
+            ),
+            health_score=signoff_before.health_score,
+            critical_count=signoff_before.critical_count,
+            potential_savings_rmb=signoff_before.total_potential_savings_rmb,
+        )
 
         log(
             "lock_and_bom",
@@ -105,4 +137,4 @@ class TopologyImpactAgent:
             bom_unique=bom_report.unique_parts,
             bom_ext_fee=bom_report.estimated_extended_fee_rmb,
         )
-        return project, impact, bom_report, lock
+        return project, impact, bom_report, lock, signoff_before

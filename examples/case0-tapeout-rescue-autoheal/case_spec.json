@@ -1,0 +1,20 @@
+{
+  "case_id": "case0-tapeout-rescue-autoheal",
+  "order": 0,
+  "title": "Case 0 (旗舰): 投产前电路排雷 + SMT 基础库省钱自愈闭环",
+  "category": "DRC 漏报排雷 + 扩展库平替降本 + 全锁自愈",
+  "project_dir": "buggy_board",
+  "target_designators": ["R1", "R2", "R3", "R9"],
+  "hops": 1,
+  "instruction": "投产前排雷与成本自愈：检出全部传统 DRC 漏报的致命设计雷（USB-C CC 握手、TP4056 PROG 过流、LED 限流）并把扩展库阻容自动平替为嘉立创基础库，锁定全部 PCB 器件零漂移",
+  "expected_status": "PASSED",
+  "expected_rollback": false,
+  "lock_board_outline": true,
+  "live_recommended": true,
+  "keep_window_open": true,
+  "highlights": [
+    "揪出 3 项传统 DRC 报 0 违例但通电必翻车的隐蔽设计雷（CC1/CC2=10kΩ 无 5V、PROG=330Ω 充电电流 3.6A、R9=47Ω LED 过流烧灯）",
+    "揪出 4 组完全可用同封装 Basic Part 替代的扩展库阻容（C14675/C1591/C1589/C22548），SMT 换料费 ¥240 -> ¥160（立省 ¥80/单）",
+    "全板 40/40 PCB 器件与机械板框 0.00 mil 锁死，11 项原地自愈后健康分从 27 跃升至 100/100 且真实 SCH_Drc / PCB_Drc 双归零"
+  ]
+}

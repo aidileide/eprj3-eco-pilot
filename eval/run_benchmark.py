@@ -140,12 +140,20 @@ def run_benchmark(
                     if res.plan.llm_record:
                         prompt_toks += res.plan.llm_record.prompt_tokens
                         comp_toks += res.plan.llm_record.completion_tokens
+                    saved_rmb = (
+                        max(0.0, res.bom_before.estimated_extended_fee_rmb - res.bom_after.estimated_extended_fee_rmb)
+                        if res.bom_after
+                        else 0.0
+                    )
                     case_details.append(
                         {
                             "case_id": c.case_id,
                             "expected_status": c.expected_status,
                             "actual_status": res.status,
                             "matched": matched,
+                            "health_before": res.signoff_before.health_score if res.signoff_before else None,
+                            "health_after": res.signoff_after.health_score if res.signoff_after else None,
+                            "smt_savings_rmb": saved_rmb,
                             "rollback_verified": res.rollback_verified,
                             "duration_ms": res.duration_ms,
                             "format_lenient_passed": res.client_verify.format_after_lenient_passed,
@@ -193,7 +201,7 @@ def run_benchmark(
         "# EPRJ3-ECO-Pilot 多模型与基准回归评测报告",
         "",
         f"- **生成时间**：{report['generated_at']}",
-        f"- **基准用例数**：{len(cases)} 项工业级工程回归（Case 1 40 器件 555 呼吸灯改版 / Case 2 越界回滚 / Case 3 294 器件 4 层板审计）",
+        f"- **基准用例数**：{len(cases)} 项工业级工程回归（Case 0 投产排雷自愈急救 / Case 1 40 器件 555 改版 / Case 2 越界回滚 / Case 3 294 器件 4 层板审计）",
         "- **评测原则**：严禁伪造未配置凭据厂商分数；仅实测本机可用引擎。",
         "",
         "| 引擎 ID | 厂商 / 类型 | 模型 | 状态 | 通过用例 | 平均耗时 | 说明 |",
@@ -212,12 +220,14 @@ def run_benchmark(
         for r in evaluated:
             md_lines.append(f"### `{r['provider_id']}` ({r['vendor']})")
             md_lines.append("")
-            md_lines.append("| 用例 ID | 预期状态 | 实测状态 | 回滚验证 | 锁定器件数 | 耗时 |")
-            md_lines.append("| --- | --- | --- | --- | --- | --- |")
+            md_lines.append("| 用例 ID | 预期状态 | 实测状态 | 健康分变化 | SMT 净省 | 回滚验证 | 锁定器件数 | 耗时 |")
+            md_lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
             for d in r["case_details"]:
                 rb = "SHA-256 一致" if d.get("rollback_verified") else "-"
+                sc = f"{d.get('health_before', '-')} -> {d.get('health_after', '-')}" if d.get("health_before") is not None else "-"
+                sv = f"¥{d.get('smt_savings_rmb', 0):.0f}" if (d.get("smt_savings_rmb") or 0) > 0 else "-"
                 md_lines.append(
-                    f"| `{d['case_id']}` | `{d['expected_status']}` | `{d['actual_status']}` | {rb} | {d.get('locked_count', '-')} | {d.get('duration_ms', '-')} ms |"
+                    f"| `{d['case_id']}` | `{d['expected_status']}` | `{d['actual_status']}` | {sc} | {sv} | {rb} | {d.get('locked_count', '-')} | {d.get('duration_ms', '-')} ms |"
                 )
             md_lines.append("")
 

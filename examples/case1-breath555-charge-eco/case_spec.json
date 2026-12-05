@@ -10,7 +10,7 @@
   "expected_status": "PASSED",
   "expected_rollback": false,
   "lock_board_outline": true,
-  "live_recommended": true,
+  "live_recommended": false,
   "keep_window_open": true,
   "highlights": [
     "1-hop 最小影响子图精准收敛为 [R3, U1]，隔离 VBUS/GND/BAT_P/VCC_SYS 四大电源轨，自动冻结安全区 38 颗器件",

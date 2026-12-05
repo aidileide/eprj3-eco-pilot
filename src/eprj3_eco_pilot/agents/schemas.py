@@ -15,6 +15,7 @@ from eprj3_eco_pilot.models import (
     EcoDiffReport,
     ImpactAnalysis,
 )
+from eprj3_eco_pilot.signoff import SignoffReport
 
 
 def now_iso() -> str:
@@ -133,6 +134,8 @@ class AgentRunResult(BaseModel):
     impact: ImpactAnalysis
     bom_before: BomAuditReport
     bom_after: BomAuditReport | None = None
+    signoff_before: SignoffReport | None = None
+    signoff_after: SignoffReport | None = None
     constraint_lock: ConstraintLock
     plan: EcoPlan
     client_verify: ClientVerifyResult

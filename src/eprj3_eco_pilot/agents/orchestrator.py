@@ -75,18 +75,20 @@ class EcoMultiAgentOrchestrator:
         work_dir = _prepare_work_project(request.project_dir, target_work_dir)
         work_req = request.model_copy(update={"project_dir": work_dir, "work_dir": work_dir})
 
-        # Agent 1: 拓扑影响子图与 BOM 审计
-        before_project, impact, bom_before, lock = self.topology_agent.analyze(work_req, emit=emit)
+        # Agent 1: 拓扑影响子图、投产排雷扫描与 BOM 审计
+        before_project, impact, bom_before, lock, signoff_before = self.topology_agent.analyze(work_req, emit=emit)
 
-        # Agent 2: ECO 方案规划与立创选型
-        plan = self.planner_agent.plan(work_req, before_project, impact, bom_before, emit=emit)
+        # Agent 2: ECO 方案规划、自愈选型与立创核验
+        plan = self.planner_agent.plan(
+            work_req, before_project, impact, bom_before, signoff_before=signoff_before, emit=emit
+        )
 
         # Agent 3: 快照执行 + format validate + 桌面客户端验证
         snap_dir, sha_before, verify = self.executor_agent.execute(
             work_req, work_dir, before_project, lock, plan, emit=emit
         )
 
-        # Agent 4: 最终审查、Diff 回归与字节级自动回滚
+        # Agent 4: 最终审查、排雷复验、Diff 回归与字节级自动回滚
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         result = self.auditor_agent.audit_and_finalize(
             request=work_req,
@@ -101,6 +103,7 @@ class EcoMultiAgentOrchestrator:
             verify=verify,
             events=[],  # 下方合并前序事件
             duration_ms=elapsed_ms,
+            signoff_before=signoff_before,
             emit=on_event,
         )
         # 保留完整 4 个 Agent 的按序事件流

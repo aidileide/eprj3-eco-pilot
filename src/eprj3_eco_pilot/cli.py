@@ -19,10 +19,11 @@ from eprj3_eco_pilot.graph import compute_impact_subgraph
 from eprj3_eco_pilot.llm_client import BUILTIN_PROVIDERS
 from eprj3_eco_pilot.models import ConstraintLock
 from eprj3_eco_pilot.parser import load_project
+from eprj3_eco_pilot.signoff import run_hardware_signoff
 
 app = typer.Typer(
     name="eco-pilot",
-    help="EPRJ3-ECO-Pilot：面向嘉立创 .eprj3 与 lceda-pro CLI 的 AI 硬件增量改版与回归测试工具",
+    help="EPRJ3-ECO-Pilot v2.0：面向嘉立创 .eprj3 与 lceda-pro CLI 的投产前电路排雷、SMT 省钱自愈与受控改版平台",
     no_args_is_help=True,
 )
 console = Console()
@@ -294,6 +295,8 @@ def run_cases(
     table = Table(title="EPRJ3-ECO-Pilot 工业级回归测试套件汇总")
     table.add_column("用例 ID", style="cyan")
     table.add_column("预期 -> 实测")
+    table.add_column("健康分变化")
+    table.add_column("SMT 省费")
     table.add_column("回滚验证")
     table.add_column("锁定数")
     table.add_column("实机 DRC")
@@ -312,6 +315,15 @@ def run_cases(
         all_ok = all_ok and matched
         status_str = f"{spec.expected_status} -> [{'green' if matched else 'red'}]{res.status}[/{'green' if matched else 'red'}]"
         rb_str = "SHA-256 100%" if res.rollback_verified else ("触发未验证" if res.rollback_triggered else "-")
+        sb = res.signoff_before.health_score if res.signoff_before else "-"
+        sa = res.signoff_after.health_score if res.signoff_after else "-"
+        score_str = f"{sb} -> {sa}"
+        saved_rmb = (
+            max(0.0, res.bom_before.estimated_extended_fee_rmb - res.bom_after.estimated_extended_fee_rmb)
+            if res.bom_after
+            else 0.0
+        )
+        save_str = f"[green]¥{saved_rmb:.0f}[/green]" if saved_rmb > 0 else "-"
         drc_str = (
             f"SCH={res.client_verify.sch_drc_count}/PCB={res.client_verify.pcb_drc_count}"
             if res.client_verify.executed_live
@@ -320,6 +332,8 @@ def run_cases(
         table.add_row(
             spec.case_id,
             status_str,
+            score_str,
+            save_str,
             rb_str,
             str(len(res.constraint_lock.locked_designators)),
             drc_str,
@@ -332,6 +346,11 @@ def run_cases(
                 "expected_status": spec.expected_status,
                 "actual_status": res.status,
                 "matched": matched,
+                "health_before": res.signoff_before.health_score if res.signoff_before else None,
+                "health_after": res.signoff_after.health_score if res.signoff_after else None,
+                "critical_before": res.signoff_before.critical_count if res.signoff_before else None,
+                "critical_after": res.signoff_after.critical_count if res.signoff_after else None,
+                "smt_savings_rmb": saved_rmb,
                 "rollback_verified": res.rollback_verified,
                 "locked_count": len(res.constraint_lock.locked_designators),
                 "executed_live": res.client_verify.executed_live,
@@ -374,6 +393,65 @@ def studio(
         threading.Thread(target=_open, daemon=True).start()
 
     uvicorn.run(web_app, host=host, port=port, log_level="info")
+
+
+@app.command()
+def signoff(
+    project_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="目标 .eprj3 工程目录"),
+    json_out: Optional[Path] = typer.Option(None, "--json-out", help="可选输出体检结果 JSON 文件路径"),
+) -> None:
+    """运行 10 项投产前电路逻辑排雷与嘉立创 SMT 基础库省钱评估。"""
+    import json
+
+    proj = load_project(project_dir)
+    rep = run_hardware_signoff(proj)
+    color = "green" if rep.health_score >= 90 else ("yellow" if rep.health_score >= 60 else "red")
+    console.print(
+        Panel.fit(
+            f"[bold {color}]投产健康分：{rep.health_score}/100[/bold {color}]\n"
+            f"致命雷(CRITICAL): {rep.critical_count} | 高风险(HIGH): {rep.high_count} | 成本/优化(MEDIUM): {rep.medium_count} | 通过: {rep.pass_count}\n"
+            f"当前 SMT 扩展换料费预估：¥{rep.extended_fee_before_rmb:.0f} -> 自愈后 ¥{rep.extended_fee_after_rmb:.0f}（立省 ¥{rep.total_potential_savings_rmb:.0f}）",
+            title=f"投产前体检：{rep.project_name}",
+        )
+    )
+
+    tbl = Table(title="电路逻辑排雷与基础库体检明细")
+    tbl.add_column("规则", style="cyan")
+    tbl.add_column("级别")
+    tbl.add_column("检查项")
+    tbl.add_column("涉及位号")
+    tbl.add_column("详细结论")
+    for f in rep.findings:
+        sev_col = {"CRITICAL": "red", "HIGH": "yellow", "MEDIUM": "cyan", "PASS": "green"}.get(f.severity, "white")
+        tbl.add_row(
+            f.rule_id,
+            f"[{sev_col}]{f.severity}[/{sev_col}]",
+            f.title,
+            ", ".join(f.designators[:6]) or "-",
+            f.detail,
+        )
+    console.print(tbl)
+
+    if rep.cost_optimizations:
+        ctbl = Table(title="嘉立创扩展库 -> 基础库无损省钱平替清单")
+        ctbl.add_column("旧料号(扩展)", style="yellow")
+        ctbl.add_column("新料号(基础)", style="green")
+        ctbl.add_column("规格 / 封装")
+        ctbl.add_column("涉及位号")
+        ctbl.add_column("省换料费")
+        for c in rep.cost_optimizations:
+            ctbl.add_row(
+                c.old_lcsc,
+                f"{c.new_lcsc} ({c.new_manufacturer_part})",
+                f"{c.value} / {c.footprint}",
+                ", ".join(c.designators),
+                f"¥{c.estimated_savings_rmb:.0f}",
+            )
+        console.print(ctbl)
+
+    if json_out is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(json.dumps(rep.model_dump(mode="json"), ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,1123 @@
+"""投产前（Tape-out Sign-off）电路逻辑排雷与嘉立创 SMT 基础库自动降本自愈引擎。
+
+专注捕捉传统 EDA DRC 报 0 违例但会导致通电异常/烧毁或白交 SMT 扩展库换料费的典型工程隐患，
+所有推荐的基础库替代料号均已通过本机 `lceda-pro` (`eda.lib_Device.getByLcscIds`) 实时核验。
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from eprj3_eco_pilot.graph import audit_bom_and_supply_chain
+from eprj3_eco_pilot.models import ProjectModel, SchComponent
+
+# 已通过本机嘉立创客户端 eda.lib_Device.getByLcscIds 实时核验的 Basic Part 替代目录
+VERIFIED_BASIC_PARTS: tuple[dict[str, Any], ...] = (
+    # --- 0603 电阻 Basic Part ---
+    {
+        "kind": "R",
+        "footprint": "0603",
+        "value": "5.1kΩ",
+        "ohms": 5100.0,
+        "lcsc_part": "C23186",
+        "manufacturer_part": "0603WAF5101T5E",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 5.1kΩ ±1% 0603",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "R",
+        "footprint": "0603",
+        "value": "4.7kΩ",
+        "ohms": 4700.0,
+        "lcsc_part": "C23162",
+        "manufacturer_part": "0603WAF4701T5E",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 4.7kΩ ±1% 0603",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "R",
+        "footprint": "0603",
+        "value": "10kΩ",
+        "ohms": 10000.0,
+        "lcsc_part": "C25804",
+        "manufacturer_part": "0603WAF1002T5E",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 10kΩ ±1% 0603",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "R",
+        "footprint": "0603",
+        "value": "1kΩ",
+        "ohms": 1000.0,
+        "lcsc_part": "C21190",
+        "manufacturer_part": "0603WAF1001T5E",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 1kΩ ±1% 0603",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "R",
+        "footprint": "0603",
+        "value": "330Ω",
+        "ohms": 330.0,
+        "lcsc_part": "C23138",
+        "manufacturer_part": "0603WAF3300T5E",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 330Ω ±1% 0603",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "R",
+        "footprint": "0603",
+        "value": "100Ω",
+        "ohms": 100.0,
+        "lcsc_part": "C22775",
+        "manufacturer_part": "0603WAF1000T5E",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 100Ω ±1% 0603",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "R",
+        "footprint": "0603",
+        "value": "100kΩ",
+        "ohms": 100000.0,
+        "lcsc_part": "C25803",
+        "manufacturer_part": "0603WAF1003T5E",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 100kΩ ±1% 0603",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "R",
+        "footprint": "0603",
+        "value": "3kΩ",
+        "ohms": 3000.0,
+        "lcsc_part": "C4211",
+        "manufacturer_part": "0603WAF3001T5E",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 3kΩ ±1% 0603",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "R",
+        "footprint": "0603",
+        "value": "2kΩ",
+        "ohms": 2000.0,
+        "lcsc_part": "C22975",
+        "manufacturer_part": "0603WAF2001T5E",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 2kΩ ±1% 0603",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "R",
+        "footprint": "0603",
+        "value": "1MΩ",
+        "ohms": 1000000.0,
+        "lcsc_part": "C22935",
+        "manufacturer_part": "0603WAF1004T5E",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 1MΩ ±1% 0603",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "R",
+        "footprint": "0603",
+        "value": "47Ω",
+        "ohms": 47.0,
+        "lcsc_part": "C23182",
+        "manufacturer_part": "0603WAF470JT5E",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 47Ω ±5% 0603",
+        "has_3d_model": True,
+    },
+    # --- 0402 电阻 Basic Part ---
+    {
+        "kind": "R",
+        "footprint": "0402",
+        "value": "5.1kΩ",
+        "ohms": 5100.0,
+        "lcsc_part": "C25905",
+        "manufacturer_part": "0402WGF5101TCE",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 5.1kΩ ±1% 0402",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "R",
+        "footprint": "0402",
+        "value": "4.7kΩ",
+        "ohms": 4700.0,
+        "lcsc_part": "C25900",
+        "manufacturer_part": "0402WGF4701TCE",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 4.7kΩ ±1% 0402",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "R",
+        "footprint": "0402",
+        "value": "10kΩ",
+        "ohms": 10000.0,
+        "lcsc_part": "C25744",
+        "manufacturer_part": "0402WGF1002TCE",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 10kΩ ±1% 0402",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "R",
+        "footprint": "0402",
+        "value": "2.2kΩ",
+        "ohms": 2200.0,
+        "lcsc_part": "C25879",
+        "manufacturer_part": "0402WGF2201TCE",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 2.2kΩ ±1% 0402",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "R",
+        "footprint": "0402",
+        "value": "10Ω",
+        "ohms": 10.0,
+        "lcsc_part": "C25077",
+        "manufacturer_part": "0402WGF100JTCE",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 10Ω ±5% 0402",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "R",
+        "footprint": "0402",
+        "value": "200Ω",
+        "ohms": 200.0,
+        "lcsc_part": "C25087",
+        "manufacturer_part": "0402WGF2000TCE",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 200Ω ±1% 0402",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "R",
+        "footprint": "0402",
+        "value": "510Ω",
+        "ohms": 510.0,
+        "lcsc_part": "C25123",
+        "manufacturer_part": "0402WGF5100TCE",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 510Ω ±1% 0402",
+        "has_3d_model": True,
+    },
+    # --- 电容 Basic Part (0603 / 0402 / 0805) ---
+    {
+        "kind": "C",
+        "footprint": "0603",
+        "value": "100nF",
+        "farads": 100e-9,
+        "lcsc_part": "C14663",
+        "manufacturer_part": "CC0603KRX7R9BB104",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "贴片电容 100nF 50V 0603",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "C",
+        "footprint": "0402",
+        "value": "100nF",
+        "farads": 100e-9,
+        "lcsc_part": "C1525",
+        "manufacturer_part": "CL05B104KO5NNNC",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "贴片电容 100nF 16V 0402",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "C",
+        "footprint": "0603",
+        "value": "10nF",
+        "farads": 10e-9,
+        "lcsc_part": "C57112",
+        "manufacturer_part": "0603B103K500NT",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "贴片电容 10nF 50V 0603",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "C",
+        "footprint": "0603",
+        "value": "10uF",
+        "farads": 10e-6,
+        "lcsc_part": "C19702",
+        "manufacturer_part": "CL10A106KP8NNNC",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "贴片电容 10uF 10V 0603",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "C",
+        "footprint": "0603",
+        "value": "22uF",
+        "farads": 22e-6,
+        "lcsc_part": "C59461",
+        "manufacturer_part": "CL10A226MQ8NRNC",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "贴片电容 22uF 6.3V 0603",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "C",
+        "footprint": "0603",
+        "value": "1uF",
+        "farads": 1e-6,
+        "lcsc_part": "C15849",
+        "manufacturer_part": "CL10A105KB8NNNC",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "贴片电容 1uF 50V 0603",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "C",
+        "footprint": "0402",
+        "value": "1uF",
+        "farads": 1e-6,
+        "lcsc_part": "C52923",
+        "manufacturer_part": "CL05A105KA5NQNC",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "贴片电容 1uF 25V 0402",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "C",
+        "footprint": "0603",
+        "value": "4.7uF",
+        "farads": 4.7e-6,
+        "lcsc_part": "C19666",
+        "manufacturer_part": "CL10A475KO8NNNC",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "贴片电容 4.7uF 16V 0603",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "C",
+        "footprint": "0805",
+        "value": "22uF",
+        "farads": 22e-6,
+        "lcsc_part": "C45783",
+        "manufacturer_part": "CL21A226MAQNNNE",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "贴片电容 22uF 25V 0805",
+        "has_3d_model": True,
+    },
+    {
+        "kind": "C",
+        "footprint": "0402",
+        "value": "20pF",
+        "farads": 20e-12,
+        "lcsc_part": "C1554",
+        "manufacturer_part": "0402CG200J500NT",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "贴片电容 20pF 50V 0402",
+        "has_3d_model": True,
+    },
+)
+
+
+class SignoffFixAction(BaseModel):
+    """对应于单颗器件的原子级原理图自愈/省钱替换操作（与 EcoAction 字段对齐）。"""
+
+    action_type: Literal["update_sch_attrs"] = "update_sch_attrs"
+    designator: str
+    updates: dict[str, str] = Field(default_factory=dict)
+    rationale: str = ""
+    source_rule: str = ""
+
+
+class SignoffFinding(BaseModel):
+    """单条投产前电路逻辑/供应链体检项结论。"""
+
+    rule_id: str
+    severity: Literal["CRITICAL", "HIGH", "MEDIUM", "PASS"]
+    category: str
+    title: str
+    designators: list[str] = Field(default_factory=list)
+    nets: list[str] = Field(default_factory=list)
+    detail: str
+    suggestion: str = ""
+    auto_fixes: list[SignoffFixAction] = Field(default_factory=list)
+    estimated_savings_rmb: float = 0.0
+
+
+class CostOptimizationItem(BaseModel):
+    """单组可平替为嘉立创基础库的扩展库降本明细。"""
+
+    old_lcsc: str
+    new_lcsc: str
+    new_manufacturer_part: str
+    value: str
+    footprint: str
+    designators: list[str] = Field(default_factory=list)
+    quantity: int = 1
+    estimated_savings_rmb: float = 20.0
+
+
+class SignoffReport(BaseModel):
+    """工程投产前（Tape-out Sign-off）完整排雷与 SMT 降本评估报告。"""
+
+    project_name: str
+    health_score: int
+    critical_count: int = 0
+    high_count: int = 0
+    medium_count: int = 0
+    pass_count: int = 0
+    findings: list[SignoffFinding] = Field(default_factory=list)
+    cost_optimizations: list[CostOptimizationItem] = Field(default_factory=list)
+    total_potential_savings_rmb: float = 0.0
+    extended_fee_before_rmb: float = 0.0
+    extended_fee_after_rmb: float = 0.0
+    recommended_actions: list[SignoffFixAction] = Field(default_factory=list)
+
+
+def normalize_footprint(raw: str | None) -> str:
+    """从各种封装描述（如 R0603、0603_L、CAP-0402）提取标准阻容封装名。"""
+    text = (raw or "").upper()
+    for pkg in ("0402", "0603", "0805", "1206", "0201"):
+        if pkg in text:
+            return pkg
+    return text.strip()
+
+
+def parse_resistance_ohms(text: str | None) -> float | None:
+    """解析电阻规格字符串（如 5.1kΩ、4.7k、330R、100Ω、1M）为欧姆数。"""
+    if not text:
+        return None
+    s = text.strip().replace(" ", "")
+    # 若明显为电容单位，避免误判
+    if re.search(r"(?:uF|nF|pF|μF|mF|V|Hz)\b", s, re.I):
+        return None
+
+    # 匹配如 4.7kΩ / 5.1k / 330Ω / 1MΩ / 47R / 100
+    m = re.search(r"(\d+(?:\.\d+)?)\s*([kKmM]?)\s*(?:Ω|ohm|R)?\b", s)
+    if m and (m.group(2) or "Ω" in s or "ohm" in s.lower() or s.endswith(("R", "r"))):
+        val = float(m.group(1))
+        unit = m.group(2)
+        if unit in ("k", "K"):
+            return val * 1_000.0
+        if unit == "M":
+            return val * 1_000_000.0
+        if unit == "m":
+            return val * 1e-3
+        return val
+
+    # 处理 4k7 / 5k1 / 3R3 记法
+    m2 = re.search(r"(\d+)\s*([kKmMrR])\s*(\d+)", s)
+    if m2:
+        whole = int(m2.group(1))
+        unit = m2.group(2).upper()
+        frac_str = m2.group(3)
+        val = whole + int(frac_str) / (10 ** len(frac_str))
+        if unit == "K":
+            return val * 1_000.0
+        if unit == "M":
+            return val * 1_000_000.0
+        return val
+    return None
+
+
+def parse_capacitance_farads(text: str | None) -> float | None:
+    """解析电容规格字符串（如 100nF、0.1uF、10uF、20pF）为法拉数。"""
+    if not text:
+        return None
+    s = text.strip().replace(" ", "").replace("μ", "u")
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(uF|nF|pF|mF|F)\b", s, re.I)
+    if not m:
+        return None
+    val = float(m.group(1))
+    unit = m.group(2).lower()
+    scale = {"f": 1.0, "mf": 1e-3, "uf": 1e-6, "nf": 1e-9, "pf": 1e-12}.get(unit)
+    return val * scale if scale else None
+
+
+def find_basic_part(kind: Literal["R", "C"], target_val: float, footprint: str | None) -> dict[str, Any] | None:
+    """在已核验 Basic Part 库中寻找同物理量、优先匹配同封装的替代料号。"""
+    fp = normalize_footprint(footprint)
+    candidates: list[tuple[int, dict[str, Any]]] = []
+    for item in VERIFIED_BASIC_PARTS:
+        if item["kind"] != kind:
+            continue
+        ref_val = item.get("ohms") if kind == "R" else item.get("farads")
+        if ref_val is None or ref_val <= 0:
+            continue
+        rel_err = abs(ref_val - target_val) / max(target_val, 1e-15)
+        if rel_err > 0.03:
+            continue
+        fp_rank = 0 if item["footprint"] == fp else (1 if item["footprint"] == "0603" else 2)
+        candidates.append((fp_rank, item))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: x[0])
+    best = candidates[0][1]
+    # 若封装明确为 0402/0805 且未命中精确封装，保守起见不跨封装推荐
+    if fp in ("0402", "0603", "0805", "1206") and best["footprint"] != fp:
+        return None
+    return best
+
+
+def _build_updates(cat: dict[str, Any]) -> dict[str, str]:
+    return {
+        "Value": str(cat["value"]),
+        "Name": str(cat["value"]),
+        "Supplier Part": str(cat["lcsc_part"]),
+        "Manufacturer Part": str(cat["manufacturer_part"]),
+        "JLCPCB Part Class": str(cat["jlcpcb_class"]),
+        "LCSC Part Name": str(cat["lcsc_part_name"]),
+    }
+
+
+def _find_by_lcsc(lcsc_id: str) -> dict[str, Any] | None:
+    target = lcsc_id.strip().upper()
+    for item in VERIFIED_BASIC_PARTS:
+        if item["lcsc_part"].upper() == target:
+            return item
+    return None
+
+
+def _is_resistor_comp(comp: SchComponent) -> bool:
+    des = (comp.designator or "").upper()
+    return des.startswith("R") and not des.startswith("RN")
+
+
+def _is_capacitor_comp(comp: SchComponent) -> bool:
+    des = (comp.designator or "").upper()
+    return des.startswith("C") and not des.startswith("CN")
+
+
+def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
+    """运行 10 项投产前电气逻辑排雷与嘉立创 SMT 基础库省钱审计。"""
+    sch_real = [c for c in project.sch_components if not c.is_power_or_port and c.designator]
+    sch_by_des: dict[str, SchComponent] = {}
+    for c in sch_real:
+        if c.designator and c.designator not in sch_by_des:
+            sch_by_des[c.designator] = c
+
+    pcb_fp_by_des = {c.designator: (c.footprint or "") for c in project.pcb_components if c.designator}
+
+    net_to_des: dict[str, set[str]] = defaultdict(set)
+    des_to_nets: dict[str, set[str]] = defaultdict(set)
+    net_to_pads: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    for pn in project.pad_nets:
+        if not pn.net_name:
+            continue
+        if pn.designator:
+            net_to_des[pn.net_name].add(pn.designator)
+            des_to_nets[pn.designator].add(pn.net_name)
+            net_to_pads[pn.net_name].add((pn.designator, pn.pad_num))
+
+    findings: list[SignoffFinding] = []
+
+    def _fp_for(des: str) -> str:
+        c = sch_by_des.get(des)
+        return normalize_footprint((c.footprint_name if c else None) or pcb_fp_by_des.get(des))
+
+    # =========================================================================
+    # SIGNOFF-01: USB-C CC1 / CC2 下拉 5.1kΩ 握手检查
+    # =========================================================================
+    cc_nets = [n for n in project.nets if n.upper() in ("CC1", "CC2", "USB_CC1", "USB_CC2")]
+    if cc_nets:
+        bad_cc_des: list[str] = []
+        missing_cc_nets: list[str] = []
+        cc_fixes: list[SignoffFixAction] = []
+        ok_cc_des: list[str] = []
+        for cn in sorted(cc_nets):
+            res_on_net = [d for d in sorted(net_to_des.get(cn, set())) if d in sch_by_des and _is_resistor_comp(sch_by_des[d])]
+            if not res_on_net:
+                missing_cc_nets.append(cn)
+                continue
+            for rdes in res_on_net:
+                ohms = parse_resistance_ohms(sch_by_des[rdes].value)
+                if ohms is not None and 4500.0 <= ohms <= 5600.0:
+                    ok_cc_des.append(rdes)
+                else:
+                    bad_cc_des.append(rdes)
+                    fp = _fp_for(rdes)
+                    repl_id = "C25905" if fp == "0402" else "C23186"
+                    cat = _find_by_lcsc(repl_id)
+                    if cat:
+                        cc_fixes.append(
+                            SignoffFixAction(
+                                designator=rdes,
+                                updates=_build_updates(cat),
+                                rationale=f"将 USB-C {cn} 下拉电阻 {rdes} ({sch_by_des[rdes].value}) 修正为标准 5.1kΩ 基础库 ({repl_id})",
+                                source_rule="SIGNOFF-01",
+                            )
+                        )
+        if bad_cc_des or missing_cc_nets:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-01",
+                    severity="CRITICAL",
+                    category="接口供电协议",
+                    title="USB-C CC1/CC2 缺少或误配 5.1kΩ 下拉电阻（插 C-to-C 线将无 5V 供电）",
+                    designators=sorted(set(bad_cc_des)),
+                    nets=sorted(cc_nets),
+                    detail=(
+                        f"检测到 CC 电阻 {', '.join(bad_cc_des) or '缺失'} 阻值未落入标准 4.5kΩ–5.6kΩ 区间"
+                        f"（当前：{', '.join(f'{d}={sch_by_des[d].value}' for d in bad_cc_des) or ', '.join(missing_cc_nets)}），"
+                        "传统 DRC 不报任何错误，但接入 PD/Type-C 双头线时主机不会输出 VBUS 供电。"
+                    ),
+                    suggestion="原地替换为 5.1kΩ Basic Part（0603→C23186 / 0402→C25905）。",
+                    auto_fixes=cc_fixes,
+                )
+            )
+        else:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-01",
+                    severity="PASS",
+                    category="接口供电协议",
+                    title="USB-C CC1/CC2 5.1kΩ 下拉配置合规",
+                    designators=sorted(set(ok_cc_des)),
+                    nets=sorted(cc_nets),
+                    detail=f"已确认 {', '.join(sorted(set(ok_cc_des)))} 为 5.1kΩ 合法下拉，兼容 C-to-C 5V 受电握手。",
+                )
+            )
+
+    # =========================================================================
+    # SIGNOFF-02: TP4056 / 4056 PROG 恒流充电安全校验
+    # =========================================================================
+    tp4056_ics = [
+        c for c in sch_real
+        if any(k in f"{c.value or ''} {c.manufacturer_part or ''} {c.name or ''}".upper() for k in ("TP4056", "TC4056", "4056"))
+    ]
+    if tp4056_ics:
+        prog_bad: list[str] = []
+        prog_ok: list[str] = []
+        prog_fixes: list[SignoffFixAction] = []
+        prog_nets_hit: list[str] = []
+        for ic in tp4056_ics:
+            for n in sorted(des_to_nets.get(ic.designator or "", set())):
+                parts_on_n = net_to_des.get(n, set())
+                r_cands = [d for d in sorted(parts_on_n) if d in sch_by_des and _is_resistor_comp(sch_by_des[d])]
+                # 仅检查 PROG / ISET / RPROG 恒流编程引脚网络，避免误把 CHRG_N / STDBY_N 状态灯电阻当成 PROG
+                n_up = n.upper()
+                is_prog_net = any(k in n_up for k in ("PROG", "ISET", "RPROG"))
+                if is_prog_net and len(r_cands) == 1:
+                    rdes = r_cands[0]
+                    ohms = parse_resistance_ohms(sch_by_des[rdes].value)
+                    if ohms is None or ohms <= 0:
+                        continue
+                    ichg_ma = 1200.0 / ohms * 1000.0
+                    prog_nets_hit.append(n)
+                    if ichg_ma > 1000.0 or ohms < 1200.0:
+                        prog_bad.append(rdes)
+                        cat = _find_by_lcsc("C23162")
+                        if cat:
+                            prog_fixes.append(
+                                SignoffFixAction(
+                                    designator=rdes,
+                                    updates=_build_updates(cat),
+                                    rationale=f"将 {ic.designator} PROG 电阻 {rdes} ({sch_by_des[rdes].value}, 约 {ichg_ma:.0f}mA 超限) 修正为 4.7kΩ 基础库 C23162 (~255mA)",
+                                    source_rule="SIGNOFF-02",
+                                )
+                            )
+                    else:
+                        prog_ok.append(rdes)
+        if prog_bad:
+            detail_vals = ", ".join(
+                f"{d}={sch_by_des[d].value} (约 {1200.0 / (parse_resistance_ohms(sch_by_des[d].value) or 1) * 1000:.0f}mA)"
+                for d in prog_bad
+            )
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-02",
+                    severity="CRITICAL",
+                    category="锂电充电安全",
+                    title="TP4056 PROG 恒流电阻过小导致充电电流超标过热",
+                    designators=prog_bad,
+                    nets=sorted(set(prog_nets_hit)),
+                    detail=f"检测到 PROG 电阻 {detail_vals}，远超 1000mA 单节安全阈值（易导致小容量锂电过充发热与芯片热保护失效），而常规 DRC 全绿放行。",
+                    suggestion="替换为 4.7kΩ 基础库 (C23162，约 255mA 安全恒流)。",
+                    auto_fixes=prog_fixes,
+                )
+            )
+        elif prog_ok:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-02",
+                    severity="PASS",
+                    category="锂电充电安全",
+                    title="TP4056 PROG 充电电流安全边界合规",
+                    designators=prog_ok,
+                    nets=sorted(set(prog_nets_hit)),
+                    detail=f"PROG 电阻 {', '.join(f'{d}={sch_by_des[d].value}' for d in prog_ok)} 对应恒流 <= 1000mA，处于安全区间。",
+                )
+            )
+
+    # =========================================================================
+    # SIGNOFF-03: 锂电保护负极 BAT_N 与系统 GND 电气隔离检查
+    # =========================================================================
+    bat_n_name = next((n for n in project.nets if n.upper() in ("BAT_N", "B-", "BATT_N")), None)
+    if bat_n_name is not None:
+        bat_pads = net_to_pads.get(bat_n_name, set())
+        gnd_pads = net_to_pads.get("GND", set())
+        overlap = sorted(bat_pads & gnd_pads)
+        if overlap:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-03",
+                    severity="CRITICAL",
+                    category="电池保护拓扑",
+                    title=f"电池保护负极 {bat_n_name} 与系统地 GND 短路（保护板失效）",
+                    designators=sorted({d for d, _ in overlap}),
+                    nets=[bat_n_name, "GND"],
+                    detail=f"发现 {bat_n_name} 与 GND 共用焊盘 {overlap}，会旁路 DW01A/FS8205A 充放电 MOS，导致过放/短路保护彻底失效。",
+                    suggestion="在原理图移除 BAT_N 到 GND 的直接连线并确保保留采样开关环路。",
+                )
+            )
+        else:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-03",
+                    severity="PASS",
+                    category="电池保护拓扑",
+                    title=f"电池保护负极 {bat_n_name} 与系统 GND 严格隔离",
+                    designators=sorted(net_to_des.get(bat_n_name, set())),
+                    nets=[bat_n_name, "GND"],
+                    detail=f"{bat_n_name}（{len(bat_pads)} 焊盘）与 GND（{len(gnd_pads)} 焊盘）完全隔离，充放电保护环路有效。",
+                )
+            )
+
+    # =========================================================================
+    # SIGNOFF-04: I2C 总线 (SDA / SCL) 上拉电阻核验
+    # =========================================================================
+    i2c_nets = [n for n in project.nets if re.search(r"(?:^|_)(?:I2C\d*_)?(?:SDA|SCL)\d*(?:$|_)", n, re.I)]
+    if i2c_nets:
+        missing_pullup_nets: list[str] = []
+        ok_pullups: list[str] = []
+        for iname in sorted(i2c_nets):
+            res_ok = [
+                d for d in net_to_des.get(iname, set())
+                if d in sch_by_des and _is_resistor_comp(sch_by_des[d])
+                and (parse_resistance_ohms(sch_by_des[d].value) or 0) >= 800.0
+                and (parse_resistance_ohms(sch_by_des[d].value) or 0) <= 15000.0
+            ]
+            if res_ok:
+                ok_pullups.extend(res_ok)
+            else:
+                missing_pullup_nets.append(iname)
+        if missing_pullup_nets:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-04",
+                    severity="HIGH",
+                    category="数字通信总线",
+                    title="I2C 信号线缺少 1kΩ–10kΩ 上拉电阻（开漏通信必挂）",
+                    nets=missing_pullup_nets,
+                    detail=f"I2C 网络 {', '.join(missing_pullup_nets)} 未挂接合法上拉电阻，开漏引脚无法拉高，通电无法读写从设备。",
+                    suggestion="在对应 SDA/SCL 网络至 VCC/3V3 间补充 4.7kΩ 上拉基础库（0603→C23162 / 0402→C25900）。",
+                )
+            )
+        else:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-04",
+                    severity="PASS",
+                    category="数字通信总线",
+                    title="I2C 总线上拉电阻完备",
+                    designators=sorted(set(ok_pullups)),
+                    nets=sorted(i2c_nets),
+                    detail=f"已检查 {len(i2c_nets)} 条 I2C 总线（{', '.join(sorted(i2c_nets))}），上拉电阻 {', '.join(sorted(set(ok_pullups)))} 阻值合规。",
+                )
+            )
+
+    # =========================================================================
+    # SIGNOFF-05: 离散 LED 限流安全检查（自动识别并豁免 HT16K33 等矩阵驱动 IC）
+    # =========================================================================
+    matrix_driver_des = {
+        c.designator
+        for c in sch_real
+        if any(k in f"{c.value or ''} {c.manufacturer_part or ''} {c.name or ''}".upper() for k in ("HT16K33", "IS31FL", "TM16", "MAX7219", "WS2812"))
+    }
+    matrix_nets = {n for md in matrix_driver_des if md for n in des_to_nets.get(md, set())}
+    discrete_leds = [
+        c for c in sch_real
+        if (c.designator or "").upper().startswith(("LED", "DL"))
+        and not (des_to_nets.get(c.designator or "", set()) & matrix_nets)
+    ]
+    if discrete_leds:
+        bad_led_res: list[str] = []
+        led_fixes: list[SignoffFixAction] = []
+        checked_led_res: list[str] = []
+        for led in discrete_leds:
+            ldes = led.designator or ""
+            for ln in sorted(des_to_nets.get(ldes, set())):
+                if ln.upper() in ("GND", "VCC", "VBUS", "3V3", "5V", "BAT_P", "BAT_N", "VCC_SYS"):
+                    continue
+                r_cands = [d for d in net_to_des.get(ln, set()) if d in sch_by_des and _is_resistor_comp(sch_by_des[d])]
+                for rdes in r_cands:
+                    ohms = parse_resistance_ohms(sch_by_des[rdes].value)
+                    if ohms is None:
+                        continue
+                    checked_led_res.append(rdes)
+                    if ohms < 100.0:
+                        bad_led_res.append(rdes)
+                        fp = _fp_for(rdes)
+                        repl_id = "C25087" if fp == "0402" else "C23138"
+                        cat = _find_by_lcsc(repl_id)
+                        if cat:
+                            led_fixes.append(
+                                SignoffFixAction(
+                                    designator=rdes,
+                                    updates=_build_updates(cat),
+                                    rationale=f"将 LED 限流电阻 {rdes} ({sch_by_des[rdes].value}, 5V 下约 {(5.0 - 2.0)/max(ohms,1)*1000:.0f}mA 过流) 修正为 {cat['value']} 基础库 {repl_id}",
+                                    source_rule="SIGNOFF-05",
+                                )
+                            )
+        if bad_led_res:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-05",
+                    severity="CRITICAL",
+                    category="器件过流保护",
+                    title="离散 LED 限流电阻阻值过小（存在过流烧灯隐患）",
+                    designators=sorted(set(bad_led_res)),
+                    detail=f"检测到离散 LED 限流电阻 {', '.join(f'{d}={sch_by_des[d].value}' for d in sorted(set(bad_led_res)))} 小于 100Ω，在 3.3V–5V 驱动下电流超过 30mA，极易光衰烧毁。",
+                    suggestion="原地替换为 330Ω (0603→C23138) 或 200Ω (0402→C25087) 基础库电阻。",
+                    auto_fixes=led_fixes,
+                )
+            )
+        elif checked_led_res:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-05",
+                    severity="PASS",
+                    category="器件过流保护",
+                    title="离散 LED 限流安全检查通过",
+                    designators=sorted(set(checked_led_res)),
+                    detail=f"全部 {len(discrete_leds)} 颗独立发光二极管限流电阻（>=100Ω）设计安全。",
+                )
+            )
+
+    # =========================================================================
+    # SIGNOFF-06: IC 电源轨 100nF 高频去耦电容校验
+    # =========================================================================
+    ics = [c for c in sch_real if (c.designator or "").upper().startswith("U")]
+    if ics:
+        decouple_caps = [
+            c.designator
+            for c in sch_real
+            if _is_capacitor_comp(c)
+            and (cap_f := parse_capacitance_farads(c.value)) is not None
+            and 80e-9 <= cap_f <= 220e-9
+            and c.designator
+        ]
+        if decouple_caps:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-06",
+                    severity="PASS",
+                    category="电源完整性",
+                    title="IC 高频去耦电容（100nF）已配置",
+                    designators=decouple_caps[:8],
+                    detail=f"工程含 {len(ics)} 颗有源芯片，已配置 {len(decouple_caps)} 颗 100nF 级高频退耦电容。",
+                )
+            )
+        else:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-06",
+                    severity="HIGH",
+                    category="电源完整性",
+                    title="有源芯片电源轨缺少 100nF 高频去耦电容",
+                    designators=[c.designator for c in ics if c.designator][:6],
+                    detail=f"检测到 {len(ics)} 颗芯片（U*）但未扫描到任何 100nF 级高频去耦电容，易导致复位毛刺与 EMI 超标。",
+                    suggestion="在主控与电源芯片 VCC/VDD 引脚就近加装 100nF 基础库电容（0603→C14663 / 0402→C1525）。",
+                )
+            )
+
+    # =========================================================================
+    # SIGNOFF-07: MCU BOOT0 / NRST 防悬空偏置校验
+    # =========================================================================
+    boot_rst_nets = [n for n in project.nets if any(k in n.upper() for k in ("BOOT0", "BOOT1", "NRST", "RESET"))]
+    if boot_rst_nets:
+        unbiased: list[str] = []
+        biased_res: list[str] = []
+        for bn in sorted(boot_rst_nets):
+            res_hit = [
+                d for d in net_to_des.get(bn, set())
+                if d in sch_by_des and _is_resistor_comp(sch_by_des[d])
+                and (parse_resistance_ohms(sch_by_des[d].value) or 0) >= 1000.0
+            ]
+            if res_hit:
+                biased_res.extend(res_hit)
+            else:
+                unbiased.append(bn)
+        if unbiased:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-07",
+                    severity="HIGH",
+                    category="MCU 启动可靠性",
+                    title="MCU 启动/复位控制引脚缺少确定上/下拉电阻",
+                    nets=unbiased,
+                    detail=f"控制网络 {', '.join(unbiased)} 未检测到 >=1kΩ 确定偏置电阻，上电易随机进入 Bootloader 或误复位。",
+                    suggestion="为 BOOT0/NRST 补充 10kΩ 上/下拉偏置电阻。",
+                )
+            )
+        else:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-07",
+                    severity="PASS",
+                    category="MCU 启动可靠性",
+                    title="MCU BOOT / NRST 启动与复位偏置可靠",
+                    designators=sorted(set(biased_res)),
+                    nets=sorted(boot_rst_nets),
+                    detail=f"全部 {len(boot_rst_nets)} 条启动/复位控制线均挂载确定偏置电阻（{', '.join(sorted(set(biased_res)))}）。",
+                )
+            )
+
+    # =========================================================================
+    # SIGNOFF-08: 无源晶振对称负载电容校验
+    # =========================================================================
+    crystals = [c for c in sch_real if (c.designator or "").upper().startswith("Y")]
+    if crystals:
+        xtal_ok_caps: list[str] = []
+        xtal_issues: list[str] = []
+        for y in crystals:
+            ydes = y.designator or ""
+            ynets = [n for n in des_to_nets.get(ydes, set()) if n.upper() != "GND"]
+            cap_vals: list[float] = []
+            for yn in ynets:
+                caps_on = [
+                    d for d in net_to_des.get(yn, set())
+                    if d in sch_by_des and _is_capacitor_comp(sch_by_des[d])
+                ]
+                for cd in caps_on:
+                    cf = parse_capacitance_farads(sch_by_des[cd].value)
+                    if cf is not None and 5e-12 <= cf <= 47e-12:
+                        cap_vals.append(cf)
+                        xtal_ok_caps.append(cd)
+            if len(cap_vals) < 2 or abs(max(cap_vals) - min(cap_vals)) > 1e-12:
+                xtal_issues.append(ydes)
+        if xtal_issues:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-08",
+                    severity="MEDIUM",
+                    category="时钟稳定性",
+                    title="晶振起振负载电容缺失或不对称",
+                    designators=xtal_issues,
+                    detail=f"晶振 {', '.join(xtal_issues)} 两侧未检出对称 5pF–47pF 负载电容，可能引发不起振或频偏。",
+                    suggestion="使用对称 20pF 基础库电容（0402→C1554）并紧贴晶振与芯片脚摆放。",
+                )
+            )
+        else:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-08",
+                    severity="PASS",
+                    category="时钟稳定性",
+                    title="晶振对称负载电容匹配合规",
+                    designators=sorted(set(xtal_ok_caps)),
+                    detail=f"晶振匹配电容 {', '.join(sorted(set(xtal_ok_caps)))} 容值对称，符合起振要求。",
+                )
+            )
+
+    # =========================================================================
+    # SIGNOFF-09: 单引脚悬空网络与未关联立创料号排查
+    # =========================================================================
+    if project.pad_nets:
+        singletons = sorted(n for n, pads in net_to_pads.items() if len(pads) < 2)
+        unlinked = [c.designator for c in sch_real if not c.lcsc_part and c.designator]
+        if singletons or unlinked:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-09",
+                    severity="HIGH" if singletons else "MEDIUM",
+                    category="可制造性完整度",
+                    title="发现疑似单焊盘悬空网络或未绑定立创料号器件",
+                    designators=unlinked[:10],
+                    nets=singletons[:10],
+                    detail=f"单引脚悬空网 {len(singletons)} 条 ({singletons[:4]})；未绑定 Supplier Part 器件 {len(unlinked)} 颗 ({unlinked[:4]})。",
+                    suggestion="排查悬空网是否漏连或未放 NC 标志，并为待采购器件补全立创 C 编号。",
+                )
+            )
+        else:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-09",
+                    severity="PASS",
+                    category="可制造性完整度",
+                    title="全板网络连通性 & BOM 料号绑定 100% 完整",
+                    detail=f"已扫描 {len(net_to_pads)} 条网络（0 悬空单脚网）与 {len(sch_real)} 颗器件（100% 绑定立创料号）。",
+                )
+            )
+
+    # =========================================================================
+    # SIGNOFF-10: 嘉立创 SMT 扩展库自动识别 & 基础库平替省钱引擎
+    # =========================================================================
+    bom = audit_bom_and_supply_chain(project)
+    cost_opts: list[CostOptimizationItem] = []
+    cost_fixes: list[SignoffFixAction] = []
+    unreplaceable_ext: list[str] = []
+
+    for grp in bom.groups:
+        if grp.jlcpcb_part_class == "Basic Part":
+            continue
+        rep_des = grp.designators[0] if grp.designators else None
+        rep_comp = sch_by_des.get(rep_des) if rep_des else None
+        if rep_comp is None:
+            continue
+
+        matched_basic: dict[str, Any] | None = None
+        if _is_resistor_comp(rep_comp):
+            ohms = parse_resistance_ohms(grp.value) or parse_resistance_ohms(rep_comp.value)
+            if ohms is not None:
+                matched_basic = find_basic_part("R", ohms, grp.footprint_name or _fp_for(rep_des or ""))
+        elif _is_capacitor_comp(rep_comp):
+            farads = parse_capacitance_farads(grp.value) or parse_capacitance_farads(rep_comp.value)
+            if farads is not None:
+                matched_basic = find_basic_part("C", farads, grp.footprint_name or _fp_for(rep_des or ""))
+
+        if matched_basic and matched_basic["lcsc_part"].upper() != (grp.lcsc_part or "").upper():
+            cost_opts.append(
+                CostOptimizationItem(
+                    old_lcsc=grp.lcsc_part or "未绑定",
+                    new_lcsc=matched_basic["lcsc_part"],
+                    new_manufacturer_part=matched_basic["manufacturer_part"],
+                    value=matched_basic["value"],
+                    footprint=matched_basic["footprint"],
+                    designators=list(grp.designators),
+                    quantity=grp.quantity,
+                    estimated_savings_rmb=20.0,
+                )
+            )
+            for des in grp.designators:
+                cost_fixes.append(
+                    SignoffFixAction(
+                        designator=des,
+                        updates=_build_updates(matched_basic),
+                        rationale=(
+                            f"将扩展库 {des} ({grp.lcsc_part}, {grp.value}) 原地平替为同封装基础库 "
+                            f"{matched_basic['lcsc_part']} ({matched_basic['manufacturer_part']})，立省 ¥20 换料费"
+                        ),
+                        source_rule="SIGNOFF-10",
+                    )
+                )
+        elif grp.quantity >= 10:
+            unreplaceable_ext.append(f"{grp.lcsc_part}×{grp.quantity}({grp.value})")
+
+    total_savings = round(sum(c.estimated_savings_rmb for c in cost_opts), 2)
+    ext_after = max(0.0, round(bom.estimated_extended_fee_rmb - total_savings, 2))
+    if cost_opts:
+        findings.append(
+            SignoffFinding(
+                rule_id="SIGNOFF-10",
+                severity="MEDIUM",
+                category="嘉立创 SMT 成本",
+                title=f"发现 {len(cost_opts)} 组扩展库阻容可直接替换为 Basic Part（立省 ¥{total_savings:.0f}）",
+                designators=sorted({d for c in cost_opts for d in c.designators}),
+                detail=(
+                    f"以下 {len(cost_opts)} 种扩展库完全可用同封装同规格基础库平替：{', '.join(f'{c.old_lcsc}→{c.new_lcsc}({c.value})' for c in cost_opts)}，"
+                    f"当前白交换料费 ¥{bom.estimated_extended_fee_rmb:.0f} -> 自愈后降至 ¥{ext_after:.0f}。"
+                ),
+                suggestion="一键运行自愈流水线原地替换 Supplier Part，零改走线直接省钱。",
+                auto_fixes=cost_fixes,
+                estimated_savings_rmb=total_savings,
+            )
+        )
+    elif unreplaceable_ext:
+        findings.append(
+            SignoffFinding(
+                rule_id="SIGNOFF-10",
+                severity="MEDIUM",
+                category="嘉立创 SMT 成本",
+                title="高用量扩展库器件成本提醒（无损阻容已全用基础库）",
+                detail=f"全部通用阻容均已采用基础库，但存在高用量非标扩展库：{', '.join(unreplaceable_ext)}，量产前可评估替代以消减扩展换料费。",
+            )
+        )
+    else:
+        findings.append(
+            SignoffFinding(
+                rule_id="SIGNOFF-10",
+                severity="PASS",
+                category="嘉立创 SMT 成本",
+                title="通用阻容已 100% 命中嘉立创 Basic 基础库",
+                detail=f"零可节省阻容扩展费浪费，当前基础库器件 {bom.basic_part_refs}/{bom.total_parts} 颗。",
+            )
+        )
+
+    # 合并去重 recommended_actions：逻辑排雷规则（01..09）优先级高于纯成本平替（10）
+    merged_by_des: dict[str, SignoffFixAction] = {}
+    for f in findings:
+        for fix in f.auto_fixes:
+            if fix.designator not in merged_by_des or f.severity == "CRITICAL":
+                merged_by_des[fix.designator] = fix
+    recommended_actions = [merged_by_des[d] for d in sorted(merged_by_des)]
+
+    crit = sum(1 for f in findings if f.severity == "CRITICAL")
+    high = sum(1 for f in findings if f.severity == "HIGH")
+    med = sum(1 for f in findings if f.severity == "MEDIUM")
+    passed = sum(1 for f in findings if f.severity == "PASS")
+
+    penalty = crit * 20 + high * 12 + med * 5 + len(cost_opts) * 2
+    health_score = max(0, min(100, 100 - penalty))
+
+    return SignoffReport(
+        project_name=project.name,
+        health_score=health_score,
+        critical_count=crit,
+        high_count=high,
+        medium_count=med,
+        pass_count=passed,
+        findings=findings,
+        cost_optimizations=cost_opts,
+        total_potential_savings_rmb=total_savings,
+        extended_fee_before_rmb=bom.estimated_extended_fee_rmb,
+        extended_fee_after_rmb=ext_after,
+        recommended_actions=recommended_actions,
+    )
+
+
+def render_signoff_comparison_markdown(before: SignoffReport, after: SignoffReport | None = None) -> str:
+    """生成可直接嵌入审计报告与 Web Studio 的投产前排雷对比报告。"""
+    lines = ["## 投产前电路逻辑排雷与嘉立创 SMT 成本体检", ""]
+    if after is not None:
+        saved = max(0.0, round(before.extended_fee_before_rmb - after.extended_fee_before_rmb, 2))
+        lines.extend(
+            [
+                "| 核心指标 | 体检/改版前 | 自愈/改版后 | 净收益 |",
+                "| --- | --- | --- | --- |",
+                f"| **投产健康分** | `{before.health_score}/100` | **`{after.health_score}/100`** | `+{after.health_score - before.health_score}` |",
+                f"| **DRC 漏报致命雷 (`CRITICAL`)** | `{before.critical_count}` | **`{after.critical_count}`** | `-{before.critical_count - after.critical_count}` |",
+                f"| **SMT 扩展库换料费估算** | `¥{before.extended_fee_before_rmb:.0f}` | **`¥{after.extended_fee_before_rmb:.0f}`** | **立省 `¥{saved:.0f}`** |",
+                "",
+            ]
+        )
+        show_report = after
+    else:
+        lines.extend(
+            [
+                f"- **投产健康分**：`{before.health_score}/100`（致命 `{before.critical_count}` / 高风险 `{before.high_count}` / 提示 `{before.medium_count}` / 通过 `{before.pass_count}`）",
+                f"- **SMT 扩展费预估**：当前 `¥{before.extended_fee_before_rmb:.0f}`，可无损平替省下 **`¥{before.total_potential_savings_rmb:.0f}`**",
+                "",
+            ]
+        )
+        show_report = before
+
+    lines.extend(["### 体检规则明细（自愈后复核状态）" if after else "### 体检规则明细", ""])
+    lines.append("| 规则 | 级别 | 体检项 | 涉及位号 | 详情说明 |")
+    lines.append("| --- | --- | --- | --- | --- |")
+    for f in show_report.findings:
+        des = ", ".join(f.designators[:8]) + (f" 等{len(f.designators)}颗" if len(f.designators) > 8 else "")
+        lines.append(f"| `{f.rule_id}` | `{f.severity}` | {f.title} | {des or '-'} | {f.detail} |")
+    return "\n".join(lines)

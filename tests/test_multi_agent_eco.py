@@ -12,10 +12,11 @@ from eprj3_eco_pilot.cli import app
 from eprj3_eco_pilot.parser import load_project
 
 
-def test_discover_and_run_all_three_industrial_cases(tmp_path: Path) -> None:
-    """串行执行三大工业基准用例（Case1 通过 / Case2 自动回滚 / Case3 294 器件审计）。"""
+def test_discover_and_run_all_four_industrial_cases(tmp_path: Path) -> None:
+    """串行执行四大工业基准用例（Case0 自愈 / Case1 通过 / Case2 自动回滚 / Case3 294 器件审计）。"""
     specs = discover_cases()
     assert [s.case_id for s in specs] == [
+        "case0-tapeout-rescue-autoheal",
         "case1-breath555-charge-eco",
         "case2-breath555-unsafe-rollback",
         "case3-4layer-294part-audit",
@@ -66,7 +67,7 @@ def test_cli_help_and_providers() -> None:
     runner = CliRunner()
     res_help = runner.invoke(app, ["--help"])
     assert res_help.exit_code == 0
-    for cmd in ("doctor", "inspect", "impact", "diff", "validate", "providers", "eco", "run-cases", "studio"):
+    for cmd in ("doctor", "inspect", "impact", "diff", "validate", "providers", "signoff", "eco", "run-cases", "studio"):
         assert cmd in res_help.stdout
 
     res_prov = runner.invoke(app, ["providers"])

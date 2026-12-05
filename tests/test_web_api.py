@@ -22,7 +22,7 @@ def test_web_studio_overview_impact_and_cases(tmp_path: Path) -> None:
     res_health = client.get("/api/health")
     assert res_health.status_code == 200
     health_data = res_health.json()
-    assert health_data["cases_count"] == 3
+    assert health_data["cases_count"] == 4
     if health_data["lceda_available"]:
         assert "error" not in (health_data.get("lceda_doctor") or {})
 
@@ -30,6 +30,7 @@ def test_web_studio_overview_impact_and_cases(tmp_path: Path) -> None:
     assert res_cases.status_code == 200
     cases = res_cases.json()["cases"]
     assert [c["case_id"] for c in cases] == [
+        "case0-tapeout-rescue-autoheal",
         "case1-breath555-charge-eco",
         "case2-breath555-unsafe-rollback",
         "case3-4layer-294part-audit",

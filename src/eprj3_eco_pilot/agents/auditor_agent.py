@@ -18,6 +18,7 @@ from eprj3_eco_pilot.diff import compute_eco_diff, render_eco_diff_markdown
 from eprj3_eco_pilot.graph import audit_bom_and_supply_chain
 from eprj3_eco_pilot.models import BomAuditReport, ConstraintLock, ImpactAnalysis, ProjectModel
 from eprj3_eco_pilot.parser import load_project
+from eprj3_eco_pilot.signoff import SignoffReport, render_signoff_comparison_markdown, run_hardware_signoff
 from eprj3_eco_pilot.snapshot import SnapshotManager
 
 EventCallback = Callable[[AgentEvent], None]
@@ -83,6 +84,7 @@ class HardwareAuditorAgent:
         verify: ClientVerifyResult,
         events: list[AgentEvent],
         duration_ms: int,
+        signoff_before: SignoffReport | None = None,
         emit: EventCallback | None = None,
     ) -> AgentRunResult:
         def log(phase: str, status: str, message: str, **payload: object) -> None:
@@ -94,6 +96,7 @@ class HardwareAuditorAgent:
         log("eco_diff", "started", "正在计算改版前后三端 ECO Diff 与电气安全审查...")
         after_project = load_project(work_dir)
         bom_after = audit_bom_and_supply_chain(after_project)
+        signoff_after = run_hardware_signoff(after_project)
         eco_diff = compute_eco_diff(before_project, after_project, lock=constraint_lock)
 
         audits: list[ElectricalAuditItem] = []
@@ -105,6 +108,27 @@ class HardwareAuditorAgent:
                     f"已锁定板框及 {len(constraint_lock.locked_designators)} 颗安全区器件，实测违例 {len(eco_diff.lock_violations)} 项。"
                     if eco_diff.passed_regression
                     else "; ".join(v.detail for v in eco_diff.lock_violations)
+                ),
+            )
+        )
+
+        is_heal_mode = any(
+            kw in request.instruction.lower()
+            for kw in ("排雷", "自愈", "急救", "降本", "平替", "基础库", "heal", "rescue", "signoff")
+        )
+        before_score = signoff_before.health_score if signoff_before else signoff_after.health_score
+        before_crit = signoff_before.critical_count if signoff_before else signoff_after.critical_count
+        signoff_ok = (signoff_after.critical_count == 0) if is_heal_mode else (signoff_after.critical_count <= before_crit)
+        saved_fee = max(0.0, bom_before.estimated_extended_fee_rmb - bom_after.estimated_extended_fee_rmb)
+        audits.append(
+            ElectricalAuditItem(
+                check="投产前排雷与健康分复验",
+                passed=signoff_ok,
+                detail=(
+                    f"健康分 {before_score} -> {signoff_after.health_score}/100，"
+                    f"致命雷 {before_crit} -> {signoff_after.critical_count} 项，"
+                    f"SMT 扩展换料费 ¥{bom_before.estimated_extended_fee_rmb:.0f} -> ¥{bom_after.estimated_extended_fee_rmb:.0f}"
+                    + (f"（立省 ¥{saved_fee:.0f}）" if saved_fee > 0 else "")
                 ),
             )
         )
@@ -205,7 +229,7 @@ class HardwareAuditorAgent:
                     lcsc_rows,
                 ]
             )
-        report_sections.extend(["", diff_md])
+        report_sections.extend(["", render_signoff_comparison_markdown(signoff_before or signoff_after, signoff_after if signoff_before else None), "", diff_md])
         full_md = "\n".join(report_sections)
 
         return AgentRunResult(
@@ -217,6 +241,8 @@ class HardwareAuditorAgent:
             impact=impact,
             bom_before=bom_before,
             bom_after=bom_after,
+            signoff_before=signoff_before,
+            signoff_after=signoff_after,
             constraint_lock=constraint_lock,
             plan=plan,
             client_verify=verify,
