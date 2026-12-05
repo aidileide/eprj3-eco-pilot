@@ -1,12 +1,12 @@
 # EPRJ3-ECO-Pilot 多模型与基准回归评测报告
 
-- **生成时间**：2026-12-05 12:36:05
+- **生成时间**：2026-12-05 12:42:59
 - **基准用例数**：3 项工业级工程回归（Case 1 40 器件 555 呼吸灯改版 / Case 2 越界回滚 / Case 3 294 器件 4 层板审计）
 - **评测原则**：严禁伪造未配置凭据厂商分数；仅实测本机可用引擎。
 
 | 引擎 ID | 厂商 / 类型 | 模型 | 状态 | 通过用例 | 平均耗时 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `deterministic` | 确定性硬件规则 + LCSC 实库基线 | `rule-engine-v1` | EVALUATED | 3/3 | 9692 ms | 全用例实测完成 |
+| `deterministic` | 确定性硬件规则 + LCSC 实库基线 | `rule-engine-v1` | EVALUATED | 3/3 | 9928 ms | 全用例实测完成 |
 | `openai` | OpenAI | `gpt-4o-mini` | SKIPPED | - | - | 未设置环境变量 OPENAI_API_KEY |
 | `anthropic-compat` | Anthropic (OpenAI 兼容网关) | `claude-3-5-sonnet-latest` | SKIPPED | - | - | 未设置环境变量 ANTHROPIC_API_KEY |
 | `gemini` | Google Gemini | `gemini-2.5-flash` | SKIPPED | - | - | 未设置环境变量 GEMINI_API_KEY |
@@ -26,6 +26,6 @@
 
 | 用例 ID | 预期状态 | 实测状态 | 回滚验证 | 锁定器件数 | 耗时 |
 | --- | --- | --- | --- | --- | --- |
-| `case1-breath555-charge-eco` | `PASSED` | `PASSED` | - | 38 | 7404 ms |
-| `case2-breath555-unsafe-rollback` | `ROLLED_BACK` | `ROLLED_BACK` | SHA-256 一致 | 38 | 7520 ms |
-| `case3-4layer-294part-audit` | `PASSED` | `PASSED` | - | 300 | 14153 ms |
+| `case1-breath555-charge-eco` | `PASSED` | `PASSED` | - | 38 | 7862 ms |
+| `case2-breath555-unsafe-rollback` | `ROLLED_BACK` | `ROLLED_BACK` | SHA-256 一致 | 38 | 7575 ms |
+| `case3-4layer-294part-audit` | `PASSED` | `PASSED` | - | 300 | 14349 ms |
