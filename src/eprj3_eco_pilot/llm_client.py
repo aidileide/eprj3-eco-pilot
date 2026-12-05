@@ -1,4 +1,4 @@
-"""统一多模型适配层：支持 12 家官方厂商、单中转站多模型路由、.env 加载、Tool-Calling 与 AI 语义审图。"""
+"""统一多模型适配层：支持 13 家官方厂商、单中转站多模型路由、.env 加载、Tool-Calling 与 AI 语义审图。"""
 
 from __future__ import annotations
 
@@ -119,6 +119,14 @@ BUILTIN_PROVIDERS: tuple[ProviderSpec, ...] = (
         notes="聚合开源大模型统一评测端点",
     ),
     ProviderSpec(
+        id="grok",
+        vendor="xAI Grok",
+        base_url="https://api.x.ai/v1",
+        env_key="GROK_API_KEY",
+        default_model="grok-4.7",
+        notes="xAI 官方端点，或支持 Grok 系模型的中转站",
+    ),
+    ProviderSpec(
         id="ollama",
         vendor="本地 Ollama",
         base_url="http://127.0.0.1:11434/v1",
@@ -227,6 +235,18 @@ def _normalize_message_content(raw_content: Any) -> str:
     return str(raw_content or "")
 
 
+def _try_parse_json_dict(raw: str) -> dict[str, Any] | None:
+    """尝试以严格与非严格模式解析单个 JSON 对象（允许字符串内含未转义控制字符）。"""
+    for strict in (True, False):
+        try:
+            parsed = json.loads(raw, strict=strict)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+    return None
+
+
 def extract_json_object(text: str) -> dict[str, Any]:
     """容错提取模型回复中的 JSON 对象（自动剥离 <think> 思维链与 Markdown 围栏）。"""
     cleaned = _THINK_TAG_RE.sub("", text or "").strip()
@@ -234,19 +254,13 @@ def extract_json_object(text: str) -> dict[str, Any]:
     for m in _FENCE_RE.finditer(cleaned):
         candidate = m.group(1).strip()
         if candidate.startswith("{"):
-            try:
-                parsed = json.loads(candidate)
-                if isinstance(parsed, dict):
-                    return parsed
-            except json.JSONDecodeError:
-                pass
+            parsed = _try_parse_json_dict(candidate)
+            if parsed is not None:
+                return parsed
 
-    try:
-        parsed = json.loads(cleaned)
-        if isinstance(parsed, dict):
-            return parsed
-    except json.JSONDecodeError:
-        pass
+    parsed = _try_parse_json_dict(cleaned)
+    if parsed is not None:
+        return parsed
 
     # 通过感知字符串转义的括号匹配提取最外层 JSON 对象
     n = len(cleaned)
@@ -276,12 +290,10 @@ def extract_json_object(text: str) -> dict[str, Any]:
                     depth -= 1
                     if depth == 0:
                         snippet = cleaned[start : pos + 1]
-                        try:
-                            obj = json.loads(snippet)
-                            if isinstance(obj, dict):
-                                return obj
-                        except json.JSONDecodeError:
-                            break
+                        obj = _try_parse_json_dict(snippet)
+                        if obj is not None:
+                            return obj
+                        break
         idx = start + 1
 
     raise ValueError(f"无法从模型回复提取合法 JSON 对象: {cleaned[:200]}")
@@ -356,10 +368,15 @@ class UnifiedLLMClient:
         self.api_key = resolved_key
 
     def is_configured(self) -> bool:
-        """检查当前厂商是否具备可调用的凭据（本地 Ollama 无需密钥）。"""
+        """检查当前厂商是否具备可调用的凭据（本地 Ollama 无需密钥；拦截误把 URL 填入 API Key 的情况）。"""
         if not self.spec.requires_api_key:
             return True
-        return bool(self.api_key.strip())
+        key = self.api_key.strip()
+        if not key:
+            return False
+        if key.lower().startswith(("http://", "https://")):
+            return False
+        return True
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -375,14 +392,46 @@ class UnifiedLLMClient:
             return False
         return True
 
+    def _http_timeout(self) -> httpx.Timeout:
+        """建立包含 25s 连接与 TLS 握手超时的 httpx 超时配置。"""
+        return httpx.Timeout(self.timeout_sec, connect=25.0)
+
+    def _post_with_retry(
+        self,
+        client: httpx.Client,
+        payload: dict[str, Any],
+        max_attempts: int = 4,
+    ) -> httpx.Response:
+        """对瞬态网络/TLS 握手超时或 429/502/503/504 网关抖动自动执行退避重试。"""
+        last_exc: Exception | None = None
+        for attempt in range(1, max_attempts + 1):
+            try:
+                resp = client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=payload)
+                if resp.status_code in (429, 502, 503, 504) and attempt < max_attempts:
+                    time.sleep(2.0 * attempt)
+                    continue
+                return resp
+            except (httpx.TransportError, TimeoutError) as exc:
+                last_exc = exc
+                if attempt >= max_attempts:
+                    raise
+                time.sleep(2.0 * attempt)
+        assert last_exc is not None
+        raise last_exc
+
     def _post_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
-        with httpx.Client(timeout=self.timeout_sec) as client:
-            resp = client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=payload)
+        with httpx.Client(timeout=self._http_timeout()) as client:
+            resp = self._post_with_retry(client, payload)
             if resp.status_code in (400, 422) and "response_format" in payload:
                 fallback = {k: v for k, v in payload.items() if k != "response_format"}
-                resp = client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=fallback)
+                resp = self._post_with_retry(client, fallback)
             resp.raise_for_status()
             return resp.json()
+
+    def _apply_provider_payload_defaults(self, payload: dict[str, Any]) -> None:
+        """为 Claude / Anthropic 兼容中转补充足够 max_tokens，避免网关按过低默认值截断长 JSON。"""
+        if self.spec.id == "anthropic-compat" or "claude" in self.model.lower():
+            payload.setdefault("max_tokens", 4096)
 
     def chat_json(
         self,
@@ -390,7 +439,7 @@ class UnifiedLLMClient:
         response_schema: dict[str, Any] | None = None,
         temperature: float = 0.1,
     ) -> tuple[dict[str, Any], ProviderRunRecord]:
-        """发送对话请求并稳健提取 JSON 对象，同时返回 Token 与耗时记录。"""
+        """发送对话请求并稳健提取 JSON 对象（首轮截断/残缺自动自修复重试 1 次），同时返回 Token 与耗时。"""
         if not self.is_configured():
             raise RuntimeError(f"厂商 {self.spec.vendor} 未配置环境变量 {self.spec.env_key} 或中转站 RELAY_API_KEY")
 
@@ -399,6 +448,7 @@ class UnifiedLLMClient:
             "messages": messages,
             "temperature": temperature,
         }
+        self._apply_provider_payload_defaults(payload)
         if self._should_use_response_format():
             if response_schema is not None:
                 payload["response_format"] = {
@@ -410,19 +460,40 @@ class UnifiedLLMClient:
 
         t0 = time.perf_counter()
         data = self._post_chat(payload)
-        elapsed_ms = int((time.perf_counter() - t0) * 1000)
-
         msg_obj = (data.get("choices") or [{}])[0].get("message") or {}
         content = _normalize_message_content(msg_obj.get("content"))
         usage = data.get("usage") or {}
-        parsed = extract_json_object(content)
+        prompt_tokens = int(usage.get("prompt_tokens", 0))
+        completion_tokens = int(usage.get("completion_tokens", 0))
+
+        try:
+            parsed = extract_json_object(content)
+        except ValueError:
+            retry_messages = [
+                *messages,
+                {"role": "assistant", "content": content},
+                {
+                    "role": "user",
+                    "content": "上一条回复不是完整闭合的合法 JSON 对象。请用更简洁的摘要重新仅输出一个严格合法的 JSON 对象，不要包含 Markdown 围栏或多余解释。",
+                },
+            ]
+            retry_payload = {**payload, "messages": retry_messages}
+            retry_data = self._post_chat(retry_payload)
+            retry_msg = (retry_data.get("choices") or [{}])[0].get("message") or {}
+            content = _normalize_message_content(retry_msg.get("content"))
+            retry_usage = retry_data.get("usage") or {}
+            prompt_tokens += int(retry_usage.get("prompt_tokens", 0))
+            completion_tokens += int(retry_usage.get("completion_tokens", 0))
+            parsed = extract_json_object(content)
+
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
         record = ProviderRunRecord(
             provider_id=self.spec.id,
             vendor=self.spec.vendor,
             model=self.model,
             duration_ms=elapsed_ms,
-            prompt_tokens=int(usage.get("prompt_tokens", 0)),
-            completion_tokens=int(usage.get("completion_tokens", 0)),
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
             passed=isinstance(parsed, dict),
             raw_content=content,
         )
@@ -446,7 +517,7 @@ class UnifiedLLMClient:
         total_completion = 0
         t0 = time.perf_counter()
 
-        with httpx.Client(timeout=self.timeout_sec) as client:
+        with httpx.Client(timeout=self._http_timeout()) as client:
             for round_idx in range(1, max_rounds + 1):
                 payload: dict[str, Any] = {
                     "model": self.model,
@@ -455,7 +526,8 @@ class UnifiedLLMClient:
                     "tools": tools,
                     "tool_choice": "auto",
                 }
-                resp = client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=payload)
+                self._apply_provider_payload_defaults(payload)
+                resp = self._post_with_retry(client, payload)
                 if resp.status_code in (400, 422):
                     # 部分中转站模型暂未开放 Function Calling，降级回单轮 JSON 规划
                     parsed, fallback_rec = self.chat_json(conv, temperature=temperature)

@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from eprj3_eco_pilot.agents import EcoMultiAgentOrchestrator, EcoRequest
 from eprj3_eco_pilot.agents.orchestrator import build_semantic_review_context
+from eprj3_eco_pilot.agents.schemas import EcoAction
 from eprj3_eco_pilot.cases import CaseSpec, discover_cases
 from eprj3_eco_pilot.cli_bridge import LcedaCliBridge, LcedaCliError, find_lceda_executable
 from eprj3_eco_pilot.export_pack import (
@@ -492,6 +493,15 @@ def create_app(
 
     def _build_eco_request(payload: EcoRunPayload) -> EcoRequest:
         proj_path = _resolve_project_dir(payload.case_id, payload.project_dir)
+        explicit_actions: list[EcoAction] = []
+        if payload.case_id and not payload.project_dir:
+            spec = _get_cases_map().get(payload.case_id)
+            if (
+                spec is not None
+                and spec.explicit_actions
+                and payload.instruction.strip() == spec.instruction.strip()
+            ):
+                explicit_actions = [EcoAction.model_validate(a) for a in spec.explicit_actions]
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         run_tag = payload.case_id or proj_path.name
         work_dir = studio_work / f"{run_tag}_{stamp}" / "work"
@@ -505,6 +515,7 @@ def create_app(
             model=payload.model,
             api_key=payload.custom_api_key,
             base_url=payload.custom_base_url,
+            explicit_actions=explicit_actions,
             lock_board_outline=payload.lock_board_outline,
             live_eda=payload.live_eda,
             keep_window_open=payload.keep_window_open,

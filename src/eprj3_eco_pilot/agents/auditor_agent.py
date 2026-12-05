@@ -116,9 +116,16 @@ class HardwareAuditorAgent:
             kw in request.instruction.lower()
             for kw in ("排雷", "自愈", "急救", "降本", "平替", "基础库", "heal", "rescue", "signoff")
         )
+        is_cost_opt_mode = any(
+            kw in request.instruction.lower()
+            for kw in ("降本", "平替", "基础库", "省钱", "basic part", "cost")
+        )
         before_score = signoff_before.health_score if signoff_before else signoff_after.health_score
         before_crit = signoff_before.critical_count if signoff_before else signoff_after.critical_count
-        signoff_ok = (signoff_after.critical_count == 0) if is_heal_mode else (signoff_after.critical_count <= before_crit)
+        before_savings = signoff_before.total_potential_savings_rmb if signoff_before else 0.0
+        crit_ok = (signoff_after.critical_count == 0) if is_heal_mode else (signoff_after.critical_count <= before_crit)
+        cost_ok = (signoff_after.total_potential_savings_rmb == 0) if (is_cost_opt_mode and before_savings > 0) else True
+        signoff_ok = crit_ok and cost_ok
         saved_fee = max(0.0, bom_before.estimated_extended_fee_rmb - bom_after.estimated_extended_fee_rmb)
         audits.append(
             ElectricalAuditItem(
@@ -129,6 +136,7 @@ class HardwareAuditorAgent:
                     f"致命雷 {before_crit} -> {signoff_after.critical_count} 项，"
                     f"SMT 扩展换料费 ¥{bom_before.estimated_extended_fee_rmb:.0f} -> ¥{bom_after.estimated_extended_fee_rmb:.0f}"
                     + (f"（立省 ¥{saved_fee:.0f}）" if saved_fee > 0 else "")
+                    + (f"（尚有 ¥{signoff_after.total_potential_savings_rmb:.0f} 可省扩展料号未全部平替）" if not cost_ok else "")
                 ),
             )
         )

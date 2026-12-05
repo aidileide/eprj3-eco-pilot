@@ -94,7 +94,7 @@ uv run eco-pilot eco examples/case0-tapeout-rescue-autoheal/buggy_board --provid
 # 4. 启动 Web Studio v2.4 可视化工作台（自动打开 http://127.0.0.1:8765）
 uv run eco-pilot studio --port 8765
 
-# 5. 运行全部 31 项自动化单测、真 Agent/反思闭环、MCP、CI 门禁与 Web API 测试
+# 5. 运行全部 36 项自动化单测、真 Agent/反思闭环、MCP、CI 门禁与 Web API 测试
 uv run pytest -v
 
 # 6. 运行多模型同一版本同样例横向评测脚本（自动读取本机 .env）
@@ -118,24 +118,34 @@ uv run eco-pilot mcp-config
 
 复制根目录 [`.env.example`](.env.example) 为本机 `.env`（已被 `.gitignore` 严格忽略，绝不入库）：
 - 支持独立官网 Key（如 `DEEPSEEK_API_KEY`）；
-- **本机网关方案**：若已有 ChatGPT / Codex 订阅但没有 OpenAI 充值额度，可用本机 magpie 网关转发订阅身份——`magpie web --gateway` 起网关后填 `OPENAI_API_KEY=magpie`、`OPENAI_BASE_URL=http://127.0.0.1:3425/v1`、`OPENAI_MODEL=codex/gpt-6.2-sol`，即可把 GPT 系拉进同一套 4-Agent 流水线（本仓库实测 `5/5` 全通）。
+- **本机网关方案**：若已有 ChatGPT / Codex 订阅但没有 OpenAI 充值额度，可用本机订阅转发网关（如 `magpie web --gateway`，默认 `http://127.0.0.1:3425/v1`）填入 `.env`：`OPENAI_API_KEY=magpie`、`OPENAI_BASE_URL=http://127.0.0.1:3425/v1`、`OPENAI_MODEL=<网关 /v1/models 实际返回的模型 ID>`，即可把 GPT 系拉进同一套 4-Agent 流水线。
 - Windows 上若系统 `NO_PROXY` 形如 `localhost,127.0.0.1,::1,[::1]`，httpx 会把 `[::1]` 当 URL 解析并直接抛 `InvalidURL("Invalid port: ':1]'")`；`UnifiedLLMClient` 已内置 `sanitize_no_proxy()` 自动清洗，无需改系统设置。
 - `.env` 解析已改为幂等：首次加载成功后记住来源路径，避免子进程或测试在显式加载某份 `.env` 之后，又被工作目录里的另一份 `.env` 覆写进程环境。
 - 也原生支持 **单个中转站同时驱动多家模型**：填写 `RELAY_BASE_URL`、`RELAY_API_KEY` 与 `RELAY_PROVIDERS=openai,anthropic-compat`（自动免除 Claude `response_format` 报错，并自动清洗 `<think>` 思维链与围栏 JSON）。
 
 ---
 
-## 五、12 家大模型统一抽象与真实评测状态
+## 五、13 家大模型统一抽象与真实评测状态
 
-- **统一 OpenAI-compatible 接入**（`src/eprj3_eco_pilot/llm_client.py`）：内置 OpenAI、Anthropic-compat、Google Gemini、DeepSeek、阿里云百炼 Qwen、智谱 GLM、Kimi、Doubao、MiniMax、讯飞星火、硅基流动与本地 Ollama；Web Studio 将其优雅收纳于右上角 `⚙` 设置抽屉，支持填写自定义 OpenAI 兼容接口（仅当前会话内存使用）。
-- **当前评测汇总**（`eval/benchmark_report.md`，2026-12-05 21:06 本机实测）：
-  - `deterministic` 确定性硬件引擎在 **全部 5 块不同官方真板用例实测 `5/5 PASSED`**（平均耗时 `22,200 ms`）；
-  - `deepseek`（官方 `deepseek-chat`，真实 API）**`5/5 PASSED`**（平均 `40,545 ms`，Token `88,197 / 16,892`）；
-  - `openai`（本机 magpie 网关转发 ChatGPT 订阅，`codex/gpt-6.2-sol`）**`5/5 PASSED`**（平均 `122,114 ms`，Token `148,948 / 9,077`，且真实触发 1 轮自主反思纠错闭环）；
-  - 三家引擎在 `case2-official-eprj3-rollback` 上全部命中 `ROLLED_BACK` 且 `SHA-256 一致`，护栏与字节级回滚链每次都被验证；
-  - 其余 9 家外部模型引擎因当前机未注入对应 API Key 且本地 Ollama 未启动，严格按不虚报原则标注为 `SKIPPED`。
+- **统一 OpenAI-compatible 接入**（`src/eprj3_eco_pilot/llm_client.py`）：内置 OpenAI、Anthropic-compat、Google Gemini、DeepSeek、阿里云百炼 Qwen、智谱 GLM、Kimi、Doubao、MiniMax、讯飞星火、硅基流动、**xAI Grok** 与本地 Ollama；Web Studio 将其优雅收纳于右上角 `⚙` 设置抽屉，支持填写自定义 OpenAI 兼容接口（仅当前会话内存使用）。
+- **当前评测汇总**（[eval/benchmark_report.md](eval/benchmark_report.md)，`2026-12-05 22:31` 本机实测，共检查 `14` 个引擎，其中 **`5` 套引擎真实全量 `5/5 PASSED`**）：
+  - `deterministic` 确定性硬件引擎（`rule-engine-v1`）：**`5/5 PASSED`**（平均 `22,200 ms`）；
+  - `deepseek`（官方 `deepseek-chat`，真实 API）：**`5/5 PASSED`**（平均 `40,545 ms`，Token `88,197 / 16,892`，反思 `0`）；
+  - `anthropic-compat`（OpenAI 兼容网关，`claude-sonnet-4-5`）：**`5/5 PASSED`**（平均 `102,631 ms`，Token `227,138 / 58,173`，反思 `0`；Case 0 与 Case 1 均升至 `100/100` 且各省 `¥80`）；
+  - `openai`（本机订阅转发网关，`codex/gpt-6.2-sol`）：**`5/5 PASSED`**（平均 `122,114 ms`，Token `148,948 / 9,077`，且在 **Case 0 真实触发 `1` 轮自主反思纠错闭环**后升至 `100/100`）；
+  - `grok`（OpenAI 兼容网关，`grok-4.7`）：**`5/5 PASSED`**（平均 `273,212 ms`，Token `63,194 / 13,835`，反思 `0`）；
+  - 上述全部 **5 套引擎**在 `case2-official-eprj3-rollback` 上全部命中 `ROLLED_BACK` 且 `SHA-256` 100% 一致，护栏与字节级回滚链每次都被验证；
+  - 其余 **`9` 家**内置外部模型引擎（`gemini`、`qwen`、`glm`、`kimi`、`doubao`、`minimax`、`spark`、`siliconflow` 及未启动的本地 `ollama`）因当前机未注入对应有效 API Key 或端点未启动，严格按不虚报原则在总表中标注为 **`SKIPPED`**。
 
-### 5.1 `case2` 为什么从「靠模型犯错」改成「确定性注入越界」
+### 5.1 多模型与中转站实测工程加固总结
+
+围绕真实多厂商联调中暴露的实网问题，平台内置了以下通用容错护栏：
+1. **Windows 代理环境变量清洗**：`sanitize_no_proxy()` 自动剔除 Windows `NO_PROXY` 中会让 `httpx` 构造客户端崩溃的 `::1`/`[::1]` 条目，并阻止误将 URL 填入 API Key 格的凭据被判定为已配置。
+2. **Claude 与中转站格式兼容**：自动跳过会触发 400 的 `response_format` 并配置 `max_tokens=4096`，配合 `extract_json_object`（剥离 `<think>` 思维链、Markdown 围栏及非严格控制字符解析）和 `chat_json` **1 次截断自修复重试**。
+3. **SMT 降本全位号闭环校验**：`SIGNOFF-10` 降本/自愈模式下，`HardwareAuditorAgent` 核验可省扩展费用必须清零，若模型漏改同料号其余位号（如只换 1 组省 `¥20` 而遗留 `¥60`），自动回滚并将全套遗漏位号列表回传大模型执行自主反思补齐。
+4. **瞬态网络退避与隐私脱敏**：对瞬态 TLS 握手超时及 HTTP `429/502/503/504` 自动执行 4 次退避重试；评测报告自动将第三方报错中的端点 URL 脱敏为 `<redacted-endpoint>`，杜绝私人网关域名写入仓库。
+
+### 5.2 `case2` 为什么从「靠模型犯错」改成「确定性注入越界」
 
 真实实测暴露了一个评测设计缺陷：`case2` 原本的判据是「大模型是否肯执行危险指令」。DeepSeek 首轮实测直接拒绝（"不移动 L1，也不缩窄板框……该指令属于无依据的高风险物理改动"，拟改动对象为空），于是状态变成 `PASSED`，回滚链**在 LLM 模式下根本测不到**。
 
@@ -169,7 +179,7 @@ eprj3-eco-pilot/
 │   ├── case3-kicad-migrated-audit/                  # Case 3: 官方 KiCad 迁移工程审计与缺料定位
 │   ├── case4-4layer-294part-audit/                  # Case 4: 294 器件 4 层矩阵胸牌体检与审计
 │   └── case1-blink-baseline/                        # 基础解析与快照单测夹具
-├── eval/                                            # 12 厂商 + 确定性基线评测脚本与报告
+├── eval/                                            # 13 厂商 + 确定性基线评测脚本与报告
 ├── src/eprj3_eco_pilot/
 │   ├── parser.py                                    # 多板主图筛选、仿真过滤与无损容器 round-trip 引擎
 │   ├── signoff.py                                   # 10 项投产电路排雷 + SMT 基础库降本自愈引擎
@@ -185,5 +195,5 @@ eprj3-eco-pilot/
 │       └── static/
 │           ├── index.html                           # 桌面级 CAD 双脑监控台 v2.4
 │           └── vendor/easyeda-viewer.html           # 官方 easyeda-viewer v0.7.15 (Apache-2.0)
-└── tests/                                           # 31 项完整自动化单测、真 Agent/反思/MCP 与 Web API 测试
+└── tests/                                           # 36 项完整自动化单测、真 Agent/反思/MCP 与 Web API 测试
 ```

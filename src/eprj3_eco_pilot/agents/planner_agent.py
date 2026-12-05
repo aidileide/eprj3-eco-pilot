@@ -38,7 +38,7 @@ VERIFIED_LCSC_CATALOG: dict[str, dict[str, Any]] = {
 
 
 class EcoPlannerAgent:
-    """硬件 ECO 方案规划与立创选型核验 Agent（支持确定性规则与 12 家大模型）。"""
+    """硬件 ECO 方案规划与立创选型核验 Agent（支持确定性规则与 13 家大模型）。"""
 
     def __init__(self, bridge: LcedaCliBridge | None = None) -> None:
         self.bridge = bridge
@@ -390,7 +390,9 @@ class EcoPlannerAgent:
             '{"target_designators": [...], "hops": 1, "summary": "...", "reasoning_summary": "...", '
             '"actions": [{"action_type": "update_sch_attrs", "designator": "R3", "updates": {...}, "rationale": "..."}], '
             '"risk_notes": [...]}\n'
-            "规范：除非指令明确要求移动器件或改动板框，否则严禁改动 PCB 位姿和 BOARD_OUTLINE；替料时必须严格保持与原封装一致（0402 只能换 0402）。"
+            "规范：除非指令明确要求移动器件或改动板框，否则严禁改动 PCB 位姿和 BOARD_OUTLINE；"
+            "替料时必须严格保持与原封装一致（0402 只能换 0402）；"
+            "当执行基础库降本/自愈（如 SIGNOFF-10）时，立创 SMT 按唯一扩展料号种数计费，必须把 signoff_findings.suggested_fixes 中同一料号对应的全部位号一并替换为指定 Basic Part（不可只换其中一两颗）。"
         )
         user_payload: dict[str, Any] = {
             "project_summary": summary_payload,

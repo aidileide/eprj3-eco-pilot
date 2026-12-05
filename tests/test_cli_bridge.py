@@ -1,4 +1,4 @@
-"""测试 lceda-pro CLI 桥接器与 12 家多模型适配器预设。"""
+"""测试 lceda-pro CLI 桥接器与 13 家多模型适配器预设。"""
 
 from __future__ import annotations
 
@@ -17,6 +17,10 @@ def test_builtin_providers_cover_at_least_10_vendors() -> None:
     assert len(BUILTIN_PROVIDERS) >= 10
     ids = [p.id for p in BUILTIN_PROVIDERS]
     assert len(ids) == len(set(ids))
+    assert "grok" in ids, "xAI Grok 通路必须在内置清单内（兼容官方及 OpenAI 兼容中转站）"
+    grok_spec = next(p for p in BUILTIN_PROVIDERS if p.id == "grok")
+    assert grok_spec.env_key == "GROK_API_KEY"
+    assert UnifiedLLMClient(provider_id="grok", api_key="dummy", model="grok-4.7").model == "grok-4.7"
     for spec in BUILTIN_PROVIDERS:
         assert spec.base_url.startswith(("https://", "http://"))
         assert spec.default_model

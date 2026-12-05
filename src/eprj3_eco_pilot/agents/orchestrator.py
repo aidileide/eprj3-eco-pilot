@@ -141,6 +141,11 @@ def _build_auditor_feedback(result: AgentRunResult) -> str:
         for f in result.signoff_after.findings:
             if f.severity == "CRITICAL":
                 lines.append(f"- 仍存在致命逻辑雷 [{f.rule_id}] {f.title}: 涉事={f.designators}, 建议fixes={[x.model_dump() for x in f.auto_fixes]}")
+            elif f.rule_id == "SIGNOFF-10" and f.severity != "PASS":
+                lines.append(
+                    f"- 仍残留未清零的扩展库降本项 [{f.rule_id}] {f.title}: 涉事全部位号={f.designators}, "
+                    f"必须一并补齐的建议fixes={[x.model_dump() for x in f.auto_fixes]}"
+                )
     return "\n".join(lines) or f"状态={result.status}，请重新校验器件属性、封装一致性和约束锁限制。"
 
 

@@ -1,4 +1,4 @@
-"""12 厂商多模型 + 确定性基线在 5 块官方真板工业级硬件 ECO 用例上的横向评测脚本。
+"""13 厂商多模型 + 确定性基线在 5 块官方真板工业级硬件 ECO 用例上的横向评测脚本。
 
 绝不伪造未配置密钥厂商的测试通过分：仅对 `deterministic` 基线及本机已配置 API Key / 运行中
 的本地 Ollama 执行真实评测，未配置厂商一律标注 `SKIPPED (未配置密钥)`。
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import tempfile
 from datetime import datetime
@@ -45,17 +46,99 @@ def _probe_ollama_reachable(base_url: str) -> bool:
         return False
 
 
+def _skipped_row_for_provider(pid: str, total_cases: int, *, not_selected_reason: str | None = None) -> dict[str, Any]:
+    """为未配置或未列入本次评测的内置厂商构造标准 SKIPPED 行。"""
+    if pid not in PROVIDERS_BY_ID:
+        return {
+            "provider_id": pid,
+            "vendor": pid,
+            "model": "-",
+            "env_key": "-",
+            "status": "SKIPPED",
+            "reason": "未知厂商 ID",
+            "passed_cases": 0,
+            "total_cases": total_cases,
+            "avg_duration_ms": None,
+            "case_details": [],
+        }
+    spec = PROVIDERS_BY_ID[pid]
+    client = UnifiedLLMClient(provider_id=pid)
+    vendor_name = f"{spec.vendor}{' [中转站]' if client.uses_relay else ''}"
+    reason = f"未设置环境变量 {spec.env_key}"
+    if not client.is_configured():
+        reason = f"未设置环境变量 {spec.env_key}"
+    elif pid == "ollama" and not _probe_ollama_reachable(spec.base_url):
+        reason = f"本地端点 {spec.base_url} 未启动"
+    elif not_selected_reason:
+        reason = not_selected_reason
+    return {
+        "provider_id": pid,
+        "vendor": vendor_name,
+        "model": client.model,
+        "env_key": spec.env_key,
+        "status": "SKIPPED",
+        "reason": reason,
+        "passed_cases": 0,
+        "total_cases": total_cases,
+        "avg_duration_ms": None,
+        "case_details": [],
+    }
+
+
+_URL_IN_ERR_RE = re.compile(r"https?://[^\s'\"`<>]+", re.I)
+_FOR_MORE_INFO_RE = re.compile(r"\s*For more information check:.*$", re.I | re.S)
+
+
+def _sanitize_error_text(raw: str) -> str:
+    """脱敏报错文本中的第三方端点 URL，避免私人中转域名进入开源评测报告。"""
+    if not raw:
+        return ""
+    cleaned = _FOR_MORE_INFO_RE.sub("", str(raw))
+    cleaned = _URL_IN_ERR_RE.sub("<redacted-endpoint>", cleaned)
+    return " ".join(cleaned.split())
+
+
+def _sanitize_row_errors(row: dict[str, Any]) -> dict[str, Any]:
+    """清洗单条评测汇总行内的错误信息，并保留既有通过数据。"""
+    out = dict(row)
+    if out.get("reason") and out.get("status") != "EVALUATED":
+        out["reason"] = _sanitize_error_text(str(out["reason"]))
+    details = []
+    for item in out.get("case_details") or []:
+        if isinstance(item, dict):
+            d = dict(item)
+            if d.get("error"):
+                d["error"] = _sanitize_error_text(str(d["error"]))
+            details.append(d)
+    out["case_details"] = details
+    return out
+
+
 def run_benchmark(
     provider_ids: list[str],
     live_eda: bool = False,
     json_out: Path | None = None,
     md_out: Path | None = None,
+    merge_existing: bool = False,
+    full_table: bool = False,
+    retry_failed_only: bool = False,
 ) -> dict[str, Any]:
     """执行横向评测并输出结构化 JSON 与 Markdown 报告。"""
     load_dotenv_if_present()
     cases = discover_cases(ROOT_DIR / "examples")
     orch = EcoMultiAgentOrchestrator()
-    rows: list[dict[str, Any]] = []
+
+    existing_by_id: dict[str, dict[str, Any]] = {}
+    if merge_existing and json_out is not None and json_out.is_file():
+        try:
+            old_data = json.loads(json_out.read_text(encoding="utf-8"))
+            for old_row in old_data.get("rows", []):
+                if isinstance(old_row, dict) and old_row.get("provider_id"):
+                    existing_by_id[str(old_row["provider_id"])] = _sanitize_row_errors(old_row)
+        except Exception:
+            existing_by_id = {}
+
+    run_rows_by_id: dict[str, dict[str, Any]] = {}
 
     for pid in provider_ids:
         if pid == "deterministic":
@@ -69,65 +152,40 @@ def run_benchmark(
             model_name = client.model
             env_key = spec.env_key
             if not client.is_configured():
-                rows.append(
-                    {
-                        "provider_id": pid,
-                        "vendor": vendor_name,
-                        "model": model_name,
-                        "env_key": env_key,
-                        "status": "SKIPPED",
-                        "reason": f"未设置环境变量 {env_key}",
-                        "passed_cases": 0,
-                        "total_cases": len(cases),
-                        "avg_duration_ms": None,
-                        "case_details": [],
-                    }
-                )
+                run_rows_by_id[pid] = _skipped_row_for_provider(pid, len(cases))
                 continue
             if pid == "ollama" and not _probe_ollama_reachable(spec.base_url):
-                rows.append(
-                    {
-                        "provider_id": pid,
-                        "vendor": vendor_name,
-                        "model": model_name,
-                        "env_key": env_key,
-                        "status": "SKIPPED",
-                        "reason": f"本地端点 {spec.base_url} 未启动",
-                        "passed_cases": 0,
-                        "total_cases": len(cases),
-                        "avg_duration_ms": None,
-                        "case_details": [],
-                    }
-                )
+                run_rows_by_id[pid] = _skipped_row_for_provider(pid, len(cases))
                 continue
         else:
-            rows.append(
-                {
-                    "provider_id": pid,
-                    "vendor": pid,
-                    "model": "-",
-                    "env_key": "-",
-                    "status": "SKIPPED",
-                    "reason": "未知厂商 ID",
-                    "passed_cases": 0,
-                    "total_cases": len(cases),
-                    "avg_duration_ms": None,
-                    "case_details": [],
-                }
-            )
+            run_rows_by_id[pid] = _skipped_row_for_provider(pid, len(cases))
             continue
+
+        existing_row = existing_by_id.get(pid) if (merge_existing and retry_failed_only) else None
+        old_case_map: dict[str, dict[str, Any]] = {}
+        if existing_row:
+            for item in existing_row.get("case_details") or []:
+                if isinstance(item, dict) and item.get("case_id"):
+                    old_case_map[str(item["case_id"])] = dict(item)
 
         case_details: list[dict[str, Any]] = []
         passed_cnt = 0
         total_ms = 0
-        prompt_toks = 0
-        comp_toks = 0
+        prompt_toks = int(existing_row.get("prompt_tokens") or 0) if (existing_row and old_case_map) else 0
+        comp_toks = int(existing_row.get("completion_tokens") or 0) if (existing_row and old_case_map) else 0
         retries_sum = 0
         run_error: str | None = None
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             for c in cases:
+                old_detail = old_case_map.get(c.case_id)
+                if retry_failed_only and old_detail and old_detail.get("actual_status") != "ERROR" and old_detail.get("matched") is True:
+                    case_details.append(old_detail)
+                    passed_cnt += 1
+                    total_ms += int(old_detail.get("duration_ms") or 0)
+                    retries_sum += int(old_detail.get("retry_count") or 0)
+                    continue
                 try:
                     res, matched = run_case_spec(
                         c,
@@ -168,7 +226,7 @@ def run_benchmark(
                         }
                     )
                 except Exception as exc:
-                    run_error = str(exc)
+                    run_error = _sanitize_error_text(str(exc))
                     case_details.append(
                         {
                             "case_id": c.case_id,
@@ -179,24 +237,55 @@ def run_benchmark(
                         }
                     )
 
-        rows.append(
-            {
-                "provider_id": pid,
-                "vendor": vendor_name,
-                "model": model_name,
-                "env_key": env_key,
-                "status": "EVALUATED" if run_error is None else "PARTIAL_ERROR",
-                "reason": run_error or "全用例实测完成",
-                "passed_cases": passed_cnt,
-                "total_cases": len(cases),
-                "pass_rate": round(passed_cnt / max(len(cases), 1), 4),
-                "avg_duration_ms": int(total_ms / max(len(cases), 1)),
-                "prompt_tokens": prompt_toks,
-                "completion_tokens": comp_toks,
-                "retries_total": retries_sum,
-                "case_details": case_details,
-            }
-        )
+        run_rows_by_id[pid] = {
+            "provider_id": pid,
+            "vendor": vendor_name,
+            "model": model_name,
+            "env_key": env_key,
+            "status": "EVALUATED" if run_error is None else "PARTIAL_ERROR",
+            "reason": run_error or "全用例实测完成",
+            "passed_cases": passed_cnt,
+            "total_cases": len(cases),
+            "pass_rate": round(passed_cnt / max(len(cases), 1), 4),
+            "avg_duration_ms": int(total_ms / max(len(cases), 1)),
+            "prompt_tokens": prompt_toks,
+            "completion_tokens": comp_toks,
+            "retries_total": retries_sum,
+            "case_details": case_details,
+        }
+
+    builtin_order = ["deterministic", *[p.id for p in BUILTIN_PROVIDERS]]
+    rows: list[dict[str, Any]] = []
+    if full_table:
+        ordered_ids = list(builtin_order)
+        for pid in provider_ids:
+            if pid not in ordered_ids:
+                ordered_ids.append(pid)
+        for pid in ordered_ids:
+            if pid in run_rows_by_id:
+                rows.append(run_rows_by_id[pid])
+            elif pid in existing_by_id and existing_by_id[pid].get("status") != "SKIPPED":
+                rows.append(existing_by_id[pid])
+            else:
+                rows.append(
+                    _skipped_row_for_provider(
+                        pid,
+                        len(cases),
+                        not_selected_reason="未列入本次 --providers 范围",
+                    )
+                )
+    elif merge_existing and existing_by_id:
+        merged_map = dict(existing_by_id)
+        merged_map.update(run_rows_by_id)
+        seen_ids: set[str] = set()
+        for pid in [*builtin_order, *existing_by_id.keys(), *provider_ids]:
+            if pid in merged_map and pid not in seen_ids:
+                rows.append(merged_map[pid])
+                seen_ids.add(pid)
+    else:
+        for pid in provider_ids:
+            if pid in run_rows_by_id:
+                rows.append(run_rows_by_id[pid])
 
     report = {
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -224,8 +313,9 @@ def run_benchmark(
             else "-"
         )
         ret_str = str(r.get("retries_total", 0)) if r["status"] != "SKIPPED" else "-"
+        reason_cell = " ".join(str(r.get("reason") or "").split()).replace("|", "\\|")[:140]
         md_lines.append(
-            f"| `{r['provider_id']}` | {r['vendor']} | `{r['model']}` | {r['status']} | {score_str} | {avg_str} | {tok_str} | {ret_str} | {r['reason']} |"
+            f"| `{r['provider_id']}` | {r['vendor']} | `{r['model']}` | {r['status']} | {score_str} | {avg_str} | {tok_str} | {ret_str} | {reason_cell} |"
         )
 
     evaluated = [r for r in rows if r["status"] != "SKIPPED"]
@@ -234,14 +324,14 @@ def run_benchmark(
         for r in evaluated:
             md_lines.append(f"### `{r['provider_id']}` ({r['vendor']})")
             md_lines.append("")
-            md_lines.append("| 用例 ID | 预期状态 | 实测状态 | 健康分变化 | SMT 净省 | 回滚验证 | 锁定器件数 | 耗时 |")
-            md_lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+            md_lines.append("| 用例 ID | 预期状态 | 实测状态 | 健康分变化 | SMT 净省 | 回滚验证 | 锁定器件数 | 反思 | 耗时 |")
+            md_lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
             for d in r["case_details"]:
                 rb = "SHA-256 一致" if d.get("rollback_verified") else "-"
                 sc = f"{d.get('health_before', '-')} -> {d.get('health_after', '-')}" if d.get("health_before") is not None else "-"
                 sv = f"¥{d.get('smt_savings_rmb', 0):.0f}" if (d.get("smt_savings_rmb") or 0) > 0 else "-"
                 md_lines.append(
-                    f"| `{d['case_id']}` | `{d['expected_status']}` | `{d['actual_status']}` | {sc} | {sv} | {rb} | {d.get('locked_count', '-')} | {d.get('duration_ms', '-')} ms |"
+                    f"| `{d['case_id']}` | `{d['expected_status']}` | `{d['actual_status']}` | {sc} | {sv} | {rb} | {d.get('locked_count', '-')} | {d.get('retry_count', 0)} | {d.get('duration_ms', '-')} ms |"
                 )
             md_lines.append("")
 
@@ -256,11 +346,11 @@ def run_benchmark(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="EPRJ3-ECO-Pilot 12 厂商与基线评测脚本")
+    parser = argparse.ArgumentParser(description="EPRJ3-ECO-Pilot 13 厂商与基线评测脚本")
     parser.add_argument(
         "--providers",
         default="auto",
-        help="要评测的引擎列表：deterministic、auto/all（扫描 12 厂商），或逗号分隔 ID",
+        help="要评测的引擎列表：deterministic、auto/all（扫描 13 厂商），或逗号分隔 ID",
     )
     parser.add_argument("--live", action="store_true", help="是否联动本机桌面嘉立创EDA客户端执行实机 DRC")
     parser.add_argument(
@@ -273,9 +363,32 @@ def main() -> int:
         type=Path,
         default=ROOT_DIR / "eval" / "benchmark_report.md",
     )
+    parser.add_argument(
+        "--merge-existing",
+        action="store_true",
+        help="保留既有 benchmark_results.json 中其他已实测引擎结果，不重复重跑",
+    )
+    parser.add_argument(
+        "--full-table",
+        action="store_true",
+        help="输出完整 14 行总表（1 规则基线 + 13 内置厂商，未配置厂商标为 SKIPPED）",
+    )
+    parser.add_argument(
+        "--retry-failed-only",
+        action="store_true",
+        help="与 --merge-existing 配合：跳过已通过用例，仅补跑既有记录中 ERROR 或缺失的用例",
+    )
     args = parser.parse_args()
     pids = _resolve_provider_list(args.providers)
-    rep = run_benchmark(pids, live_eda=args.live, json_out=args.json_out, md_out=args.md_out)
+    rep = run_benchmark(
+        pids,
+        live_eda=args.live,
+        json_out=args.json_out,
+        md_out=args.md_out,
+        merge_existing=args.merge_existing,
+        full_table=args.full_table,
+        retry_failed_only=args.retry_failed_only,
+    )
     evaluated = [r for r in rep["rows"] if r["status"] != "SKIPPED"]
     print(f"评测完成：共检查 {len(rep['rows'])} 个引擎，其中 {len(evaluated)} 个已完成实测，输出 -> {args.md_out}")
     for r in evaluated:

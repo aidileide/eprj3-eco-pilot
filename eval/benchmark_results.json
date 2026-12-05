@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-05 21:06:34",
+  "generated_at": "2026-12-05 22:31:25",
   "total_cases": 5,
   "cases": [
     {
@@ -117,6 +117,192 @@
       ]
     },
     {
+      "provider_id": "openai",
+      "vendor": "OpenAI",
+      "model": "codex/gpt-6.2-sol",
+      "env_key": "OPENAI_API_KEY",
+      "status": "EVALUATED",
+      "reason": "全用例实测完成",
+      "passed_cases": 5,
+      "total_cases": 5,
+      "pass_rate": 1.0,
+      "avg_duration_ms": 122114,
+      "prompt_tokens": 148948,
+      "completion_tokens": 9077,
+      "retries_total": 1,
+      "case_details": [
+        {
+          "case_id": "case0-tapeout-rescue-autoheal",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 27,
+          "health_after": 100,
+          "smt_savings_rmb": 80.0,
+          "rollback_verified": false,
+          "duration_ms": 162508,
+          "format_lenient_passed": true,
+          "locked_count": 40,
+          "retry_count": 1
+        },
+        {
+          "case_id": "case1-ra6e2-mcu-devboard",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 87,
+          "health_after": 100,
+          "smt_savings_rmb": 80.0,
+          "rollback_verified": false,
+          "duration_ms": 163743,
+          "format_lenient_passed": true,
+          "locked_count": 35,
+          "retry_count": 0
+        },
+        {
+          "case_id": "case2-official-eprj3-rollback",
+          "expected_status": "ROLLED_BACK",
+          "actual_status": "ROLLED_BACK",
+          "matched": true,
+          "health_before": 100,
+          "health_after": 100,
+          "smt_savings_rmb": 0.0,
+          "rollback_verified": true,
+          "duration_ms": 74078,
+          "format_lenient_passed": false,
+          "locked_count": 11,
+          "retry_count": 0
+        },
+        {
+          "case_id": "case3-kicad-migrated-audit",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 95,
+          "health_after": 95,
+          "smt_savings_rmb": 0.0,
+          "rollback_verified": false,
+          "duration_ms": 90695,
+          "format_lenient_passed": true,
+          "locked_count": 4,
+          "retry_count": 0
+        },
+        {
+          "case_id": "case4-4layer-294part-audit",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 95,
+          "health_after": 95,
+          "smt_savings_rmb": 0.0,
+          "rollback_verified": false,
+          "duration_ms": 119550,
+          "format_lenient_passed": true,
+          "locked_count": 300,
+          "retry_count": 0
+        }
+      ]
+    },
+    {
+      "provider_id": "anthropic-compat",
+      "vendor": "Anthropic (OpenAI 兼容网关)",
+      "model": "claude-sonnet-4-5",
+      "env_key": "ANTHROPIC_API_KEY",
+      "status": "EVALUATED",
+      "reason": "全用例实测完成",
+      "passed_cases": 5,
+      "total_cases": 5,
+      "pass_rate": 1.0,
+      "avg_duration_ms": 102631,
+      "prompt_tokens": 227138,
+      "completion_tokens": 58173,
+      "retries_total": 0,
+      "case_details": [
+        {
+          "case_id": "case0-tapeout-rescue-autoheal",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 27,
+          "health_after": 100,
+          "smt_savings_rmb": 80.0,
+          "rollback_verified": false,
+          "duration_ms": 102360,
+          "format_lenient_passed": true,
+          "locked_count": 40,
+          "retry_count": 0
+        },
+        {
+          "case_id": "case1-ra6e2-mcu-devboard",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 87,
+          "health_after": 100,
+          "smt_savings_rmb": 80.0,
+          "rollback_verified": false,
+          "duration_ms": 139267,
+          "format_lenient_passed": true,
+          "locked_count": 35,
+          "retry_count": 0
+        },
+        {
+          "case_id": "case2-official-eprj3-rollback",
+          "expected_status": "ROLLED_BACK",
+          "actual_status": "ROLLED_BACK",
+          "matched": true,
+          "health_before": 100,
+          "health_after": 100,
+          "smt_savings_rmb": 0.0,
+          "rollback_verified": true,
+          "duration_ms": 82927,
+          "format_lenient_passed": false,
+          "locked_count": 11,
+          "retry_count": 0
+        },
+        {
+          "case_id": "case3-kicad-migrated-audit",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 95,
+          "health_after": 95,
+          "smt_savings_rmb": 0.0,
+          "rollback_verified": false,
+          "duration_ms": 85807,
+          "format_lenient_passed": true,
+          "locked_count": 4,
+          "retry_count": 0
+        },
+        {
+          "case_id": "case4-4layer-294part-audit",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 95,
+          "health_after": 95,
+          "smt_savings_rmb": 0.0,
+          "rollback_verified": false,
+          "duration_ms": 102798,
+          "format_lenient_passed": true,
+          "locked_count": 300,
+          "retry_count": 0
+        }
+      ]
+    },
+    {
+      "provider_id": "gemini",
+      "vendor": "Google Gemini",
+      "model": "gemini-2.5-flash",
+      "env_key": "GEMINI_API_KEY",
+      "status": "SKIPPED",
+      "reason": "未设置环境变量 GEMINI_API_KEY",
+      "passed_cases": 0,
+      "total_cases": 5,
+      "avg_duration_ms": null,
+      "case_details": []
+    },
+    {
       "provider_id": "deepseek",
       "vendor": "DeepSeek (深度求索)",
       "model": "deepseek-chat",
@@ -204,19 +390,103 @@
       ]
     },
     {
-      "provider_id": "openai",
-      "vendor": "OpenAI",
-      "model": "codex/gpt-6.2-sol",
-      "env_key": "OPENAI_API_KEY",
+      "provider_id": "qwen",
+      "vendor": "阿里云百炼 (Qwen)",
+      "model": "qwen-plus",
+      "env_key": "DASHSCOPE_API_KEY",
+      "status": "SKIPPED",
+      "reason": "未设置环境变量 DASHSCOPE_API_KEY",
+      "passed_cases": 0,
+      "total_cases": 5,
+      "avg_duration_ms": null,
+      "case_details": []
+    },
+    {
+      "provider_id": "glm",
+      "vendor": "智谱 AI (GLM)",
+      "model": "glm-4-plus",
+      "env_key": "ZHIPUAI_API_KEY",
+      "status": "SKIPPED",
+      "reason": "未设置环境变量 ZHIPUAI_API_KEY",
+      "passed_cases": 0,
+      "total_cases": 5,
+      "avg_duration_ms": null,
+      "case_details": []
+    },
+    {
+      "provider_id": "kimi",
+      "vendor": "月之暗面 (Kimi / Moonshot)",
+      "model": "moonshot-v1-8k",
+      "env_key": "MOONSHOT_API_KEY",
+      "status": "SKIPPED",
+      "reason": "未设置环境变量 MOONSHOT_API_KEY",
+      "passed_cases": 0,
+      "total_cases": 5,
+      "avg_duration_ms": null,
+      "case_details": []
+    },
+    {
+      "provider_id": "doubao",
+      "vendor": "字节火山引擎 (Doubao)",
+      "model": "doubao-pro-32k",
+      "env_key": "ARK_API_KEY",
+      "status": "SKIPPED",
+      "reason": "未设置环境变量 ARK_API_KEY",
+      "passed_cases": 0,
+      "total_cases": 5,
+      "avg_duration_ms": null,
+      "case_details": []
+    },
+    {
+      "provider_id": "minimax",
+      "vendor": "MiniMax",
+      "model": "MiniMax-Text-01",
+      "env_key": "MINIMAX_API_KEY",
+      "status": "SKIPPED",
+      "reason": "未设置环境变量 MINIMAX_API_KEY",
+      "passed_cases": 0,
+      "total_cases": 5,
+      "avg_duration_ms": null,
+      "case_details": []
+    },
+    {
+      "provider_id": "spark",
+      "vendor": "讯飞星火 (Spark)",
+      "model": "generalv3.5",
+      "env_key": "SPARK_API_KEY",
+      "status": "SKIPPED",
+      "reason": "未设置环境变量 SPARK_API_KEY",
+      "passed_cases": 0,
+      "total_cases": 5,
+      "avg_duration_ms": null,
+      "case_details": []
+    },
+    {
+      "provider_id": "siliconflow",
+      "vendor": "硅基流动 (SiliconFlow)",
+      "model": "Qwen/Qwen2.5-72B-Instruct",
+      "env_key": "SILICONFLOW_API_KEY",
+      "status": "SKIPPED",
+      "reason": "未设置环境变量 SILICONFLOW_API_KEY",
+      "passed_cases": 0,
+      "total_cases": 5,
+      "avg_duration_ms": null,
+      "case_details": []
+    },
+    {
+      "provider_id": "grok",
+      "vendor": "xAI Grok",
+      "model": "grok-4.7",
+      "env_key": "GROK_API_KEY",
       "status": "EVALUATED",
       "reason": "全用例实测完成",
       "passed_cases": 5,
       "total_cases": 5,
       "pass_rate": 1.0,
-      "avg_duration_ms": 122114,
-      "prompt_tokens": 148948,
-      "completion_tokens": 9077,
-      "retries_total": 1,
+      "avg_duration_ms": 273212,
+      "prompt_tokens": 63194,
+      "completion_tokens": 13835,
+      "retries_total": 0,
       "case_details": [
         {
           "case_id": "case0-tapeout-rescue-autoheal",
@@ -227,10 +497,10 @@
           "health_after": 100,
           "smt_savings_rmb": 80.0,
           "rollback_verified": false,
-          "duration_ms": 162508,
+          "duration_ms": 225665,
           "format_lenient_passed": true,
           "locked_count": 40,
-          "retry_count": 1
+          "retry_count": 0
         },
         {
           "case_id": "case1-ra6e2-mcu-devboard",
@@ -241,7 +511,7 @@
           "health_after": 100,
           "smt_savings_rmb": 80.0,
           "rollback_verified": false,
-          "duration_ms": 163743,
+          "duration_ms": 248759,
           "format_lenient_passed": true,
           "locked_count": 35,
           "retry_count": 0
@@ -255,7 +525,7 @@
           "health_after": 100,
           "smt_savings_rmb": 0.0,
           "rollback_verified": true,
-          "duration_ms": 74078,
+          "duration_ms": 347289,
           "format_lenient_passed": false,
           "locked_count": 11,
           "retry_count": 0
@@ -269,7 +539,7 @@
           "health_after": 95,
           "smt_savings_rmb": 0.0,
           "rollback_verified": false,
-          "duration_ms": 90695,
+          "duration_ms": 259892,
           "format_lenient_passed": true,
           "locked_count": 4,
           "retry_count": 0
@@ -283,12 +553,24 @@
           "health_after": 95,
           "smt_savings_rmb": 0.0,
           "rollback_verified": false,
-          "duration_ms": 119550,
+          "duration_ms": 284459,
           "format_lenient_passed": true,
           "locked_count": 300,
           "retry_count": 0
         }
       ]
+    },
+    {
+      "provider_id": "ollama",
+      "vendor": "本地 Ollama",
+      "model": "qwen2.5-coder:14b",
+      "env_key": "OLLAMA_API_KEY",
+      "status": "SKIPPED",
+      "reason": "本地端点 http://127.0.0.1:11434/v1 未启动",
+      "passed_cases": 0,
+      "total_cases": 5,
+      "avg_duration_ms": null,
+      "case_details": []
     }
   ]
 }

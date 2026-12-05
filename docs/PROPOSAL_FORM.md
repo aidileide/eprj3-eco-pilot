@@ -31,7 +31,7 @@
 三、核心量化目标
 1. 实现10项「DRC漏报」投产排雷引擎 + 28种0402/0603/0805实库Basic Part自动原地平替，单板SMT换料费可净省 ¥80+。
 2. 构建4-Agent闭环流水线（TopologyImpact -> EcoPlanner -> ExecutionBridge -> HardwareAuditor），全板执行 0.001 mil 物理约束锁保护，越界或格式退化立即触发全工程 SHA-256 100% 字节级自动回滚。
-3. 提供支持12家大模型（及自定义OpenAI兼容接口）的统一抽象与标准化基准评测脚本 eval/run_benchmark.py。
+3. 提供支持13家大模型（及自定义OpenAI兼容接口）的统一抽象与标准化基准评测脚本 eval/run_benchmark.py。
 
 四、正常与异常场景验收样例（5块官方/真实电路板）
 1. 正常+自愈（Case 0，BREATH-555 2层板）：检出3项致命逻辑雷与4组扩展库阻容，联动桌面端自愈后健康分 27->100、SMT费 ¥240->¥160（省¥80）、40/40器件 0.00 mil 零漂移、SCH_Drc=0 / PCB_Drc=0。

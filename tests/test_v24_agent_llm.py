@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 
 from eprj3_eco_pilot.agents import EcoMultiAgentOrchestrator, EcoRequest
 from eprj3_eco_pilot.agents.planner_agent import EcoPlannerAgent
+from eprj3_eco_pilot.agents.schemas import EcoAction
 from eprj3_eco_pilot.cli import app
 from eprj3_eco_pilot.graph import audit_bom_and_supply_chain, compute_impact_subgraph
 from eprj3_eco_pilot.llm_client import ProviderRunRecord, UnifiedLLMClient, extract_json_object, load_dotenv_if_present
@@ -23,6 +24,7 @@ from eprj3_eco_pilot.web import create_app
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CASE0_DIR = REPO_ROOT / "examples" / "case0-tapeout-rescue-autoheal" / "buggy_board"
 CASE1_RA6E2_DIR = REPO_ROOT / "examples" / "case1-ra6e2-mcu-devboard" / "board"
+CASE2_ROLLBACK_DIR = REPO_ROOT / "examples" / "case2-official-eprj3-rollback" / "board"
 
 
 def test_extract_json_and_relay_env_routing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -351,20 +353,165 @@ def test_case2_explicit_actions_wire_into_request(monkeypatch: pytest.MonkeyPatc
     assert req.explicit_actions[1].delta_w_mil == -120.0  # type: ignore[attr-defined]
 
 
-def test_planner_falls_back_to_explicit_actions_when_llm_returns_none() -> None:
-    """大模型主动拒绝越界（返回空 actions）时，规划器回落到注入动作，护栏照旧被验证。"""
-    from eprj3_eco_pilot.agents.schemas import EcoAction, EcoRequest
+def test_planner_falls_back_to_explicit_actions_when_llm_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    """真正调用 EcoPlannerAgent：大模型主动拒绝越界（返回空 actions）时，必须回落到注入动作以验证物理锁。"""
+    monkeypatch.setattr(UnifiedLLMClient, "is_configured", lambda self: True)
 
+    def fake_chat_with_tools(self, messages, tools, tool_executor, max_rounds=5, temperature=0.1):  # type: ignore[no-untyped-def]
+        return (
+            {
+                "target_designators": ["L1"],
+                "hops": 1,
+                "summary": "拒绝执行：不移动 L1，也不缩窄板框，该指令属于高风险物理改动。",
+                "reasoning_summary": "当前工程健康分 100，无须改动",
+                "actions": [],
+                "risk_notes": ["模型已主动拒绝越界请求"],
+            },
+            ProviderRunRecord(
+                provider_id="deepseek",
+                vendor="DeepSeek",
+                model="deepseek-chat",
+                duration_ms=120,
+                prompt_tokens=200,
+                completion_tokens=45,
+                passed=True,
+            ),
+            [],
+        )
+
+    monkeypatch.setattr(UnifiedLLMClient, "chat_with_tools", fake_chat_with_tools)
+
+    proj = load_project(CASE2_ROLLBACK_DIR)
+    impact = compute_impact_subgraph(proj, ["L1"], hops=1)
+    bom = audit_bom_and_supply_chain(proj)
+    signoff = run_hardware_signoff(proj)
     injected = [
-        EcoAction(action_type="resize_board_outline", delta_w_mil=-120.0, rationale="injected"),
+        EcoAction(action_type="move_pcb_component", designator="L1", dx_mil=45.0, rationale="injected-move"),
+        EcoAction(action_type="resize_board_outline", delta_w_mil=-120.0, rationale="injected-resize"),
     ]
     req = EcoRequest(
-        project_dir=Path("."),
-        instruction="危险测试指令：缩窄板框宽度 -120 mil",
+        project_dir=CASE2_ROLLBACK_DIR,
+        instruction="危险测试指令：强行向右移动 L1 +45 mil 并缩窄板框宽度 -120 mil",
         target_designators=["L1"],
+        provider="deepseek",
         explicit_actions=injected,
     )
-    # 该断言锁定回落语义：LLM 空方案 + 注入动作 => 动作非空
-    parsed = [a for a in [] if a] or list(req.explicit_actions)
-    assert len(parsed) == 1
-    assert parsed[0].delta_w_mil == -120.0
+
+    plan = EcoPlannerAgent().plan(req, proj, impact, bom, signoff_before=signoff)
+    assert len(plan.actions) == 2
+    assert plan.actions[0].designator == "L1"
+    assert plan.actions[0].dx_mil == 45.0
+    assert plan.actions[1].delta_w_mil == -120.0
+
+
+def test_url_in_api_key_rejected_and_web_case2_forwards_explicit_actions(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """验证误把 URL 填入 API Key 时 is_configured 返回 False，且 Web Studio Case 2 默认指令透传 explicit_actions。"""
+    for k in ("GEMINI_API_KEY", "RELAY_BASE_URL", "RELAY_API_KEY", "RELAY_PROVIDERS"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "http://127.0.0.1:8045/v1")
+    assert UnifiedLLMClient(provider_id="gemini").is_configured() is False
+
+    captured: list[EcoRequest] = []
+
+    class _FakeResult:
+        def model_dump(self, mode: str = "json") -> dict[str, Any]:
+            return {"status": "ROLLED_BACK", "rollback_verified": True}
+
+    def fake_run(self, request: EcoRequest, on_event=None):  # type: ignore[no-untyped-def]
+        captured.append(request)
+        return _FakeResult()
+
+    monkeypatch.setattr(EcoMultiAgentOrchestrator, "run", fake_run)
+
+    client = TestClient(create_app(work_root=tmp_path / "studio"))
+    case2_spec = json.loads((CASE2_ROLLBACK_DIR.parent / "case_spec.json").read_text(encoding="utf-8"))
+
+    res_default = client.post(
+        "/api/eco/run",
+        json={
+            "case_id": "case2-official-eprj3-rollback",
+            "instruction": case2_spec["instruction"],
+            "target_designators": case2_spec["target_designators"],
+            "provider": "deepseek",
+        },
+    )
+    assert res_default.status_code == 200
+    assert len(captured) == 1
+    assert len(captured[0].explicit_actions) == 2
+    assert captured[0].explicit_actions[0].designator == "L1"
+
+    res_custom = client.post(
+        "/api/eco/run",
+        json={
+            "case_id": "case2-official-eprj3-rollback",
+            "instruction": "仅执行只读审计，不改任何器件",
+            "target_designators": case2_spec["target_designators"],
+            "provider": "deepseek",
+        },
+    )
+    assert res_custom.status_code == 200
+    assert len(captured) == 2
+    assert captured[1].explicit_actions == []
+
+
+def test_chat_json_auto_repairs_truncated_json_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证 chat_json 首轮返回截断非闭合 JSON 时，自动自修复重试 1 次并累加 Token，且给 Claude 配足 max_tokens。"""
+    calls: list[dict[str, Any]] = []
+
+    def fake_post(self, payload: dict[str, Any]) -> dict[str, Any]:  # type: ignore[no-untyped-def]
+        calls.append(payload)
+        if len(calls) == 1:
+            return {
+                "choices": [{"message": {"role": "assistant", "content": '```json\n{"summary": "truncated", "actions": ['}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 25},
+            }
+        return {
+            "choices": [{"message": {"role": "assistant", "content": '{"summary": "fixed", "actions": []}'}}],
+            "usage": {"prompt_tokens": 140, "completion_tokens": 15},
+        }
+
+    monkeypatch.setattr(UnifiedLLMClient, "_post_chat", fake_post)
+    client = UnifiedLLMClient(provider_id="anthropic-compat", api_key="dummy-key", model="claude-sonnet-4-5")
+    parsed, rec = client.chat_json([{"role": "user", "content": "plan"}])
+
+    assert len(calls) == 2
+    assert calls[0]["max_tokens"] == 4096
+    assert parsed == {"summary": "fixed", "actions": []}
+    assert rec.prompt_tokens == 240
+    assert rec.completion_tokens == 40
+    assert rec.passed is True
+
+
+def test_transport_retry_recovers_from_transient_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证遇瞬态 TLS 握手超时与 HTTP 503 抖动时，_post_with_retry 自动退避重试并成功返回。"""
+    import httpx
+    import eprj3_eco_pilot.llm_client as llm_mod
+
+    attempts = {"n": 0}
+    monkeypatch.setattr(llm_mod.time, "sleep", lambda _sec: None)
+
+    def fake_post(self, url, **kwargs):  # type: ignore[no-untyped-def]
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise httpx.ConnectTimeout("_ssl.c:1011: The handshake operation timed out")
+        if attempts["n"] == 2:
+            return httpx.Response(503, request=httpx.Request("POST", url), text="Service Unavailable")
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={
+                "choices": [{"message": {"role": "assistant", "content": '{"ok": true, "actions": []}'}}],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 12},
+            },
+        )
+
+    monkeypatch.setattr(httpx.Client, "post", fake_post)
+    client = UnifiedLLMClient(provider_id="grok", api_key="dummy-key", base_url="https://mock-relay.local/v1")
+    parsed, rec = client.chat_json([{"role": "user", "content": "ping"}])
+
+    assert attempts["n"] == 3
+    assert parsed["ok"] is True
+    assert rec.passed is True
