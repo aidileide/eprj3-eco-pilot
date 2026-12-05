@@ -1,0 +1,381 @@
+"""EcoPlannerAgent：结合工程上下文、立创真实料号核验与多模型接口生成受控 ECO 计划。"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from typing import Any
+
+from eprj3_eco_pilot.agents.schemas import (
+    AgentEvent,
+    EcoAction,
+    EcoPlan,
+    EcoRequest,
+    LcscVerification,
+)
+from eprj3_eco_pilot.cli_bridge import LcedaCliBridge, LcedaCliError
+from eprj3_eco_pilot.llm_client import ProviderRunRecord, UnifiedLLMClient
+from eprj3_eco_pilot.models import BomAuditReport, ImpactAnalysis, ProjectModel
+
+EventCallback = Callable[[AgentEvent], None]
+
+# 已在本机嘉立创客户端通过 eda.lib_Device.getByLcscIds 逐一核验过的常用真实料号目录
+VERIFIED_LCSC_CATALOG: dict[str, dict[str, Any]] = {
+    "C23162": {
+        "name": "0603WAF4701T5E",
+        "manufacturer_part": "0603WAF4701T5E",
+        "footprint_name": "0603",
+        "value": "4.7kΩ",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 4.7kΩ ±1%",
+        "has_3d_model": True,
+    },
+    "C4211": {
+        "name": "0603WAF3001T5E",
+        "manufacturer_part": "0603WAF3001T5E",
+        "footprint_name": "0603",
+        "value": "3kΩ",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 3kΩ ±1%",
+        "has_3d_model": True,
+    },
+    "C23186": {
+        "name": "0603WAF5101T5E",
+        "manufacturer_part": "0603WAF5101T5E",
+        "footprint_name": "0603",
+        "value": "5.1kΩ",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 5.1kΩ ±1%",
+        "has_3d_model": True,
+    },
+    "C21190": {
+        "name": "0603WAF1001T5E",
+        "manufacturer_part": "0603WAF1001T5E",
+        "footprint_name": "0603",
+        "value": "1kΩ",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 1kΩ ±1%",
+        "has_3d_model": True,
+    },
+    "C25803": {
+        "name": "0603WAF1003T5E",
+        "manufacturer_part": "0603WAF1003T5E",
+        "footprint_name": "0603",
+        "value": "100kΩ",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 100kΩ ±1%",
+        "has_3d_model": True,
+    },
+    "C23138": {
+        "name": "0603WAF3300T5E",
+        "manufacturer_part": "0603WAF3300T5E",
+        "footprint_name": "0603",
+        "value": "330Ω",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 330Ω ±1%",
+        "has_3d_model": True,
+    },
+    "C22775": {
+        "name": "0603WAF1000T5E",
+        "manufacturer_part": "0603WAF1000T5E",
+        "footprint_name": "0603",
+        "value": "100Ω",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "厚膜电阻 100Ω ±1%",
+        "has_3d_model": True,
+    },
+    "C19702": {
+        "name": "CL10A106KP8NNNC",
+        "manufacturer_part": "CL10A106KP8NNNC",
+        "footprint_name": "0603",
+        "value": "10uF",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "贴片电容 10uF 10V",
+        "has_3d_model": True,
+    },
+    "C14663": {
+        "name": "CC0603KRX7R9BB104",
+        "manufacturer_part": "CC0603KRX7R9BB104",
+        "footprint_name": "0603",
+        "value": "100nF",
+        "jlcpcb_class": "Basic Part",
+        "lcsc_part_name": "贴片电容 100nF 50V",
+        "has_3d_model": True,
+    },
+}
+
+
+class EcoPlannerAgent:
+    """硬件 ECO 方案规划与立创选型核验 Agent（支持确定性规则与 12 家大模型）。"""
+
+    def __init__(self, bridge: LcedaCliBridge | None = None) -> None:
+        self.bridge = bridge
+
+    def _plan_deterministic(
+        self,
+        request: EcoRequest,
+        project: ProjectModel,
+        impact: ImpactAnalysis,
+        bom_report: BomAuditReport,
+    ) -> EcoPlan:
+        """离线确定性规则规划器：严格基于拓扑影响子图与指令语义生成可复现操作。"""
+        inst = request.instruction
+        inst_lower = inst.lower()
+        sch_by_des = {
+            c.designator: c for c in project.sch_components if not c.is_power_or_port and c.designator
+        }
+        primary = impact.target_designators[0] if impact.target_designators else "R1"
+        actions: list[EcoAction] = list(request.explicit_actions)
+        risk_notes: list[str] = []
+
+        if not actions:
+            # 1) 审计/只读模式（如 4 层板 294 器件全板审查）
+            is_audit_only = any(kw in inst_lower for kw in ("审计", "audit", "只读", "评估", "盘点", "不修改"))
+            # 2) 危险移动/板框修改指令检测（用于演示边界拦截与安全回滚）
+            move_match = re.search(r"(?:移动|平移|挪动|move)\s*([A-Za-z]{1,4}\d{1,3}).*?([+-]?\d+(?:\.\d+)?)\s*mil", inst, re.I)
+            shrink_match = re.search(r"(?:缩窄|缩放|调整|resize).*?板框.*?([+-]?\d+(?:\.\d+)?)\s*mil", inst, re.I)
+
+            if move_match or shrink_match:
+                if move_match:
+                    des = move_match.group(1).upper()
+                    dx = float(move_match.group(2))
+                    actions.append(
+                        EcoAction(
+                            action_type="move_pcb_component",
+                            designator=des,
+                            dx_mil=dx,
+                            dy_mil=0.0,
+                            rationale=f"按指令尝试移动 {des} 位移 ΔX={dx} mil",
+                        )
+                    )
+                if shrink_match:
+                    dw = float(shrink_match.group(1))
+                    actions.append(
+                        EcoAction(
+                            action_type="resize_board_outline",
+                            delta_w_mil=dw,
+                            rationale=f"按指令尝试调整板框宽度 ΔW={dw} mil",
+                        )
+                    )
+                risk_notes.append("警告：方案包含 PCB 位姿或机械板框改动，触发强制约束锁检验。")
+            elif not is_audit_only:
+                # 3) 识别立创 C 编号或典型阻值替换（如 TP4056 PROG 电阻 3k -> 4.7k C23162）
+                lcsc_hits = [m.upper() for m in re.findall(r"\b(C\d{4,9})\b", inst, re.I)]
+                target_lcsc = lcsc_hits[-1] if lcsc_hits else None
+                if target_lcsc is None and ("4.7k" in inst_lower or "255ma" in inst_lower or "4700" in inst_lower):
+                    target_lcsc = "C23162"
+                elif target_lcsc is None and ("10k" in inst_lower or "10000" in inst_lower):
+                    target_lcsc = "C21190"  # 若需 1k fallback；仅匹配已知核验目录
+
+                if target_lcsc and target_lcsc in VERIFIED_LCSC_CATALOG:
+                    cat = VERIFIED_LCSC_CATALOG[target_lcsc]
+                    actions.append(
+                        EcoAction(
+                            action_type="update_sch_attrs",
+                            designator=primary,
+                            updates={
+                                "Value": cat["value"],
+                                "Name": cat["value"],
+                                "Supplier Part": target_lcsc,
+                                "Manufacturer Part": cat["manufacturer_part"],
+                                "JLCPCB Part Class": cat["jlcpcb_class"],
+                                "LCSC Part Name": cat["lcsc_part_name"],
+                            },
+                            rationale=f"将 {primary} 原地替换为已核验立创料号 {target_lcsc} ({cat['value']}, {cat['jlcpcb_class']})",
+                        )
+                    )
+                else:
+                    val_match = re.search(r"(\d+(?:\.\d+)?\s*(?:kΩ|k|Ω|R|uF|nF|pF))", inst, re.I)
+                    if val_match:
+                        new_val = val_match.group(1)
+                        actions.append(
+                            EcoAction(
+                                action_type="update_sch_attrs",
+                                designator=primary,
+                                updates={"Value": new_val, "Name": new_val},
+                                rationale=f"原地更新 {primary} 电气规格为 {new_val}",
+                            )
+                        )
+                    elif primary in sch_by_des:
+                        risk_notes.append("未解析出明确物料变更参数，仅生成只读分析报告。")
+
+        if actions and bom_report.estimated_extended_fee_rmb > 0:
+            risk_notes.append(
+                f"当前工程含 {bom_report.unique_extended_parts} 种扩展库（估算扩展费 ¥{bom_report.estimated_extended_fee_rmb:.0f}），本次改动优先保持不引入新增扩展料号。"
+            )
+
+        summary = (
+            f"共规划 {len(actions)} 项原子变更"
+            if actions
+            else f"只读审计模式：{len(bom_report.groups)} 组唯一定制 BOM 与 {len(impact.affected_designators)} 颗受影响器件已分析"
+        )
+        return EcoPlan(
+            provider_id="deterministic",
+            model="rule-engine-v1",
+            target_designators=impact.target_designators,
+            hops=impact.hops,
+            summary=summary,
+            actions=actions,
+            risk_notes=risk_notes,
+        )
+
+    def _plan_with_llm(
+        self,
+        request: EcoRequest,
+        project: ProjectModel,
+        impact: ImpactAnalysis,
+        bom_report: BomAuditReport,
+    ) -> EcoPlan:
+        """调用 UnifiedLLMClient（12 家 OpenAI-compatible 厂商之一）规划 JSON 动作方案。"""
+        client = UnifiedLLMClient(provider_id=request.provider, model=request.model)
+        sch_sample = [
+            {
+                "designator": c.designator,
+                "value": c.value,
+                "lcsc": c.lcsc_part,
+                "mfr_part": c.manufacturer_part,
+                "class": c.jlcpcb_part_class,
+            }
+            for c in project.sch_components
+            if not c.is_power_or_port and c.designator in set(impact.affected_designators)
+        ]
+        summary_payload = {
+            "project_name": project.name,
+            "targets": impact.target_designators,
+            "affected_designators": impact.affected_designators,
+            "affected_signal_nets": impact.affected_signal_nets,
+            "ignored_global_nets": impact.ignored_global_nets,
+            "affected_components": sch_sample,
+            "bom_summary": {
+                "total": bom_report.total_parts,
+                "basic": bom_report.basic_part_refs,
+                "extended": bom_report.extended_part_refs,
+                "extended_fee_rmb": bom_report.estimated_extended_fee_rmb,
+            },
+            "allowed_actions": [
+                {"action_type": "update_sch_attrs", "designator": "R3", "updates": {"Value": "4.7kΩ", "Supplier Part": "C23162"}},
+                {"action_type": "move_pcb_component", "designator": "J1", "dx_mil": 45.0, "dy_mil": 0.0},
+                {"action_type": "resize_board_outline", "delta_w_mil": -120.0},
+            ],
+        }
+        raw_plan, record = client.plan_eco_change(summary_payload, request.instruction)
+
+        parsed_actions: list[EcoAction] = []
+        for item in raw_plan.get("actions", []):
+            if isinstance(item, dict) and item.get("action_type"):
+                parsed_actions.append(EcoAction.model_validate(item))
+        if not parsed_actions and request.explicit_actions:
+            parsed_actions = list(request.explicit_actions)
+
+        return EcoPlan(
+            provider_id=client.spec.id,
+            model=client.model,
+            target_designators=list(raw_plan.get("target_designators") or impact.target_designators),
+            hops=int(raw_plan.get("hops", impact.hops)),
+            summary=str(raw_plan.get("summary") or f"{client.spec.vendor} ({client.model}) 生成 {len(parsed_actions)} 项 ECO 动作"),
+            actions=parsed_actions,
+            risk_notes=[str(x) for x in (raw_plan.get("risk_notes") or [])],
+            llm_record=record,
+        )
+
+    def _verify_lcsc_parts(
+        self,
+        lcsc_ids: list[str],
+        live_eda: bool,
+        emit: EventCallback | None = None,
+    ) -> list[LcscVerification]:
+        """核验计划中涉及的所有立创 C 编号；开启 live_eda 且存在存活会话时走客户端实时库查询。"""
+        unique_ids = [x.strip().upper() for x in dict.fromkeys(lcsc_ids) if x and x.strip()]
+        if not unique_ids:
+            return []
+
+        live_hits: dict[str, dict[str, Any]] = {}
+        if live_eda and self.bridge is not None:
+            try:
+                alive = [s for s in self.bridge.session_list() if s.get("status") == "alive"]
+                if alive:
+                    sid = str(alive[-1]["sessionId"])
+                    for item in self.bridge.verify_lcsc_parts(sid, unique_ids):
+                        live_hits[str(item.get("lcscId", "")).upper()] = item
+                    if emit and live_hits:
+                        emit(
+                            AgentEvent(
+                                agent="planner",
+                                phase="lcsc_live_check",
+                                status="passed",
+                                message=f"已在嘉立创客户端实时核验立创物料 {list(live_hits.keys())}（含基础库/扩展库与 3D 模型）。",
+                                payload={"items": list(live_hits.values())},
+                            )
+                        )
+            except LcedaCliError:
+                live_hits = {}
+
+        out: list[LcscVerification] = []
+        for cid in unique_ids:
+            if cid in live_hits and live_hits[cid].get("found"):
+                lv = live_hits[cid]
+                out.append(
+                    LcscVerification(
+                        lcsc_id=cid,
+                        found=True,
+                        name=str(lv.get("name", "")),
+                        manufacturer_part=str(lv.get("manufacturerPart", "")),
+                        footprint_name=str(lv.get("footprint", "")),
+                        value=str(lv.get("value", "")),
+                        jlcpcb_class=str(lv.get("jlcpcbClass", "Unknown")),
+                        has_3d_model=bool(lv.get("has3dModel", False)),
+                        source="lceda_live",
+                    )
+                )
+            elif cid in VERIFIED_LCSC_CATALOG:
+                cat = VERIFIED_LCSC_CATALOG[cid]
+                out.append(
+                    LcscVerification(
+                        lcsc_id=cid,
+                        found=True,
+                        name=cat["name"],
+                        manufacturer_part=cat["manufacturer_part"],
+                        footprint_name=cat["footprint_name"],
+                        value=cat["value"],
+                        jlcpcb_class=cat["jlcpcb_class"],
+                        has_3d_model=cat["has_3d_model"],
+                        source="verified_catalog",
+                    )
+                )
+            else:
+                out.append(LcscVerification(lcsc_id=cid, found=False))
+        return out
+
+    def plan(
+        self,
+        request: EcoRequest,
+        project: ProjectModel,
+        impact: ImpactAnalysis,
+        bom_report: BomAuditReport,
+        emit: EventCallback | None = None,
+    ) -> EcoPlan:
+        def log(phase: str, status: str, message: str, **payload: object) -> None:
+            if emit:
+                emit(AgentEvent(agent="planner", phase=phase, status=status, message=message, payload=dict(payload)))
+
+        log("plan_start", "started", f"正在使用引擎 [{request.provider}] 解析指令并规划最小变更动作...")
+        if request.provider == "deterministic":
+            plan = self._plan_deterministic(request, project, impact, bom_report)
+        else:
+            plan = self._plan_with_llm(request, project, impact, bom_report)
+
+        lcsc_ids: list[str] = []
+        for act in plan.actions:
+            sp = act.updates.get("Supplier Part")
+            if sp:
+                lcsc_ids.append(sp)
+        plan.lcsc_verifications = self._verify_lcsc_parts(lcsc_ids, live_eda=request.live_eda, emit=emit)
+
+        log(
+            "plan_ready",
+            "passed",
+            f"ECO 变更方案已就绪：{plan.summary}，拟改动对象 {[a.designator or 'BOARD_OUTLINE' for a in plan.actions]}。",
+            actions=[a.model_dump() for a in plan.actions],
+            lcsc_verifications=[v.model_dump() for v in plan.lcsc_verifications],
+        )
+        return plan

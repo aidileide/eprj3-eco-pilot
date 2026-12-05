@@ -207,6 +207,156 @@ class LcedaCliBridge:
             args.append("--destroy")
         return self._run_json(args).get("value", {})
 
+    def activate(self) -> dict[str, Any]:
+        """将当前桌面嘉立创EDA专业版窗口置顶激活。"""
+        return self._run_json(["activate"], timeout_sec=15.0).get("value", {})
+
+    def close_sessions_for_project(self, project_path: Path) -> int:
+        """关闭指定工程路径下所有存活会话（防止双开写锁冲突）。"""
+        target = str(project_path.resolve()).replace("\\", "/").lower()
+        closed = 0
+        for s in self.session_list():
+            if s.get("status") != "alive":
+                continue
+            spath = str(s.get("path") or "").replace("\\", "/").lower()
+            if spath and (spath == target or target in spath or Path(spath).parent == Path(target).parent):
+                sid = str(s.get("sessionId") or "")
+                if sid:
+                    try:
+                        self.session_close(sid, destroy=True)
+                        closed += 1
+                    except LcedaCliError:
+                        pass
+        return closed
+
+    def verify_lcsc_parts(self, session_id: str, lcsc_ids: list[str]) -> list[dict[str, Any]]:
+        """在活跃客户端会话中通过 eda.lib_Device.getByLcscIds 逐个核验立创真实物料与 3D 模型。"""
+        unique_ids = [x.strip().upper() for x in dict.fromkeys(lcsc_ids) if x and x.strip()]
+        if not unique_ids:
+            return []
+        js_code = r"""
+const ids = __CLI__.args.ids;
+const out = [];
+for (const cid of ids) {
+  const res = await eda.lib_Device.getByLcscIds([cid]);
+  const d = res && res[0];
+  if (!d) {
+    out.push({ lcscId: cid, found: false });
+    continue;
+  }
+  const op = d.otherProperty || {};
+  out.push({
+    lcscId: cid,
+    found: true,
+    name: d.name || d.title || '',
+    manufacturerPart: op['Manufacturer Part'] || d.title || '',
+    manufacturer: op['Manufacturer'] || '',
+    footprint: op['Supplier Footprint'] || op['Footprint'] || '',
+    value: op['Value'] || op['LCSC Part Name'] || '',
+    jlcpcbClass: op['JLCPCB Part Class'] || 'Unknown',
+    has3dModel: Boolean(op['3D Model'] || op['3D Model Title']),
+    deviceUuid: d.uuid || null,
+    libraryUuid: d.libraryUuid || null,
+  });
+}
+return out;
+"""
+        return list(self.invoke(session_id, js_code, args={"ids": unique_ids}, timeout_ms=45000) or [])
+
+    def run_sch_and_pcb_verification(
+        self,
+        session_id: str,
+        import_to_pcb: bool = True,
+        rebuild_pours: bool = True,
+        keep_open: bool = True,
+    ) -> dict[str, Any]:
+        """在活跃会话中串行执行原理图 SCH_Drc、Protel2 网表、PCB 导入更新、重建铺铜与 PCB_Drc。"""
+        sch_res = self.invoke(
+            session_id,
+            r"""
+let pages = await eda.dmt_Schematic.getAllSchematicPagesInfo();
+for (let i = 0; i < 15 && (!pages || !pages.length); i++) {
+  await new Promise(r => setTimeout(r, 500));
+  pages = await eda.dmt_Schematic.getAllSchematicPagesInfo();
+}
+if (!pages || !pages.length) throw new Error('No schematic page found');
+await eda.dmt_EditorControl.openDocument(pages[0].uuid);
+await new Promise(r => setTimeout(r, 1200));
+await eda.sch_Document.save();
+await new Promise(r => setTimeout(r, 1200));
+const verbose = await eda.sch_Drc.check(true, false, true);
+const passed = await eda.sch_Drc.check(true, false, false);
+const netFile = await eda.sch_ManufactureData.getNetlistFile('eco_check_net', 'Protel2');
+const netText = netFile ? await netFile.text() : '';
+return {
+  schDrcPassed: Boolean(passed),
+  schDrcCount: Array.isArray(verbose) ? verbose.length : 0,
+  schDrcViolations: verbose || [],
+  netlistLen: netText.length,
+  netlistText: netText,
+};
+""",
+            timeout_ms=90000,
+        )
+
+        pcb_res = self.invoke(
+            session_id,
+            r"""
+const importToPcb = Boolean(__CLI__.args.importToPcb);
+const rebuildPours = Boolean(__CLI__.args.rebuildPours);
+const pcbs = await eda.dmt_Pcb.getAllPcbsInfo();
+if (!pcbs || !pcbs.length) return { hasPcb: false };
+await eda.dmt_EditorControl.openDocument(pcbs[0].uuid);
+await new Promise(r => setTimeout(r, 1200));
+let imported = null;
+if (importToPcb) {
+  imported = await eda.pcb_Document.importChanges(undefined, true);
+  await new Promise(r => setTimeout(r, 2500));
+}
+let pouredRegions = null;
+const existingPours = await eda.pcb_PrimitivePour.getAll() || [];
+if (rebuildPours && existingPours.length > 0) {
+  const poured = await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
+  pouredRegions = Array.isArray(poured) ? poured.length : 0;
+}
+await eda.pcb_Document.save();
+await new Promise(r => setTimeout(r, 1500));
+try { await eda.dmt_EditorControl.zoomToBoardOutline(); } catch (e) {
+  try { await eda.dmt_EditorControl.zoomToAllPrimitives(); } catch (e2) {}
+}
+const verbose = await eda.pcb_Drc.check(true, false, true);
+const passed = await eda.pcb_Drc.check(true, false, false);
+const comps = (await eda.pcb_PrimitiveComponent.getAll() || []).length;
+const lines = (await eda.pcb_PrimitiveLine.getAll() || []).length;
+const vias = (await eda.pcb_PrimitiveVia.getAll() || []).length;
+const pours = (await eda.pcb_PrimitivePour.getAll() || []).length;
+return {
+  hasPcb: true,
+  imported,
+  pouredRegions,
+  pcbDrcPassed: Boolean(passed),
+  pcbDrcCount: Array.isArray(verbose) ? verbose.length : 0,
+  pcbDrcViolations: verbose || [],
+  stats: { comps, lines, vias, pours },
+};
+""",
+            args={"importToPcb": import_to_pcb, "rebuildPours": rebuild_pours},
+            timeout_ms=150000,
+        )
+
+        if keep_open:
+            try:
+                self.activate()
+            except LcedaCliError:
+                pass
+        else:
+            try:
+                self.session_close(session_id, destroy=True)
+            except LcedaCliError:
+                pass
+
+        return {"sch": sch_res, "pcb": pcb_res}
+
     def invoke(
         self,
         session_id: str,
