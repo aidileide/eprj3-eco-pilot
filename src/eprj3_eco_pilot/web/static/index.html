@@ -777,7 +777,7 @@
     <div class="top-left">
       <div class="brand">
         <span class="app-title">EPRJ3-ECO-Pilot</span>
-        <span class="ver-tag">v2.3</span>
+        <span class="ver-tag">v2.4</span>
       </div>
       <div class="picker-wrap">
         <button class="picker-btn" id="picker-btn" type="button" title="切换 5 套真实工程或打开本机 .eprj3 目录">
@@ -823,7 +823,7 @@
           <button type="button" data-export="report">单文件 HTML 签核报告</button>
         </div>
       </div>
-      <button id="btn-open-settings" title="自定义 OpenAI 兼容模型与系统评测">⚙</button>
+      <button id="btn-open-settings" title="切换 AI Agent 大模型 / 中转站测通 / 复制 Harness MCP 配置">⚙ <span id="engine-badge" style="font-size:11px;color:var(--text-2);margin-left:2px;">规则</span></button>
     </div>
   </header>
 
@@ -976,32 +976,57 @@
     </div>
     <div class="modal-bd">
       <div class="field">
-        <label for="sel-engine">推理规划引擎</label>
+        <label for="sel-engine">推理规划模式</label>
         <select id="sel-engine">
-          <option value="deterministic">本地确定性硬件规则引擎（推荐，免密钥零误差）</option>
-          <option value="custom">自定义 OpenAI 兼容大模型接口</option>
+          <option value="deterministic">离线确定性硬件规则引擎（免密钥零误差，日常兜底）</option>
+          <option value="custom">真 AI Agent 深度模式（云端 API / 中转站多轮工具规划与反思纠错）</option>
         </select>
       </div>
       <div id="custom-llm-box" style="display:none;background:var(--bg-subtle);border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:12px;">
         <div class="field">
-          <label for="llm-url">Base URL</label>
+          <label for="llm-provider">厂商适配器</label>
+          <select id="llm-provider">
+            <option value="deepseek">deepseek · DeepSeek (深度求索)</option>
+            <option value="openai">openai · OpenAI / 中转站 ChatGPT</option>
+            <option value="anthropic-compat">anthropic-compat · 中转站 Claude</option>
+            <option value="gemini">gemini · Google Gemini</option>
+            <option value="qwen">qwen · 阿里云百炼 Qwen</option>
+            <option value="ollama">ollama · 本地 Ollama</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="llm-url">Base URL（官方或你的中转站地址）</label>
           <input type="text" id="llm-url" value="https://api.deepseek.com/v1" />
           <div class="preset-links">
-            <span>常用预设：</span>
-            <button class="link-btn" data-url="https://api.deepseek.com/v1" data-model="deepseek-chat">DeepSeek</button>
-            <button class="link-btn" data-url="https://dashscope.aliyuncs.com/compatible-mode/v1" data-model="qwen-plus">通义千问</button>
-            <button class="link-btn" data-url="http://127.0.0.1:11434/v1" data-model="qwen2.5-coder:14b">本地 Ollama</button>
+            <span>快捷预设：</span>
+            <button class="link-btn" data-provider="deepseek" data-url="https://api.deepseek.com/v1" data-model="deepseek-chat">DeepSeek</button>
+            <button class="link-btn" data-provider="openai" data-url="https://api.openai.com/v1" data-model="gpt-4o-mini">中转·ChatGPT</button>
+            <button class="link-btn" data-provider="anthropic-compat" data-url="https://api.anthropic.com/v1" data-model="claude-3-5-sonnet-latest">中转·Claude</button>
+            <button class="link-btn" data-provider="ollama" data-url="http://127.0.0.1:11434/v1" data-model="qwen2.5-coder:14b">Ollama</button>
           </div>
         </div>
         <div class="field">
-          <label for="llm-key">API Key（仅当前会话内存使用，绝不写盘）</label>
-          <input type="password" id="llm-key" placeholder="sk-...（Ollama 本地可留空）" />
+          <label for="llm-key">API Key（仅当前会话内存使用，若 .env 已配好可留空）</label>
+          <input type="password" id="llm-key" placeholder="sk-...（若本机 .env 已配或使用 Ollama 可留空）" />
         </div>
-        <div class="field" style="margin-bottom:0;">
+        <div class="field" style="margin-bottom:8px;">
           <label for="llm-model">模型名称</label>
           <input type="text" id="llm-model" value="deepseek-chat" />
         </div>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <button type="button" id="btn-test-llm">测试连通性</button>
+          <span id="llm-test-status" style="font-size:11.5px;color:var(--text-3);"></span>
+        </div>
       </div>
+      <details class="pass-fold" style="margin-bottom:10px;">
+        <summary>挂载到 DeepSeek Harness / Claude Code / Antigravity（免配 API 套餐模式）</summary>
+        <div style="padding-top:8px;font-size:12px;color:var(--text-2);">
+          <div style="margin-bottom:6px;">将下方 MCP JSON 配置贴入 Harness 的 <code class="mono">mcpServers</code>，即可用宿主订阅模型直接调用我们的 <b>7 项专业硬件工具</b>：</div>
+          <pre id="mcp-cfg-pre" class="mono" style="margin:0 0 6px;padding:8px;background:#f8fafc;border:1px solid var(--border);border-radius:6px;font-size:11px;overflow:auto;">载入中...</pre>
+          <button type="button" id="btn-copy-mcp">一键复制 MCP 配置</button>
+          <span id="mcp-copy-msg" style="font-size:11.5px;color:var(--ok);margin-left:8px;"></span>
+        </div>
+      </details>
       <div style="background:var(--bg-subtle);border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:12px;">
         <div style="font-weight:600;margin-bottom:3px;">H610 电脑主板大板压测（93 MB 官方真实主板）</div>
         <div style="color:var(--text-2);">在项目根目录运行 <code class="mono">.\.venv\Scripts\python.exe scripts\fetch_h610_stress_board.py</code> 下载后，在左上角切换弹层填入 <code class="mono">runs/local_boards/H610-eprj3</code> 即可实机打开。</div>
@@ -1029,6 +1054,7 @@ const S = {
   overview: null,
   impact: null,
   dfm: null,
+  aiReview: null,
   signoffBefore: null,
   signoffAfter: null,
   lastRun: null,
@@ -1811,6 +1837,28 @@ function renderIssuesPane() {
   const passed = (so.findings || []).filter((f) => f.severity === "PASS");
 
   let bodyHtml = summaryHtml;
+  // 方向 9：AI 深度电路语义审图（紧凑呈现或触发入口）
+  if (S.aiReview) {
+    const rev = S.aiReview;
+    const notesHtml = (rev.architecture_notes || []).map((n) => `<div style="font-size:11.5px;color:var(--text-2);margin-top:2px;">• ${esc(n)}</div>`).join("");
+    const sfHtml = (rev.semantic_findings || []).map((sf) => {
+      const cls = sf.severity === "HIGH" ? "warn" : "";
+      const des = (sf.designators || [])[0] || "";
+      return `
+        <div class="issue-item ${cls}" data-focus-des="${esc(des)}">
+          <div class="issue-top">
+            <span class="issue-title">[${esc(sf.area || "语义")}] ${esc(sf.title || "")}</span>
+            <span class="badge ${cls}">${esc(sf.severity || "INFO")}</span>
+          </div>
+          <div class="issue-desc">${esc(sf.detail || "")}${sf.suggestion ? `<div style="margin-top:2px;color:var(--accent);">建议：${esc(sf.suggestion)}</div>` : ""}</div>
+        </div>`;
+    }).join("");
+    bodyHtml += `<div class="sec-hd"><span>AI 深度电路语义审图（方向 9）</span><span class="mono">${esc(rev.model || "")} · ${rev.duration_ms || 0}ms</span></div>`;
+    bodyHtml += `<div class="summary-box"><div class="summary-title">${esc(rev.summary || "已完成语义审图")}</div>${notesHtml}</div>${sfHtml}`;
+  } else {
+    bodyHtml += `<div class="sec-hd"><span>AI 深度电路语义审图（方向 9）</span><button type="button" id="btn-run-ai-review" style="padding:2px 8px;font-size:11px;">运行深度审图</button></div>`;
+  }
+
   if (actionable.length) {
     bodyHtml += `<div class="sec-hd"><span>电气逻辑与可制造性隐患</span><span>${actionable.length} 项</span></div>`;
     actionable.forEach((f) => {
@@ -1883,6 +1931,8 @@ function renderIssuesPane() {
   }
 
   host.innerHTML = bodyHtml;
+  const aiBtn = document.getElementById("btn-run-ai-review");
+  if (aiBtn) aiBtn.addEventListener("click", runAiSemanticReview);
   host.querySelectorAll("[data-focus-des]").forEach((elItem) => {
     elItem.addEventListener("click", (e) => {
       const pill = e.target.closest("[data-pill-des]");
@@ -1908,6 +1958,9 @@ function renderExecSteps(stateMap = {}) {
 function renderExecResult(res) {
   const host = document.getElementById("exec-diff-host");
   const cv = res.client_verify || {};
+  const plan = res.plan || {};
+  const trace = plan.tool_calls_trace || [];
+  const rec = plan.llm_record || null;
   const auditsHtml = (res.electrical_audits || []).map((a) =>
     `<tr><td>${esc(a.check)}</td><td><span class="badge ${a.passed ? "ok" : "crit"}">${a.passed ? "通过" : "拦截"}</span></td><td>${esc(a.detail)}</td></tr>`
   ).join("");
@@ -1915,9 +1968,15 @@ function renderExecResult(res) {
     const ch = Object.entries(m.changes || {}).map(([k, v]) => `${k}: ${v[0]} → ${v[1]}`).join("; ");
     return `<tr><td class="mono">${esc(m.designator)}</td><td>${esc(ch)}</td></tr>`;
   }).join("");
+  const traceHtml = trace.length
+    ? `<div class="sec-hd"><span>AI 工具调用轨迹 (${trace.length} 次)</span><span class="mono">${rec ? `${rec.prompt_tokens}/${rec.completion_tokens} tok` : ""}</span></div>` +
+      trace.map((t) => `<div style="font-size:11.5px;padding:4px 8px;border:1px solid var(--border);border-radius:5px;margin-bottom:4px;background:var(--bg-subtle);"><b class="mono">${esc(t.tool)}</b>(${esc(JSON.stringify(t.arguments || {}))})</div>`).join("")
+    : "";
+  const retryBadge = res.retry_count > 0 ? `<span class="badge warn" style="margin-left:6px;">反思修正 ${res.retry_count} 轮</span>` : "";
   host.innerHTML =
     (cv.executed_live ? `<div class="summary-box ok"><div class="summary-title">实机客户端闭环：SCH_Drc=${cv.sch_drc_count} / PCB_Drc=${cv.pcb_drc_count}</div><div class="summary-sub">网表共 ${cv.sch_netlist_parts} 颗器件，已同步写入桌面端并保留窗口打开。</div></div>` : "") +
-    `<div class="sec-hd"><span>门禁审查结果</span><span class="mono">${res.duration_ms} ms</span></div>` +
+    `<div class="sec-hd"><span>门禁审查结果 (${esc(plan.model || "rule-engine")})${retryBadge}</span><span class="mono">${res.duration_ms} ms</span></div>` +
+    traceHtml +
     `<table class="clean-tbl"><thead><tr><th>检查项</th><th>结果</th><th>说明</th></tr></thead><tbody>${auditsHtml}</tbody></table>` +
     (modsHtml ? `<div class="sec-hd"><span>变更明细 (${res.eco_diff.modified_components.length} 处)</span></div><table class="clean-tbl"><thead><tr><th>位号</th><th>变更字段</th></tr></thead><tbody>${modsHtml}</tbody></table>` : "");
 }
@@ -1967,6 +2026,7 @@ async function refreshImpact(redraw = true) {
 async function loadCurrentProjectViews(instruction, targets, hops, liveRecommended, actionLabel) {
   S.signoffAfter = null;
   S.lastRun = null;
+  S.aiReview = null;
   S.hoveredDes = null;
   S.selectedDes = null;
   S.loadedProjectDir = null;
@@ -2071,13 +2131,14 @@ async function runWorkflow() {
   document.getElementById("raw-logs").textContent = "";
 
   const isCustomLlm = document.getElementById("sel-engine").value === "custom";
+  const selectedProvider = document.getElementById("llm-provider").value || "deepseek";
   const payload = {
     case_id: S.customProjectDir ? null : S.activeCaseId,
     project_dir: S.customProjectDir || null,
     instruction: document.getElementById("inp-instruction").value.trim(),
     target_designators: document.getElementById("inp-targets").value.split(",").map((s) => s.trim()).filter(Boolean),
     hops: Number(document.getElementById("inp-hops").value || 1),
-    provider: isCustomLlm ? "openai" : "deterministic",
+    provider: isCustomLlm ? selectedProvider : "deterministic",
     model: isCustomLlm ? (document.getElementById("llm-model").value.trim() || null) : null,
     custom_api_key: isCustomLlm ? (document.getElementById("llm-key").value.trim() || null) : null,
     custom_base_url: isCustomLlm ? (document.getElementById("llm-url").value.trim() || null) : null,
@@ -2122,6 +2183,7 @@ async function runWorkflow() {
           }
         } else if (evName === "result") {
           S.lastRun = parsed;
+          if (parsed.ai_review) S.aiReview = parsed.ai_review;
           if (parsed.signoff_before) S.signoffBefore = parsed.signoff_before;
           if (parsed.signoff_after) S.signoffAfter = parsed.signoff_after;
           if (parsed.status === "PASSED" && parsed.work_project_dir) {
@@ -2373,19 +2435,103 @@ document.querySelectorAll(".bom-flt").forEach((b) => {
 });
 
 const mask = document.getElementById("settings-mask");
-document.getElementById("btn-open-settings").addEventListener("click", () => mask.classList.add("open"));
+async function loadMcpConfigPreview() {
+  try {
+    const res = await fetchJson("/api/mcp/config");
+    document.getElementById("mcp-cfg-pre").textContent = res.json_text || "";
+  } catch (e) {
+    document.getElementById("mcp-cfg-pre").textContent = `获取失败: ${e.message}`;
+  }
+}
+function syncEngineBadge() {
+  const isCustom = document.getElementById("sel-engine").value === "custom";
+  const badge = document.getElementById("engine-badge");
+  badge.textContent = isCustom ? (document.getElementById("llm-model").value.trim() || "AI Agent") : "规则";
+  badge.style.color = isCustom ? "var(--accent)" : "var(--text-2)";
+}
+async function runAiSemanticReview() {
+  const btn = document.getElementById("btn-run-ai-review");
+  const isCustom = document.getElementById("sel-engine").value === "custom";
+  if (!isCustom) {
+    document.getElementById("sel-engine").value = "custom";
+    document.getElementById("custom-llm-box").style.display = "block";
+    syncEngineBadge();
+  }
+  if (btn) { btn.disabled = true; btn.textContent = "审图中..."; }
+  try {
+    const res = await fetchJson("/api/project/ai-review", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        case_id: S.customProjectDir ? null : S.activeCaseId,
+        project_dir: S.customProjectDir || null,
+        provider: document.getElementById("llm-provider").value || "deepseek",
+        model: document.getElementById("llm-model").value.trim() || null,
+        custom_api_key: document.getElementById("llm-key").value.trim() || null,
+        custom_base_url: document.getElementById("llm-url").value.trim() || null,
+      }),
+    });
+    S.aiReview = res.ai_review;
+    renderIssuesPane();
+  } catch (e) {
+    alert("运行方向 9 AI 深度审图前，请先在右上角 ⚙ 填写 API Key（或配置本机 .env）：\n" + e.message);
+    mask.classList.add("open");
+    loadMcpConfigPreview();
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "运行深度审图"; }
+  }
+}
+document.getElementById("btn-open-settings").addEventListener("click", () => { mask.classList.add("open"); loadMcpConfigPreview(); });
 document.getElementById("btn-close-settings").addEventListener("click", () => mask.classList.remove("open"));
 mask.addEventListener("click", (e) => { if (e.target === mask) mask.classList.remove("open"); });
 
 document.getElementById("sel-engine").addEventListener("change", (e) => {
   document.getElementById("custom-llm-box").style.display = e.target.value === "custom" ? "block" : "none";
+  syncEngineBadge();
 });
+document.getElementById("llm-model").addEventListener("input", syncEngineBadge);
 document.querySelectorAll(".link-btn[data-url]").forEach((b) => {
   b.addEventListener("click", (e) => {
     e.preventDefault();
+    if (b.dataset.provider) document.getElementById("llm-provider").value = b.dataset.provider;
     document.getElementById("llm-url").value = b.dataset.url;
     document.getElementById("llm-model").value = b.dataset.model;
+    syncEngineBadge();
   });
+});
+document.getElementById("btn-test-llm").addEventListener("click", async () => {
+  const st = document.getElementById("llm-test-status");
+  const btn = document.getElementById("btn-test-llm");
+  btn.disabled = true;
+  st.style.color = "var(--text-3)";
+  st.textContent = "探测中...";
+  try {
+    const res = await fetchJson("/api/llm/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        provider: document.getElementById("llm-provider").value || "deepseek",
+        model: document.getElementById("llm-model").value.trim() || null,
+        custom_api_key: document.getElementById("llm-key").value.trim() || null,
+        custom_base_url: document.getElementById("llm-url").value.trim() || null,
+      }),
+    });
+    st.style.color = res.ok ? "var(--ok)" : "var(--crit)";
+    st.textContent = res.detail || (res.ok ? "连通成功" : "连通失败");
+  } catch (err) {
+    st.style.color = "var(--crit)";
+    st.textContent = err.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+document.getElementById("btn-copy-mcp").addEventListener("click", async () => {
+  const txt = document.getElementById("mcp-cfg-pre").textContent;
+  try {
+    await navigator.clipboard.writeText(txt);
+    document.getElementById("mcp-copy-msg").textContent = "已复制到剪贴板";
+    setTimeout(() => { document.getElementById("mcp-copy-msg").textContent = ""; }, 2000);
+  } catch { /* ignore */ }
 });
 
 document.getElementById("btn-activate-eda").addEventListener("click", async () => {

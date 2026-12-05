@@ -17,6 +17,7 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from eprj3_eco_pilot.agents import EcoMultiAgentOrchestrator, EcoRequest
+from eprj3_eco_pilot.agents.orchestrator import build_semantic_review_context
 from eprj3_eco_pilot.cases import CaseSpec, discover_cases
 from eprj3_eco_pilot.cli_bridge import LcedaCliBridge, LcedaCliError, find_lceda_executable
 from eprj3_eco_pilot.export_pack import (
@@ -31,6 +32,7 @@ from eprj3_eco_pilot.graph import (
     suggest_constraint_locks,
 )
 from eprj3_eco_pilot.llm_client import BUILTIN_PROVIDERS, UnifiedLLMClient
+from eprj3_eco_pilot.mcp_server import build_mcp_config_dict
 from eprj3_eco_pilot.models import ProjectModel
 from eprj3_eco_pilot.parser import load_project
 from eprj3_eco_pilot.pcb_dfm import extract_board_bounds, run_pcb_dfm_audit
@@ -66,6 +68,26 @@ class EcoRunPayload(BaseModel):
     lock_board_outline: bool = True
 
 
+class LlmTestPayload(BaseModel):
+    """测试单家大模型或中转站接口连通性的请求载荷。"""
+
+    provider: str = "deepseek"
+    model: str | None = None
+    custom_api_key: str | None = None
+    custom_base_url: str | None = None
+
+
+class AiReviewPayload(BaseModel):
+    """触发只读方向 9 AI 深度电路语义审图的请求载荷。"""
+
+    case_id: str | None = None
+    project_dir: str | None = None
+    provider: str = "deepseek"
+    model: str | None = None
+    custom_api_key: str | None = None
+    custom_base_url: str | None = None
+
+
 def _extract_board_bounds(project: ProjectModel) -> dict[str, Any]:
     """委托公共板框边界计算逻辑以保持接口兼容。"""
     return extract_board_bounds(project)
@@ -82,8 +104,8 @@ def create_app(
     work_root: Path | None = None,
     benchmark_json_path: Path | None = None,
 ) -> FastAPI:
-    """构建配置完整的 EPRJ3-ECO-Pilot v2.3 Web Studio 应用。"""
-    app = FastAPI(title="EPRJ3-ECO-Pilot Studio v2.3", version="2.3.0")
+    """构建配置完整的 EPRJ3-ECO-Pilot v2.4 Web Studio 应用。"""
+    app = FastAPI(title="EPRJ3-ECO-Pilot Studio v2.4", version="2.4.0")
     ex_dir = (examples_dir or (REPO_ROOT / "examples")).resolve()
     studio_work = (work_root or (REPO_ROOT / "runs" / "studio")).resolve()
     bench_path = (benchmark_json_path or (REPO_ROOT / "eval" / "benchmark_results.json")).resolve()
@@ -144,7 +166,7 @@ def create_app(
                 doctor_info = {"error": str(exc)}
         return {
             "ok": True,
-            "version": "2.3.0",
+            "version": "2.4.0",
             "lceda_available": exe is not None,
             "lceda_executable": str(exe) if exe else None,
             "lceda_doctor": doctor_info,
@@ -541,13 +563,61 @@ def create_app(
                     "id": spec.id,
                     "vendor": spec.vendor,
                     "default_model": spec.default_model,
+                    "effective_model": client.model,
                     "env_key": spec.env_key,
                     "requires_api_key": spec.requires_api_key,
                     "configured": client.is_configured(),
+                    "uses_relay": client.uses_relay,
                     "notes": spec.notes,
                 }
             )
         return {"providers": items}
+
+    @app.post("/api/llm/test")
+    def api_llm_test(payload: LlmTestPayload) -> dict[str, Any]:
+        client = UnifiedLLMClient(
+            provider_id=payload.provider,
+            model=payload.model,
+            api_key=payload.custom_api_key,
+            base_url=payload.custom_base_url,
+        )
+        return client.probe_connection()
+
+    @app.post("/api/project/ai-review")
+    def api_project_ai_review(payload: AiReviewPayload) -> dict[str, Any]:
+        proj_path = _resolve_project_dir(payload.case_id, payload.project_dir)
+        proj = _load_cached(proj_path)
+        ctx = build_semantic_review_context(proj)
+        client = UnifiedLLMClient(
+            provider_id=payload.provider,
+            model=payload.model,
+            api_key=payload.custom_api_key,
+            base_url=payload.custom_base_url,
+        )
+        try:
+            review, rec = client.semantic_circuit_review(ctx)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"AI 深度电路审图失败: {exc}") from exc
+        return {
+            "ai_review": {
+                **review,
+                "provider_id": rec.provider_id,
+                "model": rec.model,
+                "duration_ms": rec.duration_ms,
+                "prompt_tokens": rec.prompt_tokens,
+                "completion_tokens": rec.completion_tokens,
+            },
+            "llm_record": rec.model_dump(mode="json"),
+        }
+
+    @app.get("/api/mcp/config")
+    def api_mcp_config() -> dict[str, Any]:
+        cfg = build_mcp_config_dict(REPO_ROOT)
+        return {
+            "config": cfg,
+            "json_text": json.dumps(cfg, ensure_ascii=False, indent=2),
+            "skill_path": str(REPO_ROOT / "skills" / "eprj3-eco-pilot" / "SKILL.md"),
+        }
 
     @app.get("/api/benchmark")
     def api_benchmark() -> dict[str, Any]:
