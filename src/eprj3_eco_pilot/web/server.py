@@ -19,6 +19,11 @@ from pydantic import BaseModel, Field
 from eprj3_eco_pilot.agents import EcoMultiAgentOrchestrator, EcoRequest
 from eprj3_eco_pilot.cases import CaseSpec, discover_cases
 from eprj3_eco_pilot.cli_bridge import LcedaCliBridge, LcedaCliError, find_lceda_executable
+from eprj3_eco_pilot.export_pack import (
+    generate_jlcpcb_bom_csv,
+    generate_jlcpcb_cpl_csv,
+    generate_signoff_html_report,
+)
 from eprj3_eco_pilot.graph import (
     _normalize_jlcpcb_class,
     audit_bom_and_supply_chain,
@@ -28,7 +33,7 @@ from eprj3_eco_pilot.graph import (
 from eprj3_eco_pilot.llm_client import BUILTIN_PROVIDERS, UnifiedLLMClient
 from eprj3_eco_pilot.models import ProjectModel
 from eprj3_eco_pilot.parser import load_project
-from eprj3_eco_pilot.pcb_dfm import extract_board_bounds
+from eprj3_eco_pilot.pcb_dfm import extract_board_bounds, run_pcb_dfm_audit
 from eprj3_eco_pilot.signoff import run_hardware_signoff
 from eprj3_eco_pilot.web.pcb_geometry import extract_pcb_render_data
 
@@ -66,13 +71,19 @@ def _extract_board_bounds(project: ProjectModel) -> dict[str, Any]:
     return extract_board_bounds(project)
 
 
+def _safe_download_stem(name: str) -> str:
+    """将工程名规整为纯 ASCII 文件名前缀，避免 HTTP Content-Disposition 头编码错误。"""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", name or "").strip("._-")
+    return cleaned or "board"
+
+
 def create_app(
     examples_dir: Path | None = None,
     work_root: Path | None = None,
     benchmark_json_path: Path | None = None,
 ) -> FastAPI:
-    """构建配置完整的 EPRJ3-ECO-Pilot v2.2 Web Studio 应用。"""
-    app = FastAPI(title="EPRJ3-ECO-Pilot Studio v2.2", version="2.2.0")
+    """构建配置完整的 EPRJ3-ECO-Pilot v2.3 Web Studio 应用。"""
+    app = FastAPI(title="EPRJ3-ECO-Pilot Studio v2.3", version="2.3.0")
     ex_dir = (examples_dir or (REPO_ROOT / "examples")).resolve()
     studio_work = (work_root or (REPO_ROOT / "runs" / "studio")).resolve()
     bench_path = (benchmark_json_path or (REPO_ROOT / "eval" / "benchmark_results.json")).resolve()
@@ -133,7 +144,7 @@ def create_app(
                 doctor_info = {"error": str(exc)}
         return {
             "ok": True,
-            "version": "2.2.0",
+            "version": "2.3.0",
             "lceda_available": exe is not None,
             "lceda_executable": str(exe) if exe else None,
             "lceda_doctor": doctor_info,
@@ -249,6 +260,66 @@ def create_app(
         proj_path = _resolve_project_dir(case_id, project_dir)
         proj = _load_cached(proj_path)
         return run_hardware_signoff(proj).model_dump(mode="json")
+
+    @app.get("/api/project/dfm")
+    def api_project_dfm(
+        case_id: str | None = Query(default=None),
+        project_dir: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        proj_path = _resolve_project_dir(case_id, project_dir)
+        proj = _load_cached(proj_path)
+        return run_pcb_dfm_audit(proj).model_dump(mode="json")
+
+    @app.get("/api/project/export/bom.csv")
+    def api_export_bom_csv(
+        case_id: str | None = Query(default=None),
+        project_dir: str | None = Query(default=None),
+    ) -> Response:
+        proj_path = _resolve_project_dir(case_id, project_dir)
+        proj = _load_cached(proj_path)
+        stem = _safe_download_stem(proj.name)
+        return Response(
+            content=generate_jlcpcb_bom_csv(proj).encode("utf-8"),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{stem}_jlcpcb_bom.csv"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.get("/api/project/export/cpl.csv")
+    def api_export_cpl_csv(
+        case_id: str | None = Query(default=None),
+        project_dir: str | None = Query(default=None),
+    ) -> Response:
+        proj_path = _resolve_project_dir(case_id, project_dir)
+        proj = _load_cached(proj_path)
+        stem = _safe_download_stem(proj.name)
+        return Response(
+            content=generate_jlcpcb_cpl_csv(proj).encode("utf-8"),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{stem}_jlcpcb_cpl.csv"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.get("/api/project/export/report.html")
+    def api_export_report_html(
+        case_id: str | None = Query(default=None),
+        project_dir: str | None = Query(default=None),
+    ) -> Response:
+        proj_path = _resolve_project_dir(case_id, project_dir)
+        proj = _load_cached(proj_path)
+        stem = _safe_download_stem(proj.name)
+        return Response(
+            content=generate_signoff_html_report(proj).encode("utf-8"),
+            media_type="text/html; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{stem}_signoff_report.html"',
+                "Cache-Control": "no-store",
+            },
+        )
 
     @app.get("/api/project/overview")
     def api_project_overview(

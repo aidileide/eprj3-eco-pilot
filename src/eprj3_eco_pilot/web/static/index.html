@@ -170,6 +170,47 @@
     .picker-local-row { display: flex; gap: 6px; margin-top: 5px; }
     .picker-local-row input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 11.5px; }
 
+    /* 导出交付包下拉菜单 */
+    .export-wrap { position: relative; }
+    .export-pop {
+      position: absolute;
+      top: calc(100% + 6px);
+      right: 0;
+      width: 210px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
+      padding: 5px;
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+      z-index: 60;
+    }
+    .export-pop.open { display: flex; }
+    .export-pop button {
+      text-align: left;
+      border: 1px solid transparent;
+      background: transparent;
+      padding: 6px 9px;
+      font-size: 12px;
+      border-radius: 5px;
+    }
+    .export-pop button:hover { background: var(--bg-subtle); border-color: var(--border); }
+    .dfm-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 12px;
+      padding: 7px 10px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--bg-subtle);
+      font-size: 11.5px;
+      color: var(--text-2);
+      margin-bottom: 8px;
+    }
+    .dfm-strip b { color: var(--text); font-family: var(--mono); font-weight: 600; }
+
     select, input[type="text"], input[type="password"], textarea {
       font-family: var(--sans);
       font-size: 12.5px;
@@ -736,7 +777,7 @@
     <div class="top-left">
       <div class="brand">
         <span class="app-title">EPRJ3-ECO-Pilot</span>
-        <span class="ver-tag">v2.2</span>
+        <span class="ver-tag">v2.3</span>
       </div>
       <div class="picker-wrap">
         <button class="picker-btn" id="picker-btn" type="button" title="切换 5 套真实工程或打开本机 .eprj3 目录">
@@ -774,6 +815,14 @@
       <button id="btn-activate-eda" title="置顶本机嘉立创EDA专业版窗口">
         <span class="dot" id="cli-dot" style="margin-right:4px"></span>置顶EDA
       </button>
+      <div class="export-wrap">
+        <button id="btn-export-menu" type="button" title="一键导出嘉立创 SMT BOM、CPL 坐标与单文件签核报告">导出 ▾</button>
+        <div class="export-pop" id="export-pop">
+          <button type="button" data-export="bom">嘉立创 SMT BOM (.csv)</button>
+          <button type="button" data-export="cpl">贴片坐标 CPL (.csv)</button>
+          <button type="button" data-export="report">单文件 HTML 签核报告</button>
+        </div>
+      </div>
       <button id="btn-open-settings" title="自定义 OpenAI 兼容模型与系统评测">⚙</button>
     </div>
   </header>
@@ -979,6 +1028,7 @@ const S = {
   loadedProjectDir: null, // 可能为自愈后的 work_project_dir
   overview: null,
   impact: null,
+  dfm: null,
   signoffBefore: null,
   signoffAfter: null,
   lastRun: null,
@@ -1404,6 +1454,20 @@ function drawPcb() {
   ctx.lineWidth = Math.max(1.5 * pxWorld, 2.5);
   fillOutlines(true);
 
+  // 1.5) 工程物理尺寸标注条（置于板框正上方）
+  if (S.dfm) {
+    const dimTag = `${S.dfm.board_width_mm.toFixed(2)} × ${S.dfm.board_height_mm.toFixed(2)} mm · ${S.dfm.layers_count}L · ${S.dfm.free_prototype_eligible ? "符合免费打样" : "超出 100mm"}`;
+    ctx.save();
+    ctx.translate((bd.x_min + bd.x_max) / 2, bd.y_max + 12 * pxWorld);
+    ctx.scale(xSign * pxWorld, -pxWorld);
+    ctx.font = "600 11px 'Cascadia Code', Consolas, sans-serif";
+    ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(dimTag, 0, 0);
+    ctx.restore();
+  }
+
   // 2) 铺铜（POUR）
   (rd.pours || []).forEach((p) => {
     if ((p.layer === 1 && !S.showTop) || (p.layer === 2 && !S.showBot)) return;
@@ -1779,6 +1843,39 @@ function renderIssuesPane() {
     });
   }
 
+  if (S.dfm) {
+    const dfmRep = S.dfm;
+    const freeChip = dfmRep.free_prototype_eligible
+      ? `<span class="badge ok">免费打样</span>`
+      : `<span class="badge warn">超出 100mm</span>`;
+    bodyHtml += `<div class="sec-hd"><span>嘉立创 PCB DFM 工艺体检（5 项）</span><span>${freeChip} <b class="mono">${dfmRep.dfm_score}/100</b></span></div>`;
+    bodyHtml += `<div class="dfm-strip">
+      <span>尺寸 <b>${dfmRep.board_width_mm.toFixed(2)}×${dfmRep.board_height_mm.toFixed(2)}mm</b></span>
+      <span>层数 <b>${dfmRep.layers_count}L</b></span>
+      <span>最小线宽 <b>${dfmRep.min_track_mil ?? "-"}mil</b></span>
+      <span>过孔/孔环 <b>${dfmRep.min_via_drill_mil ?? "-"}/${dfmRep.min_annular_ring_mil ?? "-"}mil</b></span>
+      <span>电源线宽 <b>${dfmRep.min_power_track_mil ?? "-"}mil</b></span>
+    </div>`;
+    const dfmIssues = (dfmRep.findings || []).filter((f) => f.severity !== "PASS");
+    const dfmPassed = (dfmRep.findings || []).filter((f) => f.severity === "PASS");
+    dfmIssues.forEach((f) => {
+      const cls = f.severity === "CRITICAL" ? "crit" : "warn";
+      bodyHtml += `
+        <div class="issue-item ${cls}" data-focus-des="${esc((f.designators || [])[0] || "")}">
+          <div class="issue-top">
+            <span class="issue-title">${esc(f.rule_id)} · ${esc(f.title)}</span>
+            <span class="badge ${cls}">${esc(f.severity)}</span>
+          </div>
+          <div class="issue-desc">${esc(f.detail)}</div>
+        </div>`;
+    });
+    if (dfmPassed.length) {
+      bodyHtml += `<details class="pass-fold"><summary>已通过 ${dfmPassed.length} 项 PCB 物理 DFM 检查</summary>` +
+        dfmPassed.map((f) => `<div class="pass-row"><b>${esc(f.rule_id)} · ${esc(f.title)}</b><div style="color:var(--text-3)">${esc(f.detail)}</div></div>`).join("") +
+        `</details>`;
+    }
+  }
+
   if (passed.length) {
     bodyHtml += `<details class="pass-fold"><summary>已通过 ${passed.length} 项体检规则</summary>` +
       passed.map((f) => `<div class="pass-row"><b>${esc(f.rule_id)} · ${esc(f.title)}</b><div style="color:var(--text-3)">${esc(f.detail)}</div></div>`).join("") +
@@ -1885,12 +1982,14 @@ async function loadCurrentProjectViews(instruction, targets, hops, liveRecommend
   document.getElementById("raw-logs").textContent = "暂无日志";
 
   const q = projectQueryParam();
-  const [ov, so] = await Promise.all([
+  const [ov, so, dfmRep] = await Promise.all([
     fetchJson(`/api/project/overview?${q}`),
     fetchJson(`/api/project/signoff?${q}`),
+    fetchJson(`/api/project/dfm?${q}`),
   ]);
   S.overview = ov;
   S.signoffBefore = so;
+  S.dfm = dfmRep;
 
   await refreshImpact(false);
   renderBoardPickerList();
@@ -2025,6 +2124,9 @@ async function runWorkflow() {
           S.lastRun = parsed;
           if (parsed.signoff_before) S.signoffBefore = parsed.signoff_before;
           if (parsed.signoff_after) S.signoffAfter = parsed.signoff_after;
+          if (parsed.status === "PASSED" && parsed.work_project_dir) {
+            try { S.dfm = await fetchJson(`/api/project/dfm?${projectQueryParam(parsed.work_project_dir)}`); } catch { /* ignore */ }
+          }
           renderExecResult(parsed);
           renderIssuesPane();
           renderBomPane();
@@ -2167,12 +2269,37 @@ document.getElementById("btn-viewer-fit").addEventListener("click", async () => 
 
 document.getElementById("picker-btn").addEventListener("click", (e) => {
   e.stopPropagation();
+  document.getElementById("export-pop").classList.remove("open");
   document.getElementById("board-picker").classList.toggle("open");
+});
+document.getElementById("btn-export-menu").addEventListener("click", (e) => {
+  e.stopPropagation();
+  document.getElementById("board-picker").classList.remove("open");
+  document.getElementById("export-pop").classList.toggle("open");
+});
+document.getElementById("export-pop").querySelectorAll("button[data-export]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const kind = btn.getAttribute("data-export");
+    const ep = kind === "bom" ? "bom.csv" : (kind === "cpl" ? "cpl.csv" : "report.html");
+    const targetDir = (S.lastRun?.status === "PASSED" && S.lastRun?.work_project_dir) ? S.lastRun.work_project_dir : null;
+    const url = `/api/project/export/${ep}?${projectQueryParam(targetDir)}`;
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    document.getElementById("export-pop").classList.remove("open");
+  });
 });
 document.addEventListener("click", (e) => {
   const pop = document.getElementById("board-picker");
   if (!pop.contains(e.target) && !document.getElementById("picker-btn").contains(e.target)) {
     pop.classList.remove("open");
+  }
+  const epop = document.getElementById("export-pop");
+  if (!epop.contains(e.target) && !document.getElementById("btn-export-menu").contains(e.target)) {
+    epop.classList.remove("open");
   }
 });
 document.getElementById("btn-load-local").addEventListener("click", () => {
