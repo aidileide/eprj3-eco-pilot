@@ -19,6 +19,9 @@ class CaseSpec(BaseModel):
     case_id: str
     order: int = 99
     title: str
+    short_title: str = ""
+    board_name: str = ""
+    scenario_tag: str = ""
     category: str
     case_dir: Path
     project_dir: Path
@@ -34,7 +37,7 @@ class CaseSpec(BaseModel):
 
 
 def discover_cases(examples_dir: Path | None = None) -> list[CaseSpec]:
-    """扫描 examples/*/case_spec.json 并按预设顺序返回三大工业基准用例。"""
+    """扫描 examples/*/case_spec.json 并按预设顺序返回工业基准用例。"""
     base = (examples_dir or DEFAULT_EXAMPLES_DIR).resolve()
     specs: list[CaseSpec] = []
     if not base.exists():
@@ -48,6 +51,9 @@ def discover_cases(examples_dir: Path | None = None) -> list[CaseSpec]:
                 case_id=raw["case_id"],
                 order=int(raw.get("order", 99)),
                 title=raw["title"],
+                short_title=str(raw.get("short_title") or raw["title"]),
+                board_name=str(raw.get("board_name") or raw["case_id"]),
+                scenario_tag=str(raw.get("scenario_tag") or raw.get("category", "硬件 ECO")),
                 category=raw.get("category", "硬件 ECO 用例"),
                 case_dir=spec_file.parent.resolve(),
                 project_dir=proj_dir,

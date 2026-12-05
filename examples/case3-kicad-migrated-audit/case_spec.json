@@ -1,0 +1,23 @@
+{
+  "case_id": "case3-kicad-migrated-audit",
+  "order": 3,
+  "title": "Case 3: 官方 KiCad 迁移工程 — 跨 EDA 迁移体检、缺料排查与子图隔离",
+  "short_title": "跨 EDA 迁移体检与子图隔离",
+  "board_name": "官方 KiCad 迁移工程",
+  "scenario_tag": "KiCad 迁移",
+  "category": "跨平台迁移体检 + 未绑定料号定位 + 1-hop 隔离",
+  "project_dir": "board",
+  "target_designators": ["R2"],
+  "hops": 1,
+  "instruction": "审计 KiCad 迁移后工程：以 R2 为锚点切割 1-hop 最小影响子图并冻结其余 PCB 封装，盘点跨 EDA 迁移缺失的立创料号与网络连通完整性（只读不修改源码）",
+  "expected_status": "PASSED",
+  "expected_rollback": false,
+  "lock_board_outline": true,
+  "live_recommended": false,
+  "keep_window_open": false,
+  "highlights": [
+    "在包含 Board1 + CBB1 复用模块的多板迁移工程中精准识别主 PCB1（剔除 0 器件空 CBB1.epcb2）并完整读取双页原理图",
+    "以 R2 为锚点切割 1-hop 最小子图仅覆盖 [C1, R2]，隔离 GND / VCC 电源轨并锁定安全区 PCB 封装",
+    "精准识别跨工具迁移常见的全板未绑定立创 C 编号隐患（SIGNOFF-09），并通过基线格式误差回归门禁（不引入新增缺陷）"
+  ]
+}

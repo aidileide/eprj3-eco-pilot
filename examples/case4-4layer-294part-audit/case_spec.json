@@ -1,7 +1,10 @@
 {
-  "case_id": "case3-4layer-294part-audit",
-  "order": 3,
-  "title": "Case 3: 294 器件 4 层板（LED 矩阵胸牌）工业级影响子图与 BOM 供应链审计",
+  "case_id": "case4-4layer-294part-audit",
+  "order": 4,
+  "title": "Case 4: 294 器件 4 层板（LED 矩阵胸牌）工业级影响子图与 BOM 供应链审计",
+  "short_title": "高密度 4 层板审计与供应链盘点",
+  "board_name": "4 层 LED 矩阵胸牌 (294 器件)",
+  "scenario_tag": "4 层工业板",
   "category": "高密度 4 层板全量解析 + 供应链降本审计",
   "project_dir": "board",
   "target_designators": ["R1"],
@@ -15,6 +18,6 @@
   "highlights": [
     "零报错解析 CRLF 编码的大型 4 层板工业工程：294 颗原理图器件、301 项 PCB 封装、74 条网络、2475 根导线与 2900 枚过孔",
     "以 R1 为锚点将 1-hop 影响范围压缩至仅 [J1, R1] 两颗器件，隔离 3V3/5V/GND/VBUS 并冻结 300 项 PCB 位置",
-    "精确盘点 18 组唯一 BOM，自动揪出高频扩展库料号 LED1..LED99 等共 256 颗 (C130719) 并给出基础库替代降本建议"
+    "精确盘点 18 组唯一 BOM，自动揪出高频扩展库料号 LED1..LED99 等共 256 颗 (C130719) 并给出基础库替代建议"
   ]
 }

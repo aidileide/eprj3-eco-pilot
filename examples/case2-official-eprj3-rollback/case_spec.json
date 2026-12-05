@@ -1,0 +1,23 @@
+{
+  "case_id": "case2-official-eprj3-rollback",
+  "order": 2,
+  "title": "Case 2: 官方 .eprj3 格式标准参考板 — 越界改版拦截 + 全文件 SHA-256 自动回滚",
+  "short_title": "越界改版拦截 + SHA-256 回滚",
+  "board_name": "官方 .eprj3 标准参考板",
+  "scenario_tag": "安全护栏",
+  "category": "三页原理图联合解析 + 违规边界拦截 + 原子快照回滚",
+  "project_dir": "board",
+  "target_designators": ["L1"],
+  "hops": 1,
+  "instruction": "危险测试指令：强行向右移动 L1 +45 mil 并缩窄板框宽度 -120 mil",
+  "expected_status": "ROLLED_BACK",
+  "expected_rollback": true,
+  "lock_board_outline": true,
+  "live_recommended": false,
+  "keep_window_open": false,
+  "highlights": [
+    "解析官方 easyeda-eprj3-format 示例工程（P1/P2/P3 三页原理图 + PCB1，自动排除 Simulation1/Simulation2 仿真容器）",
+    "自动捕捉 L1 物理位移 +45 mil 与板框 -120 mil 破坏性变更，下发桌面端之前阻断并触发 SnapshotManager 事务回滚",
+    "对全工程 .eprj3 / .esch2 / .epcb2 / .epan2 文件执行前后 SHA-256 逐字节比对，100% 无损复原"
+  ]
+}

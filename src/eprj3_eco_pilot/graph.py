@@ -330,9 +330,32 @@ def suggest_constraint_locks(
     )
 
 
+def _normalize_jlcpcb_class(raw: str | None) -> str:
+    """将中文/英文嘉立创物料类别统一归一化为标准标签。"""
+    txt = (raw or "").strip()
+    if not txt:
+        return "Unknown"
+    low = txt.lower()
+    if low in ("basic part", "basic") or "基础库" in txt:
+        return "Basic Part"
+    if low in ("extended part", "extended") or "扩展库" in txt or "扩展件" in txt:
+        return "Extended Part"
+    return txt
+
+
 def audit_bom_and_supply_chain(project: ProjectModel) -> BomAuditReport:
     """分析工程原理图物料的立创料号覆盖率、基础库/扩展库占比与 SMT 换料费优化潜力。"""
-    real_parts = [c for c in project.sch_components if not c.is_power_or_port and c.designator]
+    # 按 Designator 去重多部件符号（如 MCU U1A/U1B/U1C/U1D 在 BOM 中仅计 1 颗物理芯片）
+    real_parts: list[Any] = []
+    seen_des: set[str] = set()
+    for c in project.sch_components:
+        if c.is_power_or_port or not c.designator:
+            continue
+        if c.designator in seen_des:
+            continue
+        seen_des.add(c.designator)
+        real_parts.append(c)
+
     grouped: dict[tuple[str, str, str, str, str], list[str]] = {}
     basic_refs = 0
     extended_refs = 0
@@ -340,17 +363,13 @@ def audit_bom_and_supply_chain(project: ProjectModel) -> BomAuditReport:
 
     for comp in real_parts:
         lcsc = (comp.lcsc_part or "").strip()
-        p_cls = (comp.jlcpcb_part_class or "").strip() or "Unknown"
+        norm_cls = _normalize_jlcpcb_class(comp.jlcpcb_part_class)
         if not lcsc:
             unlinked_refs += 1
-        if p_cls.lower() == "basic part":
+        if norm_cls == "Basic Part":
             basic_refs += 1
-            norm_cls = "Basic Part"
-        elif p_cls.lower() == "extended part":
+        elif norm_cls == "Extended Part":
             extended_refs += 1
-            norm_cls = "Extended Part"
-        else:
-            norm_cls = p_cls
 
         key = (
             lcsc,

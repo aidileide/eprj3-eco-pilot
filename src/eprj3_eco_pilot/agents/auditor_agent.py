@@ -139,7 +139,10 @@ class HardwareAuditorAgent:
         if after_project.pad_nets:
             audits.append(_check_single_pin_nets(after_project))
 
-        fmt_ok = verify.format_after_lenient_passed and (
+        lenient_ok = verify.format_after_lenient_passed and (
+            verify.format_after_lenient_errors <= verify.format_before_lenient_errors
+        )
+        fmt_ok = lenient_ok and (
             verify.format_before_strict_errors == 0
             or verify.format_after_strict_errors <= verify.format_before_strict_errors
         )
@@ -148,7 +151,7 @@ class HardwareAuditorAgent:
                 check="lceda-pro format validate 回归",
                 passed=fmt_ok,
                 detail=(
-                    f"宽容模式={'PASS' if verify.format_after_lenient_passed else 'FAIL'}；"
+                    f"宽容模式={'PASS' if lenient_ok else 'FAIL'} ({verify.format_before_lenient_errors} -> {verify.format_after_lenient_errors} err)；"
                     f"严格模式错误基线对比: {verify.format_before_strict_errors} -> {verify.format_after_strict_errors}"
                 ),
             )

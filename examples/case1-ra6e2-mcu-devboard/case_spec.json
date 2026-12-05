@@ -1,0 +1,23 @@
+{
+  "case_id": "case1-ra6e2-mcu-devboard",
+  "order": 1,
+  "title": "Case 1: 立创·地奇星 RA6E2 开发板 — 官方 MCU 板基础库降本自愈",
+  "short_title": "官方 MCU 板基础库降本自愈",
+  "board_name": "立创·地奇星 RA6E2 开发板",
+  "scenario_tag": "官方开发板",
+  "category": "多板主图识别 + 中文库别审计 + Basic Part 自愈",
+  "project_dir": "board",
+  "target_designators": ["R8", "C2", "C1", "C10"],
+  "hops": 1,
+  "instruction": "基础库降本自愈：将立创·地奇星 RA6E2 官方开发板上 4 组高费率扩展库 0402 阻容（C77020 / C14445 / C882568 / C60490）原地平替为同封装嘉立创基础库（省 ¥80 换料费），保持 35 颗 PCB 封装与 485 条走线 0.00 mil 零漂移",
+  "expected_status": "PASSED",
+  "expected_rollback": false,
+  "lock_board_outline": true,
+  "live_recommended": false,
+  "keep_window_open": true,
+  "highlights": [
+    "从官方多板多页（含 Simulide / NGspice 仿真目录与 PCB1/PCB1_1/PCB2/PCB3）中精准提取出含 485 根走线的真实主板 PCB1 与 35 颗去重 BOM 器件",
+    "兼容中文嘉立创属性「基础库 / 扩展库」，自动识别出 4 组 0402 扩展库阻容（C77020→C1525、C14445→C52923、C882568→C1554、C60490→C25744），SMT 换料费 ¥240 -> ¥160（立省 ¥80）",
+    "健康分由 87 升至 100/100，35 颗封装与 113 枚过孔原地零偏移，lceda-pro format validate --lenient 全文件 0 报错"
+  ]
+}

@@ -62,8 +62,10 @@ class ExecutionBridgeAgent:
 
         verify = ClientVerifyResult()
 
-        # 1. 基线格式校验（允许既有工程在严格模式下携带历史模板差异）
+        # 1. 基线格式校验（分别记录 strict 与 lenient 基线错误数，兼容含历史外部引用差异的官方示例板）
         try:
+            pre_lenient = self.bridge.validate_project_files(work_dir, lenient=True)
+            verify.format_before_lenient_errors = pre_lenient.total_errors
             pre_strict = self.bridge.validate_project_files(work_dir, lenient=False)
             verify.format_before_strict_errors = pre_strict.total_errors
         except Exception as exc:
@@ -82,18 +84,20 @@ class ExecutionBridgeAgent:
         else:
             log("apply_edits", "info", "只读审计模式：未改动任何工程源码，保留原工程完整性。")
 
-        # 3. 改版后双层 format validate（宽容 0 error，且严格错误不得新增）
+        # 3. 改版后双层 format validate（禁止引入任何新增 lenient 或 strict 错误）
         try:
             post_lenient = self.bridge.validate_project_files(work_dir, lenient=True)
             post_strict = self.bridge.validate_project_files(work_dir, lenient=False)
-            verify.format_after_lenient_passed = post_lenient.all_passed
+            verify.format_after_lenient_errors = post_lenient.total_errors
+            verify.format_after_lenient_passed = post_lenient.total_errors <= verify.format_before_lenient_errors
             verify.format_after_strict_errors = post_strict.total_errors
             log(
                 "format_validate",
-                "passed" if post_lenient.all_passed else "failed",
+                "passed" if verify.format_after_lenient_passed else "failed",
                 (
-                    f"format validate 完成：lenient={'PASS' if post_lenient.all_passed else 'FAIL'} "
-                    f"({post_lenient.total_errors} err), strict_errors {verify.format_before_strict_errors} -> {post_strict.total_errors}"
+                    f"format validate 完成：lenient={'PASS' if verify.format_after_lenient_passed else 'FAIL'} "
+                    f"({verify.format_before_lenient_errors} -> {post_lenient.total_errors} err), "
+                    f"strict_errors {verify.format_before_strict_errors} -> {post_strict.total_errors}"
                 ),
             )
         except Exception as exc:

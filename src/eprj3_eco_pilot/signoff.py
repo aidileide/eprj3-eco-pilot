@@ -447,28 +447,21 @@ def parse_capacitance_farads(text: str | None) -> float | None:
 
 
 def find_basic_part(kind: Literal["R", "C"], target_val: float, footprint: str | None) -> dict[str, Any] | None:
-    """在已核验 Basic Part 库中寻找同物理量、优先匹配同封装的替代料号。"""
+    """在已核验 Basic Part 库中寻找同物理量、严格同封装的替代料号（禁止异形封装跨档匹配）。"""
     fp = normalize_footprint(footprint)
-    candidates: list[tuple[int, dict[str, Any]]] = []
+    if fp not in ("0402", "0603", "0805"):
+        return None
+    candidates: list[dict[str, Any]] = []
     for item in VERIFIED_BASIC_PARTS:
-        if item["kind"] != kind:
+        if item["kind"] != kind or item["footprint"] != fp:
             continue
         ref_val = item.get("ohms") if kind == "R" else item.get("farads")
         if ref_val is None or ref_val <= 0:
             continue
         rel_err = abs(ref_val - target_val) / max(target_val, 1e-15)
-        if rel_err > 0.03:
-            continue
-        fp_rank = 0 if item["footprint"] == fp else (1 if item["footprint"] == "0603" else 2)
-        candidates.append((fp_rank, item))
-    if not candidates:
-        return None
-    candidates.sort(key=lambda x: x[0])
-    best = candidates[0][1]
-    # 若封装明确为 0402/0805 且未命中精确封装，保守起见不跨封装推荐
-    if fp in ("0402", "0603", "0805", "1206") and best["footprint"] != fp:
-        return None
-    return best
+        if rel_err <= 0.03:
+            candidates.append(item)
+    return candidates[0] if candidates else None
 
 
 def _build_updates(cat: dict[str, Any]) -> dict[str, str]:
@@ -971,7 +964,7 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
     unreplaceable_ext: list[str] = []
 
     for grp in bom.groups:
-        if grp.jlcpcb_part_class == "Basic Part":
+        if grp.jlcpcb_part_class != "Extended Part":
             continue
         rep_des = grp.designators[0] if grp.designators else None
         rep_comp = sch_by_des.get(rep_des) if rep_des else None

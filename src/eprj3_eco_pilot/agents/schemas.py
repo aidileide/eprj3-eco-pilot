@@ -105,6 +105,8 @@ class ClientVerifyResult(BaseModel):
     session_id: str | None = None
     format_before_strict_errors: int = 0
     format_after_strict_errors: int = 0
+    format_before_lenient_errors: int = 0
+    format_after_lenient_errors: int = 0
     format_after_lenient_passed: bool = True
     sch_drc_passed: bool | None = None
     sch_drc_count: int | None = None

@@ -272,6 +272,112 @@ def _extract_sch_data(
     return components, nets
 
 
+def _is_simulation_esch(root: Path, path: Path) -> bool:
+    """判断原理图路径是否属于 Simulide / NGspice 仿真目录，避免仿真图元混入真实 BOM。"""
+    try:
+        rel_parts = path.resolve().relative_to(root.resolve()).parts
+    except ValueError:
+        rel_parts = path.parts
+    return any(part.lower().startswith("simulation") for part in rel_parts)
+
+
+def _rank_pcb_file(pf: Path) -> tuple[int, int, int, int, int, int, str]:
+    """评估 `.epcb2` 的完整度（优先有器件、有布线、非 `_1` 副本的主板）。"""
+    comp_cnt = 0
+    track_cnt = 0
+    try:
+        docs = parse_container_file(pf)
+        main_pcb = _find_main_document(docs, "PCB")
+        if main_pcb is not None:
+            for rec in main_pcb.records:
+                if rec.body_is_empty:
+                    continue
+                if rec.type == "COMPONENT":
+                    comp_cnt += 1
+                elif rec.type == "LINE" and "startX" in rec.body and "endX" in rec.body:
+                    track_cnt += 1
+    except Exception:
+        pass
+    is_copy = 0 if pf.stem.lower().endswith(("_1", "_bak", "_copy")) else 1
+    return (
+        1 if comp_cnt > 0 else 0,
+        1 if track_cnt > 0 else 0,
+        track_cnt,
+        comp_cnt,
+        is_copy,
+        -len(pf.name),
+        pf.name,
+    )
+
+
+def _select_primary_board_files(
+    root: Path,
+    index_data: dict[str, Any] | None = None,
+) -> tuple[list[Path], list[Path]]:
+    """从单板或多板 `.eprj3` 工程中筛选主原理图集与主 PCB 文件（过滤仿真页与空/备份副本）。"""
+    resolved_root = root.resolve()
+    if index_data is None:
+        idx_files = sorted(resolved_root.glob("*.eprj3"))
+        if idx_files:
+            try:
+                index_data = json.loads(idx_files[0].read_text(encoding="utf-8"))
+            except Exception:
+                index_data = {}
+        else:
+            index_data = {}
+
+    raw_sch = sorted(resolved_root.rglob("*.esch2"))
+    non_sim_sch = [p for p in raw_sch if not _is_simulation_esch(resolved_root, p)]
+    candidate_sch = non_sim_sch or raw_sch
+
+    selected_sch = candidate_sch
+    profile = index_data.get("profile") if isinstance(index_data, dict) else None
+    if isinstance(profile, dict):
+        boards = profile.get("boards")
+        schematics = profile.get("schematics")
+        if isinstance(boards, dict) and len(boards) > 1 and isinstance(schematics, dict):
+            sorted_boards = sorted(
+                boards.values(),
+                key=lambda b: (
+                    int(b.get("zIndex") if b.get("zIndex") is not None else 999),
+                    str(b.get("title") or ""),
+                ),
+            )
+            for brd in sorted_boards:
+                b_uuid = str(brd.get("uuid") or "")
+                sch_names = [
+                    str(s.get("name"))
+                    for s in schematics.values()
+                    if isinstance(s, dict) and str(s.get("board") or "") == b_uuid and s.get("name")
+                ]
+                matched_files = [
+                    p
+                    for p in candidate_sch
+                    if any(part in sch_names for part in p.relative_to(resolved_root).parts)
+                ]
+                if not matched_files:
+                    continue
+                # 确认该原理图组中确实包含非电源常规器件
+                has_real = False
+                for mf in matched_files:
+                    comps, _ = _extract_sch_data(mf)
+                    if any(not c.is_power_or_port and c.designator for c in comps):
+                        has_real = True
+                        break
+                if has_real:
+                    selected_sch = matched_files
+                    break
+
+    raw_pcb = sorted(resolved_root.rglob("*.epcb2"))
+    if len(raw_pcb) <= 1:
+        selected_pcb = raw_pcb
+    else:
+        best_pcb = max(raw_pcb, key=_rank_pcb_file)
+        selected_pcb = [best_pcb]
+
+    return selected_sch, selected_pcb
+
+
 def _extract_pcb_data(
     epcb_path: Path,
 ) -> tuple[
@@ -332,6 +438,11 @@ def _extract_pcb_data(
             fp_rec = comp_attrs.get("Footprint")
             dev_rec = comp_attrs.get("Device")
 
+            x_val = float(body["x"]) if body.get("x") is not None else 0.0
+            y_val = float(body["y"]) if body.get("y") is not None else 0.0
+            ang_val = float(body["angle"]) if body.get("angle") is not None else 0.0
+            layer_val = int(body["layerId"]) if body.get("layerId") is not None else 1
+
             comp_id_to_designator[rec.id] = designator
             pcb_components.append(
                 PcbComponent(
@@ -344,10 +455,10 @@ def _extract_pcb_data(
                         if dev_rec and dev_rec.body.get("value")
                         else dev_info.get("uuid")
                     ),
-                    x=float(body.get("x", 0.0)),
-                    y=float(body.get("y", 0.0)),
-                    angle=float(body.get("angle", 0.0)),
-                    layer_id=int(body.get("layerId", 1)),
+                    x=x_val,
+                    y=y_val,
+                    angle=ang_val,
+                    layer_id=layer_val,
                     locked=bool(body.get("locked", False)),
                     unique_id=str(inner_attrs["Unique ID"]) if inner_attrs.get("Unique ID") else None,
                 )
@@ -424,8 +535,7 @@ def load_project(project_dir: Path) -> ProjectModel:
     index_data = json.loads(index_files[0].read_text(encoding="utf-8"))
     project_name = str(index_data.get("name") or index_files[0].stem)
 
-    sch_files = sorted(root.rglob("*.esch2"))
-    pcb_files = sorted(root.rglob("*.epcb2"))
+    sch_files, pcb_files = _select_primary_board_files(root, index_data=index_data)
 
     all_sch_components: list[SchComponent] = []
     all_nets: set[str] = set()
@@ -528,7 +638,7 @@ def update_component_attrs_in_sch(
 ) -> list[Path]:
     """原地原子更新原理图中指定器件的多项属性，同时同步对应嵌入 DEVICE 元数据中缺失条目。"""
     root = project_dir.resolve()
-    sch_files = sorted(root.rglob("*.esch2"))
+    sch_files, _ = _select_primary_board_files(root)
     modified_files: list[Path] = []
 
     for sf in sch_files:
@@ -581,7 +691,7 @@ def move_pcb_component(
 ) -> list[Path]:
     """在 `.epcb2` 中按增量位移指定位号封装（主要用于危险越界变更演示与回滚验证）。"""
     root = project_dir.resolve()
-    pcb_files = sorted(root.rglob("*.epcb2"))
+    _, pcb_files = _select_primary_board_files(root)
     modified: list[Path] = []
 
     for pf in pcb_files:
@@ -622,7 +732,7 @@ def resize_board_outline(
 ) -> list[Path]:
     """在 `.epcb2` 中调整板框轮廓尺寸（主要用于板框破坏越界检验与自动回滚测试）。"""
     root = project_dir.resolve()
-    pcb_files = sorted(root.rglob("*.epcb2"))
+    _, pcb_files = _select_primary_board_files(root)
     modified: list[Path] = []
 
     for pf in pcb_files:
@@ -645,6 +755,23 @@ def resize_board_outline(
                 rec.raw_line = None
                 hit = True
                 break
+            elif len(path) >= 1 and isinstance(path[0], list):
+                # 兼容嵌套二维轮廓路径 [[x0, y0, ...], ...]
+                sub = list(path[0])
+                xs = [float(sub[i]) for i in range(0, len(sub) - 1, 2) if isinstance(sub[i], (int, float))]
+                ys = [float(sub[i + 1]) for i in range(0, len(sub) - 1, 2) if isinstance(sub[i + 1], (int, float))]
+                max_x = max(xs) if xs else 0.0
+                max_y = max(ys) if ys else 0.0
+                for i in range(0, len(sub) - 1, 2):
+                    if isinstance(sub[i], (int, float)) and abs(float(sub[i]) - max_x) < 1e-3:
+                        sub[i] = round(float(sub[i]) + delta_w_mil, 4)
+                    if isinstance(sub[i + 1], (int, float)) and abs(float(sub[i + 1]) - max_y) < 1e-3:
+                        sub[i + 1] = round(float(sub[i + 1]) + delta_h_mil, 4)
+                path[0] = sub
+                rec.body["path"] = path
+                rec.raw_line = None
+                hit = True
+                break
             elif len(path) >= 2 and isinstance(path[0], (int, float)):
                 # 多边形路径点列 [x0, y0, ...]：整体拉伸最大 X / Y
                 xs = [float(path[i]) for i in range(0, len(path), 2) if isinstance(path[i], (int, float))]
@@ -656,6 +783,23 @@ def resize_board_outline(
                         path[i] = round(float(path[i]) + delta_w_mil, 4)
                     if isinstance(path[i + 1], (int, float)) and abs(float(path[i + 1]) - max_y) < 1e-3:
                         path[i + 1] = round(float(path[i + 1]) + delta_h_mil, 4)
+                rec.body["path"] = path
+                rec.raw_line = None
+                hit = True
+                break
+            elif len(path) >= 1 and isinstance(path[0], list):
+                # 兼容嵌套二维轮廓路径 [[x0, y0, ...], ...]
+                sub = list(path[0])
+                xs = [float(sub[i]) for i in range(0, len(sub) - 1, 2) if isinstance(sub[i], (int, float))]
+                ys = [float(sub[i + 1]) for i in range(0, len(sub) - 1, 2) if isinstance(sub[i + 1], (int, float))]
+                max_x = max(xs) if xs else 0.0
+                max_y = max(ys) if ys else 0.0
+                for i in range(0, len(sub) - 1, 2):
+                    if isinstance(sub[i], (int, float)) and abs(float(sub[i]) - max_x) < 1e-3:
+                        sub[i] = round(float(sub[i]) + delta_w_mil, 4)
+                    if isinstance(sub[i + 1], (int, float)) and abs(float(sub[i + 1]) - max_y) < 1e-3:
+                        sub[i + 1] = round(float(sub[i + 1]) + delta_h_mil, 4)
+                path[0] = sub
                 rec.body["path"] = path
                 rec.raw_line = None
                 hit = True
