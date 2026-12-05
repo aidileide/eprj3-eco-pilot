@@ -24,6 +24,7 @@ from eprj3_eco_pilot.graph import (
 from eprj3_eco_pilot.llm_client import BUILTIN_PROVIDERS, UnifiedLLMClient
 from eprj3_eco_pilot.models import ProjectModel
 from eprj3_eco_pilot.parser import load_project
+from eprj3_eco_pilot.signoff import run_hardware_signoff
 
 STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -119,8 +120,8 @@ def create_app(
     work_root: Path | None = None,
     benchmark_json_path: Path | None = None,
 ) -> FastAPI:
-    """构建配置完整的 EPRJ3-ECO-Pilot Web Studio 应用。"""
-    app = FastAPI(title="EPRJ3-ECO-Pilot Studio", version="1.0.0")
+    """构建配置完整的 EPRJ3-ECO-Pilot v2.0 Web Studio 应用。"""
+    app = FastAPI(title="EPRJ3-ECO-Pilot Studio v2.0", version="2.0.0")
     ex_dir = (examples_dir or (REPO_ROOT / "examples")).resolve()
     studio_work = (work_root or (REPO_ROOT / "runs" / "studio")).resolve()
     bench_path = (benchmark_json_path or (REPO_ROOT / "eval" / "benchmark_results.json")).resolve()
@@ -169,7 +170,7 @@ def create_app(
                 doctor_info = {"error": str(exc)}
         return {
             "ok": True,
-            "version": "1.0.0",
+            "version": "2.0.0",
             "lceda_available": exe is not None,
             "lceda_executable": str(exe) if exe else None,
             "lceda_doctor": doctor_info,
@@ -185,6 +186,7 @@ def create_app(
             try:
                 proj = _load_cached(c.project_dir)
                 bom = audit_bom_and_supply_chain(proj)
+                so = run_hardware_signoff(proj)
                 stats = {
                     "project_name": proj.name,
                     "sch_parts": sum(1 for s in proj.sch_components if not s.is_power_or_port and s.designator),
@@ -195,6 +197,9 @@ def create_app(
                     "basic_refs": bom.basic_part_refs,
                     "extended_refs": bom.extended_part_refs,
                     "extended_fee_rmb": bom.estimated_extended_fee_rmb,
+                    "health_score": so.health_score,
+                    "critical_count": so.critical_count,
+                    "potential_savings_rmb": so.total_potential_savings_rmb,
                 }
             except Exception as exc:
                 stats = {"error": str(exc)}
@@ -205,6 +210,15 @@ def create_app(
                 }
             )
         return {"cases": items}
+
+    @app.get("/api/project/signoff")
+    def api_project_signoff(
+        case_id: str | None = Query(default=None),
+        project_dir: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        proj_path = _resolve_project_dir(case_id, project_dir)
+        proj = _load_cached(proj_path)
+        return run_hardware_signoff(proj).model_dump(mode="json")
 
     @app.get("/api/project/overview")
     def api_project_overview(

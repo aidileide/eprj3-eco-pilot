@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>EPRJ3-ECO-Pilot Studio | 嘉立创多 Agent 硬件增量改版监控台</title>
+  <title>EPRJ3-ECO-Pilot Studio v2.0 | 嘉立创投产排雷、SMT 省钱自愈与受控 ECO 平台</title>
   <style>
     :root {
-      --bg: #080d16;
+      --bg: #070b14;
       --panel: #0f1726;
       --panel-2: #152033;
       --border: #24324a;
@@ -16,8 +16,8 @@
       --teal-soft: rgba(20, 184, 166, 0.16);
       --amber: #f59e0b;
       --amber-soft: rgba(245, 158, 11, 0.18);
-      --coral: #ff5a5f;
-      --coral-soft: rgba(255, 90, 95, 0.22);
+      --coral: #ff4d57;
+      --coral-soft: rgba(255, 77, 87, 0.22);
       --blue: #38bdf8;
       --emerald: #34d399;
       --mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
@@ -36,11 +36,10 @@
     }
     .app-shell {
       display: grid;
-      grid-template-rows: 54px 1fr;
+      grid-template-rows: 52px 66px 1fr;
       height: 100vh;
       overflow: hidden;
     }
-    /* 顶部栏 */
     .topbar {
       display: flex;
       align-items: center;
@@ -54,23 +53,18 @@
       align-items: center;
       gap: 10px;
       font-weight: 700;
-      font-size: 15px;
-      letter-spacing: 0.3px;
+      font-size: 14.5px;
     }
     .brand-badge {
       padding: 3px 8px;
       border-radius: 6px;
-      background: var(--teal-soft);
-      border: 1px solid rgba(20, 184, 166, 0.45);
+      background: linear-gradient(135deg, rgba(20, 184, 166, 0.25), rgba(56, 189, 248, 0.22));
+      border: 1px solid rgba(45, 212, 191, 0.55);
       color: #5eead4;
       font-family: var(--mono);
       font-size: 11px;
     }
-    .top-actions {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
+    .top-actions { display: flex; align-items: center; gap: 10px; }
     .pill {
       display: inline-flex;
       align-items: center;
@@ -82,14 +76,33 @@
       font-size: 12px;
       color: var(--muted);
     }
-    .dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--muted);
-    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
     .dot.ok { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
     .dot.err { background: var(--coral); }
+
+    /* 四联 KPI 仪表条 */
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      padding: 8px 10px 0;
+      background: var(--bg);
+    }
+    .kpi-card {
+      background: linear-gradient(180deg, #111b2d 0%, #0d1524 100%);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 7px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .kpi-card.danger { border-color: rgba(255, 77, 87, 0.55); background: linear-gradient(180deg, rgba(69, 19, 28, 0.45), #0d1524); }
+    .kpi-card.good { border-color: rgba(52, 211, 153, 0.55); background: linear-gradient(180deg, rgba(6, 78, 59, 0.35), #0d1524); }
+    .kpi-label { font-size: 11px; color: var(--muted); }
+    .kpi-val { font-family: var(--mono); font-size: 19px; font-weight: 700; letter-spacing: -0.3px; }
+    .kpi-sub { font-size: 11px; color: var(--muted); text-align: right; max-width: 155px; }
+
     button {
       cursor: pointer;
       font-family: var(--sans);
@@ -111,21 +124,14 @@
     button.primary:hover { filter: brightness(1.08); }
     button:disabled { opacity: 0.55; cursor: not-allowed; }
 
-    /* 主三栏 */
     .workspace {
       display: grid;
-      grid-template-columns: 330px 1fr 430px;
+      grid-template-columns: 332px 1fr 445px;
       gap: 10px;
       padding: 10px;
       overflow: hidden;
     }
-    .col {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      min-height: 0;
-      overflow: hidden;
-    }
+    .col { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow: hidden; }
     .card {
       background: var(--panel);
       border: 1px solid var(--border);
@@ -139,28 +145,18 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 9px 12px;
+      padding: 8px 12px;
       border-bottom: 1px solid var(--border);
-      background: rgba(21, 32, 51, 0.72);
+      background: rgba(21, 32, 51, 0.75);
       font-weight: 600;
       font-size: 12.5px;
     }
-    .card-bd {
-      padding: 10px 12px;
-      overflow: auto;
-      flex: 1;
-      min-height: 0;
-    }
+    .card-bd { padding: 10px 12px; overflow: auto; flex: 1; min-height: 0; }
 
-    /* 左侧用例与控制台 */
-    .case-list {
-      display: flex;
-      flex-direction: column;
-      gap: 7px;
-    }
+    .case-list { display: flex; flex-direction: column; gap: 7px; }
     .case-btn {
       text-align: left;
-      padding: 9px 10px;
+      padding: 8px 10px;
       border-radius: 8px;
       background: var(--panel-2);
       border: 1px solid var(--border);
@@ -168,38 +164,20 @@
     }
     .case-btn.active {
       border-color: var(--teal);
-      background: rgba(20, 184, 166, 0.12);
+      background: rgba(20, 184, 166, 0.14);
       box-shadow: inset 3px 0 0 var(--teal);
     }
-    .case-title {
-      font-weight: 600;
-      font-size: 12.5px;
-      color: var(--text);
-      margin-bottom: 3px;
-    }
-    .case-meta {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      font-family: var(--mono);
-      font-size: 10.5px;
-      color: var(--muted);
-    }
-    .tag {
-      padding: 1px 6px;
-      border-radius: 4px;
-      background: #0c1424;
-      border: 1px solid var(--border);
-    }
-    .tag.pass { color: var(--emerald); border-color: rgba(52, 211, 153, 0.4); }
-    .tag.rb { color: var(--amber); border-color: rgba(245, 158, 11, 0.4); }
+    .case-title { font-weight: 600; font-size: 12px; color: var(--text); margin-bottom: 4px; }
+    .case-meta { display: flex; flex-wrap: wrap; gap: 5px; font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+    .tag { padding: 1px 6px; border-radius: 4px; background: #0c1424; border: 1px solid var(--border); display: inline-block; }
+    .tag.pass { color: var(--emerald); border-color: rgba(52, 211, 153, 0.45); }
+    .tag.crit { color: #fda4af; border-color: rgba(255, 77, 87, 0.55); background: rgba(69, 19, 28, 0.5); }
+    .tag.high { color: #fde68a; border-color: rgba(245, 158, 11, 0.55); }
+    .tag.rb { color: var(--amber); border-color: rgba(245, 158, 11, 0.45); }
+    .tag.med { color: #7dd3fc; border-color: rgba(56, 189, 248, 0.45); }
+
     .form-row { margin-bottom: 8px; }
-    .form-row label {
-      display: block;
-      font-size: 11.5px;
-      color: var(--muted);
-      margin-bottom: 3px;
-    }
+    .form-row label { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 3px; }
     input[type="text"], select, textarea {
       width: 100%;
       background: #0b1220;
@@ -210,12 +188,8 @@
       font-family: var(--sans);
       font-size: 12px;
     }
-    textarea { resize: vertical; min-height: 62px; }
-    .inline-2 {
-      display: grid;
-      grid-template-columns: 1fr 80px;
-      gap: 8px;
-    }
+    textarea { resize: vertical; min-height: 58px; }
+    .inline-2 { display: grid; grid-template-columns: 1fr 80px; gap: 8px; }
     .switch-row {
       display: flex;
       align-items: center;
@@ -228,43 +202,25 @@
       font-size: 12px;
     }
 
-    /* 中央 PCB SVG & 拓扑图 */
-    .pcb-stage {
-      flex: 1.55;
-      position: relative;
-    }
-    .topo-stage {
-      flex: 1;
-    }
+    .pcb-stage { flex: 1.55; position: relative; }
+    .topo-stage { flex: 1; }
     .svg-wrap {
       position: relative;
       width: 100%;
       height: 100%;
-      background:
-        radial-gradient(circle at 1px 1px, rgba(56, 189, 248, 0.08) 1px, transparent 0);
+      background: radial-gradient(circle at 1px 1px, rgba(56, 189, 248, 0.08) 1px, transparent 0);
       background-size: 18px 18px;
       background-color: #060a12;
       overflow: hidden;
     }
-    svg.eda-svg {
-      width: 100%;
-      height: 100%;
-      display: block;
-      user-select: none;
-    }
-    .legend {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      font-size: 11px;
-      color: var(--muted);
-    }
+    svg.eda-svg { width: 100%; height: 100%; display: block; user-select: none; }
+    .legend { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
     .leg-item { display: inline-flex; align-items: center; gap: 4px; }
     .swatch { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
     .tooltip {
       position: absolute;
       pointer-events: none;
-      background: rgba(8, 13, 22, 0.94);
+      background: rgba(8, 13, 22, 0.95);
       border: 1px solid var(--teal);
       border-radius: 7px;
       padding: 7px 9px;
@@ -272,29 +228,19 @@
       box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
       display: none;
       z-index: 20;
-      max-width: 260px;
+      max-width: 280px;
     }
-    .hud-stats {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      font-family: var(--mono);
-      font-size: 11px;
-    }
-    .stat-chip {
-      padding: 2px 7px;
-      border-radius: 5px;
-      background: #0b1220;
-      border: 1px solid var(--border);
-    }
+    .hud-stats { display: flex; flex-wrap: wrap; gap: 6px; font-family: var(--mono); font-size: 11px; }
+    .stat-chip { padding: 2px 7px; border-radius: 5px; background: #0b1220; border: 1px solid var(--border); }
 
-    /* 右侧 4-Agent 流与标签 */
-    .agent-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 7px;
-      margin-bottom: 8px;
+    @keyframes pulseRing {
+      0% { opacity: 0.95; stroke-width: 6; }
+      50% { opacity: 0.35; stroke-width: 12; }
+      100% { opacity: 0.95; stroke-width: 6; }
     }
+    .pulse-crit { animation: pulseRing 1.4s ease-in-out infinite; }
+
+    .agent-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 8px; }
     .agent-box {
       border: 1px solid var(--border);
       background: var(--panel-2);
@@ -306,13 +252,7 @@
     .agent-box.passed { border-color: var(--emerald); }
     .agent-box.rolled_back { border-color: var(--amber); }
     .agent-box.failed { border-color: var(--coral); }
-    .agent-nm {
-      display: flex;
-      justify-content: space-between;
-      font-weight: 600;
-      font-size: 11.5px;
-      margin-bottom: 3px;
-    }
+    .agent-nm { display: flex; justify-content: space-between; font-weight: 600; font-size: 11.5px; margin-bottom: 3px; }
     .agent-msg {
       font-size: 11px;
       color: var(--muted);
@@ -322,7 +262,7 @@
       overflow: hidden;
     }
     .event-log {
-      max-height: 110px;
+      max-height: 98px;
       overflow: auto;
       background: #060a12;
       border: 1px solid var(--border);
@@ -332,58 +272,53 @@
       font-size: 10.5px;
     }
     .ev-line { margin-bottom: 3px; white-space: pre-wrap; word-break: break-word; }
+
     .tabs {
       display: flex;
-      gap: 4px;
+      gap: 2px;
       border-bottom: 1px solid var(--border);
-      padding: 6px 10px 0;
+      padding: 5px 8px 0;
       background: rgba(21, 32, 51, 0.55);
+      overflow-x: auto;
     }
     .tab-btn {
       border: none;
       border-bottom: 2px solid transparent;
       border-radius: 0;
       background: transparent;
-      padding: 6px 10px;
+      padding: 6px 8px;
       color: var(--muted);
       font-weight: 600;
+      white-space: nowrap;
+      font-size: 12px;
     }
     .tab-btn.active { color: var(--text); border-bottom-color: var(--teal); }
     .tab-pane { display: none; }
     .tab-pane.active { display: block; }
-    .banner {
-      padding: 8px 10px;
-      border-radius: 7px;
-      margin-bottom: 8px;
-      font-size: 12px;
-      border: 1px solid var(--border);
-    }
+    .banner { padding: 8px 10px; border-radius: 7px; margin-bottom: 8px; font-size: 12px; border: 1px solid var(--border); }
     .banner.pass { background: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.45); color: #a7f3d0; }
     .banner.rb { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.5); color: #fde68a; }
-    .banner.fail { background: rgba(255, 90, 95, 0.15); border-color: rgba(255, 90, 95, 0.5); color: #fecaca; }
+    .banner.fail { background: rgba(255, 77, 87, 0.16); border-color: rgba(255, 77, 87, 0.55); color: #fecdd3; }
 
-    table.data-tbl {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 11.5px;
-      margin-bottom: 8px;
+    .des-link {
+      cursor: pointer;
+      text-decoration: underline;
+      text-decoration-style: dotted;
+      color: #5eead4;
+      margin-right: 4px;
     }
+
+    table.data-tbl { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-bottom: 8px; }
     table.data-tbl th, table.data-tbl td {
       border-bottom: 1px solid var(--border);
       padding: 5px 6px;
       text-align: left;
       vertical-align: top;
     }
-    table.data-tbl th {
-      color: var(--muted);
-      font-weight: 600;
-      background: rgba(15, 23, 38, 0.9);
-      position: sticky;
-      top: 0;
-    }
+    table.data-tbl th { color: var(--muted); font-weight: 600; background: rgba(15, 23, 38, 0.92); position: sticky; top: 0; }
     .mono { font-family: var(--mono); }
     @media (max-width: 1280px) {
-      .workspace { grid-template-columns: 300px 1fr 370px; }
+      .workspace { grid-template-columns: 300px 1fr 390px; }
     }
   </style>
 </head>
@@ -391,8 +326,8 @@
 <div class="app-shell">
   <header class="topbar">
     <div class="brand">
-      <span class="brand-badge">EPRJ3-ECO-Pilot v1.0</span>
-      <span>嘉立创 EDA 多 Agent 硬件增量改版与回归监控台</span>
+      <span class="brand-badge">EPRJ3-ECO-Pilot v2.0</span>
+      <span>嘉立创投产前「排雷 + SMT 省钱 + 受控自愈」AI 工作台</span>
     </div>
     <div class="top-actions">
       <span class="pill" id="health-pill">
@@ -403,12 +338,43 @@
     </div>
   </header>
 
+  <section class="kpi-strip">
+    <div class="kpi-card" id="kpi-card-score">
+      <div>
+        <div class="kpi-label">投产前健康分</div>
+        <div class="kpi-val" id="kpi-score">--/100</div>
+      </div>
+      <div class="kpi-sub" id="kpi-score-sub">十项逻辑与工艺扫描</div>
+    </div>
+    <div class="kpi-card" id="kpi-card-crit">
+      <div>
+        <div class="kpi-label">DRC 漏报致命雷</div>
+        <div class="kpi-val" id="kpi-crit">--</div>
+      </div>
+      <div class="kpi-sub" id="kpi-crit-sub">常规 DRC 报 0 错的逻辑坑</div>
+    </div>
+    <div class="kpi-card" id="kpi-card-fee">
+      <div>
+        <div class="kpi-label">SMT 扩展换料费</div>
+        <div class="kpi-val" id="kpi-fee">¥--</div>
+      </div>
+      <div class="kpi-sub" id="kpi-fee-sub">基础库平替降本预测</div>
+    </div>
+    <div class="kpi-card" id="kpi-card-lock">
+      <div>
+        <div class="kpi-label">物理约束锁保护</div>
+        <div class="kpi-val" id="kpi-lock">-- 项</div>
+      </div>
+      <div class="kpi-sub" id="kpi-lock-sub">机械边界与器件 0.00 mil</div>
+    </div>
+  </section>
+
   <main class="workspace">
-    <!-- 左栏：工业级用例与执行参数 -->
+    <!-- 左栏：工业级用例与控制台 -->
     <section class="col">
-      <div class="card" style="flex: 0.95;">
+      <div class="card" style="flex: 1.05;">
         <div class="card-hd">
-          <span>三大工业级基准工程（点击切换）</span>
+          <span>四大工业级真实基准（点击切换）</span>
           <span class="mono" style="color: var(--muted); font-size: 11px;">#嘉立创EDA AI生态</span>
         </div>
         <div class="card-bd">
@@ -416,17 +382,17 @@
         </div>
       </div>
 
-      <div class="card" style="flex: 1.05;">
-        <div class="card-hd"><span>ECO 改版需求与联动设置</span></div>
+      <div class="card" style="flex: 0.95;">
+        <div class="card-hd"><span>排雷自愈 / 受控改版指令台</span></div>
         <div class="card-bd">
           <div class="form-row">
-            <label for="inp-instruction">自然语言改版 / 审计指令</label>
+            <label for="inp-instruction">自然语言改版 / 排雷自愈指令</label>
             <textarea id="inp-instruction"></textarea>
           </div>
           <div class="inline-2 form-row">
             <div>
-              <label for="inp-targets">锚点位号（可点击中栏器件切换）</label>
-              <input type="text" id="inp-targets" value="R3" />
+              <label for="inp-targets">锚点位号（可点击 PCB 图点选）</label>
+              <input type="text" id="inp-targets" value="R1,R2,R3,R9" />
             </div>
             <div>
               <label for="inp-hops">子图跳数</label>
@@ -448,26 +414,26 @@
             <input type="checkbox" id="chk-live-eda" />
           </div>
           <button class="primary" id="btn-run-eco" style="width: 100%; padding: 9px 12px;">
-            启动 4-Agent 协同 ECO 流水线
+            一键启动 4-Agent 排雷 / 自愈 / 回归
           </button>
         </div>
       </div>
     </section>
 
-    <!-- 中栏：2D PCB 约束锁实时图 + 1-hop 拓扑隔离图 -->
+    <!-- 中栏：2D PCB 故障/省钱/锁视图 + 1-hop 拓扑隔离图 -->
     <section class="col">
       <div class="card pcb-stage">
         <div class="card-hd">
-          <span>2D PCB 约束锁视图 · <span id="pcb-title" class="mono">载入中</span></span>
-          <div style="display:flex; align-items:center; gap:8px;">
+          <span>2D PCB 故障与锁视图 · <span id="pcb-title" class="mono">载入中</span></span>
+          <div style="display:flex; align-items:center; gap:7px;">
             <div class="legend">
-              <span class="leg-item"><span class="swatch" style="background:var(--coral)"></span>锚点</span>
-              <span class="leg-item"><span class="swatch" style="background:var(--amber)"></span>1-hop 受波及</span>
-              <span class="leg-item"><span class="swatch" style="background:var(--teal)"></span>冻结安全区</span>
+              <span class="leg-item"><span class="swatch" style="background:var(--coral)"></span>致命雷 (!)</span>
+              <span class="leg-item"><span class="swatch" style="background:var(--amber)"></span>可省¥ / 波及</span>
+              <span class="leg-item"><span class="swatch" style="background:var(--teal)"></span>冻结锁</span>
             </div>
             <button id="btn-zoom-in" title="放大">+</button>
             <button id="btn-zoom-out" title="缩小">-</button>
-            <button id="btn-zoom-reset" title="重置居中">适应</button>
+            <button id="btn-zoom-reset" title="适应画布">适应</button>
           </div>
         </div>
         <div class="svg-wrap" id="pcb-wrap">
@@ -490,9 +456,9 @@
       </div>
     </section>
 
-    <!-- 右栏：4-Agent SSE 直播与审查结果 -->
+    <!-- 右栏：4-Agent SSE 直播与四维结果面板 -->
     <section class="col">
-      <div class="card" style="flex: 0.92;">
+      <div class="card" style="flex: 0.85;">
         <div class="card-hd">
           <span>4-Agent 实时协同执行流（SSE）</span>
           <span class="mono" id="run-status-pill" style="color:var(--muted); font-size:11px;">空闲</span>
@@ -501,40 +467,44 @@
           <div class="agent-grid">
             <div class="agent-box" id="ag-topology">
               <div class="agent-nm"><span>1. TopologyImpact</span><span class="mono" id="ag-topology-st">待命</span></div>
-              <div class="agent-msg" id="ag-topology-msg">解析 .eprj3 与切割最小影响子图</div>
+              <div class="agent-msg" id="ag-topology-msg">十项逻辑排雷、子图切割与全锁锁定</div>
             </div>
             <div class="agent-box" id="ag-planner">
               <div class="agent-nm"><span>2. EcoPlanner</span><span class="mono" id="ag-planner-st">待命</span></div>
-              <div class="agent-msg" id="ag-planner-msg">生成原子变更并核验立创 C 编号</div>
+              <div class="agent-msg" id="ag-planner-msg">生成排雷修复 & 基础库省钱方案</div>
             </div>
             <div class="agent-box" id="ag-executor">
               <div class="agent-nm"><span>3. ExecutionBridge</span><span class="mono" id="ag-executor-st">待命</span></div>
-              <div class="agent-msg" id="ag-executor-msg">事务快照、format validate 与实时 DRC</div>
+              <div class="agent-msg" id="ag-executor-msg">事务快照、format validate 与实机 DRC</div>
             </div>
             <div class="agent-box" id="ag-auditor">
               <div class="agent-nm"><span>4. HardwareAuditor</span><span class="mono" id="ag-auditor-st">待命</span></div>
-              <div class="agent-msg" id="ag-auditor-msg">三端 Diff 验收或触发字节级回滚</div>
+              <div class="agent-msg" id="ag-auditor-msg">健康分复验、Diff 或 SHA-256 回滚</div>
             </div>
           </div>
-          <div class="event-log" id="event-log">等待指令触发 SSE 事件流...</div>
+          <div class="event-log" id="event-log">点击左侧「一键启动 4-Agent 排雷 / 自愈 / 回归」观看实时推流...</div>
         </div>
       </div>
 
-      <div class="card" style="flex: 1.08;">
+      <div class="card" style="flex: 1.15;">
         <div class="tabs">
-          <button class="tab-btn active" data-tab="tab-audit">审计与 Diff</button>
+          <button class="tab-btn active" data-tab="tab-signoff">排雷与省钱体检</button>
+          <button class="tab-btn" data-tab="tab-audit">审计与 Diff</button>
           <button class="tab-btn" data-tab="tab-bom">BOM 供应链</button>
           <button class="tab-btn" data-tab="tab-bench">12 厂商与评测</button>
         </div>
         <div class="card-bd">
-          <div class="tab-pane active" id="tab-audit">
-            <div id="audit-content" style="color:var(--muted);">点击左侧「启动 4-Agent 协同 ECO 流水线」查看详细门禁、三端 Diff、SHA-256 回滚校验与客户端实测数据。</div>
+          <div class="tab-pane active" id="tab-signoff">
+            <div id="signoff-content">正在扫描十项电路逻辑与 SMT 降本项...</div>
+          </div>
+          <div class="tab-pane" id="tab-audit">
+            <div id="audit-content" style="color:var(--muted);">运行协同流水线后查看客户端 DRC、约束锁回归与三端 ECO Diff。</div>
           </div>
           <div class="tab-pane" id="tab-bom">
-            <div id="bom-content">正在等待 BOM 审计数据...</div>
+            <div id="bom-content">等待加载 BOM 审计...</div>
           </div>
           <div class="tab-pane" id="tab-bench">
-            <div id="bench-content">正在加载 12 家厂商与评测数据...</div>
+            <div id="bench-content">等待加载评测数据...</div>
           </div>
         </div>
       </div>
@@ -556,6 +526,9 @@ const state = {
   activeCaseId: null,
   overview: null,
   impactData: null,
+  signoffBefore: null,
+  signoffAfter: null,
+  lastRunResult: null,
   zoomScale: 1,
   panX: 0,
   panY: 0,
@@ -576,19 +549,14 @@ function esc(v) {
 
 function el(tag, attrs = {}, text = null) {
   const node = document.createElementNS(SVG_NS, tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    node.setAttribute(k, String(v));
-  }
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
   if (text !== null) node.textContent = String(text);
   return node;
 }
 
 async function fetchJson(url, opts = undefined) {
   const resp = await fetch(url, opts);
-  if (!resp.ok) {
-    const txt = await resp.text();
-    throw new Error(`HTTP ${resp.status}: ${txt}`);
-  }
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
   return resp.json();
 }
 
@@ -608,21 +576,92 @@ async function loadHealth() {
   const txt = document.getElementById("health-text");
   try {
     const h = await fetchJson("/api/health");
-    if (h.lceda_available && h.lceda_doctor && h.lceda_doctor.ok !== false) {
+    if (h.lceda_available && h.lceda_doctor && !h.lceda_doctor.error) {
       dot.className = "dot ok";
-      const ver = h.lceda_doctor.version || "已连接";
-      txt.textContent = `lceda-pro CLI 已就绪 (${ver})`;
+      txt.textContent = `lceda-pro 已连接 (${h.lceda_doctor.bridgeVersion || "online"})`;
     } else if (h.lceda_available) {
       dot.className = "dot ok";
-      txt.textContent = "lceda-pro CLI 已找到（客户端可按需拉起）";
+      txt.textContent = "lceda-pro CLI 已就绪";
     } else {
       dot.className = "dot err";
-      txt.textContent = "未探测到 lceda-pro CLI（仅离线解析）";
+      txt.textContent = "仅离线静态分析";
     }
-  } catch (e) {
+  } catch {
     dot.className = "dot err";
-    txt.textContent = "健康探测失败";
+    txt.textContent = "健康检查异常";
   }
+}
+
+function updateKpiStrip() {
+  const before = state.signoffBefore;
+  const after = state.signoffAfter;
+  const res = state.lastRunResult;
+  if (!before) return;
+
+  const scCard = document.getElementById("kpi-card-score");
+  const crCard = document.getElementById("kpi-card-crit");
+  const feeCard = document.getElementById("kpi-card-fee");
+  const lkCard = document.getElementById("kpi-card-lock");
+
+  if (after && res && res.status === "PASSED") {
+    document.getElementById("kpi-score").textContent = `${before.health_score} → ${after.health_score}`;
+    document.getElementById("kpi-score-sub").textContent = `提升 +${after.health_score - before.health_score} 分（健康投产态）`;
+    scCard.className = "kpi-card good";
+
+    document.getElementById("kpi-crit").textContent = `${before.critical_count} → ${after.critical_count}`;
+    document.getElementById("kpi-crit-sub").textContent = "致命逻辑雷已全部清除";
+    crCard.className = "kpi-card good";
+
+    const feeA = res.bom_after ? res.bom_after.estimated_extended_fee_rmb : after.extended_fee_before_rmb;
+    const saved = Math.max(0, before.extended_extended_fee_rmb ?? (res.bom_before?.estimated_extended_fee_rmb - feeA));
+    document.getElementById("kpi-fee").textContent = `¥${before.extended_fee_before_rmb} → ¥${feeA}`;
+    document.getElementById("kpi-fee-sub").textContent = saved > 0 ? `基础库平替实省 ¥${saved}/单` : "维持最优基础库配置";
+    feeCard.className = saved > 0 ? "kpi-card good" : "kpi-card";
+  } else {
+    document.getElementById("kpi-score").textContent = `${before.health_score}/100`;
+    document.getElementById("kpi-score-sub").textContent = before.critical_count > 0 ? "存在致命投产隐患，建议一键自愈" : "工程逻辑状态良好";
+    scCard.className = before.health_score >= 90 ? "kpi-card good" : (before.critical_count > 0 ? "kpi-card danger" : "kpi-card");
+
+    document.getElementById("kpi-crit").textContent = `${before.critical_count} 项`;
+    document.getElementById("kpi-crit-sub").textContent = before.critical_count > 0 ? "常规 DRC 漏报的致命设计雷" : "零致命设计逻辑雷";
+    crCard.className = before.critical_count > 0 ? "kpi-card danger" : "kpi-card good";
+
+    document.getElementById("kpi-fee").textContent = `¥${before.extended_fee_before_rmb}`;
+    document.getElementById("kpi-fee-sub").textContent = before.total_potential_savings_rmb > 0
+      ? `可无损平替立省 ¥${before.total_potential_savings_rmb}`
+      : "无扩展阻容浪费";
+    feeCard.className = before.total_potential_savings_rmb > 0 ? "kpi-card" : "kpi-card good";
+  }
+
+  const lockedCnt = res?.constraint_lock?.locked_designators?.length ?? state.impactData?.constraint_lock?.locked_designators?.length ?? 0;
+  document.getElementById("kpi-lock").textContent = `${lockedCnt} 项`;
+  document.getElementById("kpi-lock-sub").textContent = res?.rollback_verified
+    ? "已触发 SHA-256 100% 自动回滚"
+    : "机械板框与器件 0.00 mil 锁定";
+  lkCard.className = res?.status === "PASSED" ? "kpi-card good" : "kpi-card";
+}
+
+function getActiveSignoffMarkers() {
+  const so = state.signoffAfter || state.signoffBefore;
+  const critSet = new Set();
+  const saveSet = new Set();
+  const reasonMap = {};
+  if (!so) return { critSet, saveSet, reasonMap };
+  (so.findings || []).forEach((f) => {
+    if (f.severity === "CRITICAL") {
+      (f.designators || []).forEach((d) => {
+        critSet.add(d);
+        reasonMap[d] = f.title;
+      });
+    }
+  });
+  (so.cost_optimizations || []).forEach((c) => {
+    (c.designators || []).forEach((d) => {
+      saveSet.add(d);
+      if (!reasonMap[d]) reasonMap[d] = `可换基础库 ${c.new_lcsc} (组省 ¥20)`;
+    });
+  });
+  return { critSet, saveSet, reasonMap };
 }
 
 function applyPcbViewBox() {
@@ -652,33 +691,15 @@ function renderPcbSvg() {
   };
   applyPcbViewBox();
 
-  // 1) 板框矩形（EasyEDA Y 轴向上 -> SVG 取 y = -y_max）
   if (bd.rects && bd.rects.length) {
     bd.rects.forEach((r) => {
       svg.appendChild(el("rect", {
-        x: r.x_min,
-        y: -r.y_max,
-        width: r.width,
-        height: r.height,
-        rx: r.radius || 0,
-        fill: "#0b1422",
-        stroke: "#34d399",
-        "stroke-width": Math.max(3, bd.width * 0.0022),
-      }));
-    });
-  } else if (bd.polygons && bd.polygons.length) {
-    bd.polygons.forEach((poly) => {
-      const pts = poly.map((p) => `${p[0]},${-p[1]}`).join(" ");
-      svg.appendChild(el("polygon", {
-        points: pts,
-        fill: "#0b1422",
-        stroke: "#34d399",
-        "stroke-width": Math.max(3, bd.width * 0.0022),
+        x: r.x_min, y: -r.y_max, width: r.width, height: r.height, rx: r.radius || 0,
+        fill: "#0b1422", stroke: "#34d399", "stroke-width": Math.max(3, bd.width * 0.0022),
       }));
     });
   }
 
-  // 2) 分层批量走线路径（2475 根导线 60fps）
   const trackStroke = Math.max(2.5, bd.width * 0.0014);
   for (const [layerId, segs] of Object.entries(ov.tracks_by_layer || {})) {
     const parts = [];
@@ -688,16 +709,12 @@ function renderPcbSvg() {
     }
     if (parts.length) {
       svg.appendChild(el("path", {
-        d: parts.join(""),
-        fill: "none",
-        stroke: LAYER_COLORS[layerId] || "rgba(148, 163, 184, 0.35)",
-        "stroke-width": trackStroke,
-        "stroke-linecap": "round",
+        d: parts.join(""), fill: "none", stroke: LAYER_COLORS[layerId] || "rgba(148,163,184,0.35)",
+        "stroke-width": trackStroke, "stroke-linecap": "round",
       }));
     }
   }
 
-  // 3) 批量过孔单路径
   if (ov.vias && ov.vias.length) {
     const vr = Math.max(3.5, bd.width * 0.0016);
     const vp = [];
@@ -705,18 +722,15 @@ function renderPcbSvg() {
       const v = ov.vias[i];
       vp.push(`M${v[0] - vr} ${-v[1]}a${vr} ${vr} 0 1 0 ${vr * 2} 0a${vr} ${vr} 0 1 0 ${-vr * 2} 0`);
     }
-    svg.appendChild(el("path", {
-      d: vp.join(""),
-      fill: "rgba(250, 204, 21, 0.55)",
-    }));
+    svg.appendChild(el("path", { d: vp.join(""), fill: "rgba(250, 204, 21, 0.55)" }));
   }
 
-  // 4) 器件锚点 + 约束锁状态染色
   const imp = state.impactData?.impact || { target_designators: [], affected_designators: [] };
-  const lock = state.impactData?.constraint_lock || { locked_designators: [] };
+  const lock = state.lastRunResult?.constraint_lock || state.impactData?.constraint_lock || { locked_designators: [] };
   const targetSet = new Set(imp.target_designators || []);
   const affSet = new Set(imp.affected_designators || []);
   const lockedSet = new Set(lock.locked_designators || []);
+  const { critSet, saveSet, reasonMap } = getActiveSignoffMarkers();
 
   const isDense = ov.pcb_parts_count > 120;
   const rBase = isDense ? Math.max(12, bd.width * 0.0055) : Math.max(18, bd.width * 0.009);
@@ -724,6 +738,8 @@ function renderPcbSvg() {
   const wrap = document.getElementById("pcb-wrap");
 
   ov.pcb_components.forEach((comp) => {
+    const isCrit = critSet.has(comp.designator);
+    const isSave = saveSet.has(comp.designator);
     const isTarget = targetSet.has(comp.designator);
     const isAff = affSet.has(comp.designator);
     const isLocked = lockedSet.has(comp.designator);
@@ -731,70 +747,79 @@ function renderPcbSvg() {
     let fill = "#1e293b";
     let stroke = "#64748b";
     let radius = rBase;
-    if (isTarget) {
-      fill = "rgba(255, 90, 95, 0.88)";
+    if (isCrit) {
+      fill = "rgba(255, 77, 87, 0.92)";
       stroke = "#fff1f2";
-      radius = rBase * 1.45;
-    } else if (isAff) {
-      fill = "rgba(245, 158, 11, 0.85)";
+      radius = rBase * 1.5;
+    } else if (isSave) {
+      fill = "rgba(245, 158, 11, 0.9)";
       stroke = "#fef3c7";
-      radius = rBase * 1.25;
+      radius = rBase * 1.3;
+    } else if (isTarget) {
+      fill = "rgba(56, 189, 248, 0.88)";
+      stroke = "#e0f2fe";
+      radius = rBase * 1.4;
+    } else if (isAff) {
+      fill = "rgba(245, 158, 11, 0.72)";
+      stroke = "#fde68a";
+      radius = rBase * 1.2;
     } else if (isLocked) {
       fill = "rgba(20, 184, 166, 0.65)";
       stroke = "#5eead4";
     }
 
     const g = el("g", { style: "cursor:pointer;" });
-    if (isTarget) {
+    if (isCrit) {
       g.appendChild(el("circle", {
-        cx: comp.x,
-        cy: -comp.y,
-        r: radius * 1.8,
-        fill: "none",
-        stroke: "#ff5a5f",
-        "stroke-width": Math.max(3, bd.width * 0.002),
-        "stroke-dasharray": "8 5",
+        cx: comp.x, cy: -comp.y, r: radius * 1.95, class: "pulse-crit",
+        fill: "none", stroke: "#ff4d57", "stroke-dasharray": "7 4",
+      }));
+    } else if (isTarget) {
+      g.appendChild(el("circle", {
+        cx: comp.x, cy: -comp.y, r: radius * 1.75, fill: "none",
+        stroke: "#38bdf8", "stroke-width": Math.max(3, bd.width * 0.002), "stroke-dasharray": "6 4",
       }));
     }
+
     g.appendChild(el("circle", {
-      cx: comp.x,
-      cy: -comp.y,
-      r: radius,
-      fill,
-      stroke,
+      cx: comp.x, cy: -comp.y, r: radius, fill, stroke,
       "stroke-width": Math.max(2, bd.width * 0.0012),
     }));
 
-    if (!isDense || isTarget || isAff) {
-      const label = el("text", {
-        x: comp.x,
-        y: -comp.y - radius - 4,
-        "text-anchor": "middle",
-        fill: isTarget ? "#fecdd3" : (isAff ? "#fde68a" : "#cbd5e1"),
-        "font-size": isDense ? Math.max(24, bd.width * 0.011) : Math.max(22, bd.width * 0.012),
-        "font-family": "Consolas, monospace",
-        "font-weight": isTarget || isAff ? "700" : "500",
-      }, comp.designator);
-      g.appendChild(label);
+    if (isCrit || isSave) {
+      g.appendChild(el("text", {
+        x: comp.x, y: -comp.y + (radius * 0.42), "text-anchor": "middle",
+        fill: "#ffffff", "font-size": radius * 1.25, "font-family": "Consolas, monospace", "font-weight": "700",
+      }, isCrit ? "!" : "¥"));
     }
 
-    g.addEventListener("mouseenter", (ev) => {
-      const lockBadge = isTarget ? "锚点目标" : (isAff ? "1-hop 受波及" : (isLocked ? "已锁冻结" : "未锁定"));
+    if (!isDense || isCrit || isTarget || isAff) {
+      g.appendChild(el("text", {
+        x: comp.x, y: -comp.y - radius - 5, "text-anchor": "middle",
+        fill: isCrit ? "#fda4af" : (isSave ? "#fde68a" : (isTarget ? "#bae6fd" : "#cbd5e1")),
+        "font-size": isDense ? Math.max(24, bd.width * 0.011) : Math.max(22, bd.width * 0.012),
+        "font-family": "Consolas, monospace",
+        "font-weight": isCrit || isSave || isTarget ? "700" : "500",
+      }, comp.designator));
+    }
+
+    g.addEventListener("mouseenter", () => {
+      const badge = isCrit ? "致命逻辑雷 (!)" : (isSave ? "可替基础库省 ¥20" : (isLocked ? "已锁安全区" : "普通器件"));
+      const hintLine = reasonMap[comp.designator] ? `<div style="color:#fda4af;margin-top:3px">⚠ ${esc(reasonMap[comp.designator])}</div>` : "";
       tooltip.innerHTML =
-        `<div class="mono" style="font-weight:700;color:#5eead4">${esc(comp.designator)} · ${esc(lockBadge)}</div>` +
+        `<div class="mono" style="font-weight:700;color:#5eead4">${esc(comp.designator)} · ${esc(badge)}</div>` +
         `<div>规格：${esc(comp.value || "-")} | 封装：${esc(comp.footprint || "-")}</div>` +
         `<div>立创：${esc(comp.lcsc_part || "未关联")} (${esc(comp.jlcpcb_part_class)})</div>` +
-        `<div class="mono" style="color:#8ea1bd">坐标: (${comp.x}, ${comp.y}) mil, 角度 ${comp.angle}°</div>`;
+        `<div class="mono" style="color:#8ea1bd">坐标: (${comp.x}, ${comp.y}) mil</div>` +
+        hintLine;
       tooltip.style.display = "block";
     });
     g.addEventListener("mousemove", (ev) => {
       const rect = wrap.getBoundingClientRect();
-      tooltip.style.left = `${Math.min(rect.width - 240, ev.clientX - rect.left + 12)}px`;
-      tooltip.style.top = `${Math.max(8, ev.clientY - rect.top - 58)}px`;
+      tooltip.style.left = `${Math.min(rect.width - 260, ev.clientX - rect.left + 12)}px`;
+      tooltip.style.top = `${Math.max(8, ev.clientY - rect.top - 64)}px`;
     });
-    g.addEventListener("mouseleave", () => {
-      tooltip.style.display = "none";
-    });
+    g.addEventListener("mouseleave", () => { tooltip.style.display = "none"; });
     g.addEventListener("click", () => {
       document.getElementById("inp-targets").value = comp.designator;
       refreshImpact();
@@ -805,12 +830,11 @@ function renderPcbSvg() {
   document.getElementById("pcb-title").textContent =
     `${ov.project_name} (${Math.round(bd.width)} × ${Math.round(bd.height)} mil)`;
   document.getElementById("pcb-stats").innerHTML =
-    `<span class="stat-chip">原理图器件 ${ov.sch_parts_count}</span>` +
-    `<span class="stat-chip">PCB 封装 ${ov.pcb_parts_count}</span>` +
+    `<span class="stat-chip">器件 ${ov.sch_parts_count}</span>` +
     `<span class="stat-chip">网络 ${ov.nets_count}</span>` +
     `<span class="stat-chip">走线 ${ov.tracks_count}</span>` +
     `<span class="stat-chip">过孔 ${ov.vias_count}</span>` +
-    `<span class="stat-chip" style="color:#5eead4">已冻结安全区 ${lock.locked_designators.length} 项</span>`;
+    `<span class="stat-chip" style="color:#5eead4">冻结锁 ${lock.locked_designators.length} 项</span>`;
 }
 
 function renderTopologySvg() {
@@ -821,7 +845,7 @@ function renderTopologySvg() {
 
   const { impact, graph, constraint_lock } = data;
   document.getElementById("topo-summary").textContent =
-    `锚点 ${impact.target_designators.join(",")} -> 受影响 ${impact.affected_designators.length} 颗 | 隔离电源轨 ${impact.ignored_global_nets.length} 条 | 冻结 ${constraint_lock.locked_designators.length} 颗`;
+    `锚点 ${impact.target_designators.join(",")} -> 波及 ${impact.affected_designators.length} 颗 | 隔离电源 ${impact.ignored_global_nets.length} 条 | 冻结 ${constraint_lock.locked_designators.length} 颗`;
 
   const targets = graph.nodes.filter((n) => n.role === "target");
   const nets = graph.nodes.filter((n) => n.role === "net");
@@ -840,22 +864,11 @@ function renderTopologySvg() {
   placeCol(nets, 300, 32, 126);
   placeCol(neighbors.slice(0, 10), 520, 26, 138);
 
-  // 电源轨安全防穿透分隔区
-  svg.appendChild(el("line", {
-    x1: 20, y1: 185, x2: 620, y2: 185,
-    stroke: "#334155", "stroke-width": 1.5, "stroke-dasharray": "6 4",
-  }));
-  svg.appendChild(el("text", {
-    x: 320, y: 200, "text-anchor": "middle",
-    fill: "#64748b", "font-size": 10.5, "font-family": "sans-serif",
-  }, "全局电源/地阻断边界（仅作为电源轨，不向上下游整板蔓延）"));
+  svg.appendChild(el("line", { x1: 20, y1: 185, x2: 620, y2: 185, stroke: "#334155", "stroke-width": 1.5, "stroke-dasharray": "6 4" }));
+  svg.appendChild(el("text", { x: 320, y: 200, "text-anchor": "middle", fill: "#64748b", "font-size": 10.5 }, "全局电源/地阻断边界（防止 GND/VCC 蔓延波及无关电路）"));
 
-  pwrs.forEach((p, idx) => {
-    const px = 90 + idx * 115;
-    pos.set(p.id, { x: Math.min(580, px), y: 222 });
-  });
+  pwrs.forEach((p, idx) => pos.set(p.id, { x: Math.min(580, 90 + idx * 115), y: 222 }));
 
-  // 绘制连线
   (graph.edges || []).forEach((e) => {
     const a = pos.get(e.source);
     const b = pos.get(e.target);
@@ -868,39 +881,77 @@ function renderTopologySvg() {
     }));
   });
 
-  // 绘制节点胶囊
   const drawNode = (node, bg, bdColor, txtColor) => {
     const p = pos.get(node.id);
     if (!p) return;
     const w = Math.max(54, node.label.length * 8 + 20);
     const h = 24;
-    svg.appendChild(el("rect", {
-      x: p.x - w / 2, y: p.y - h / 2, width: w, height: h, rx: 6,
-      fill: bg, stroke: bdColor, "stroke-width": 1.4,
-    }));
-    svg.appendChild(el("text", {
-      x: p.x, y: p.y + 4, "text-anchor": "middle",
-      fill: txtColor, "font-size": 11, "font-family": "Consolas, monospace", "font-weight": 600,
-    }, node.label));
+    svg.appendChild(el("rect", { x: p.x - w / 2, y: p.y - h / 2, width: w, height: h, rx: 6, fill: bg, stroke: bdColor, "stroke-width": 1.4 }));
+    svg.appendChild(el("text", { x: p.x, y: p.y + 4, "text-anchor": "middle", fill: txtColor, "font-size": 11, "font-family": "Consolas, monospace", "font-weight": 600 }, node.label));
   };
 
-  targets.forEach((n) => drawNode(n, "#45131c", "#ff5a5f", "#ffe4e6"));
+  targets.forEach((n) => drawNode(n, "#45131c", "#ff4d57", "#ffe4e6"));
   nets.forEach((n) => drawNode(n, "#0c2d48", "#38bdf8", "#e0f2fe"));
   neighbors.slice(0, 10).forEach((n) => drawNode(n, "#3d2508", "#f59e0b", "#fef3c7"));
-  if (neighbors.length > 10) {
-    svg.appendChild(el("text", {
-      x: 520, y: 176, "text-anchor": "middle", fill: "#f59e0b", "font-size": 10.5,
-    }, `...另 ${neighbors.length - 10} 颗邻居器件`));
-  }
   pwrs.forEach((n) => drawNode(n, "#0f172a", "#475569", "#94a3b8"));
+}
+
+function renderSignoffTab() {
+  const host = document.getElementById("signoff-content");
+  const so = state.signoffAfter || state.signoffBefore;
+  if (!so) {
+    host.innerHTML = `<div style="color:var(--muted)">暂无体检数据</div>`;
+    return;
+  }
+
+  let topBanner = "";
+  if (state.signoffAfter && state.signoffBefore) {
+    const b = state.signoffBefore;
+    const a = state.signoffAfter;
+    const saved = Math.max(0, (state.lastRunResult?.bom_before?.estimated_extended_fee_rmb || b.extended_fee_before_rmb) - (state.lastRunResult?.bom_after?.estimated_extended_fee_rmb || a.extended_fee_before_rmb));
+    topBanner = `<div class="banner pass"><b>自愈复验完成：</b>投产健康分 <b>${b.health_score} → ${a.health_score}/100</b> | 致命雷 <b>${b.critical_count} → ${a.critical_count}</b> | SMT 扩展费实省 <b>¥${saved}</b></div>`;
+  } else if (so.critical_count > 0 || so.total_potential_savings_rmb > 0) {
+    topBanner = `<div class="banner fail"><b>DRC 报 0 误但检测到投产隐患：</b>健康分 <b>${so.health_score}/100</b>，含 <b>${so.critical_count} 项致命逻辑雷</b> + <b>${so.cost_optimizations.length} 组可替基础库（立省 ¥${so.total_potential_savings_rmb}）</b>，建议点击左侧绿色按钮一键自愈！</div>`;
+  } else {
+    topBanner = `<div class="banner pass"><b>投产状态优异：</b>健康分 <b>${so.health_score}/100</b>，0 致命逻辑雷，可安心投产。</div>`;
+  }
+
+  const rows = (so.findings || []).map((f) => {
+    const sevCls = f.severity === "CRITICAL" ? "crit" : (f.severity === "HIGH" ? "high" : (f.severity === "MEDIUM" ? "med" : "pass"));
+    const desLinks = (f.designators || []).slice(0, 6).map((d) =>
+      `<span class="des-link mono" data-des="${esc(d)}">${esc(d)}</span>`
+    ).join("") + (f.designators.length > 6 ? ` 等${f.designators.length}颗` : "");
+    return `<tr>
+      <td class="mono">${esc(f.rule_id)}</td>
+      <td><span class="tag ${sevCls}">${esc(f.severity)}</span></td>
+      <td><b>${esc(f.title)}</b><br><span style="color:var(--muted);font-size:11px">${esc(f.detail)}</span></td>
+      <td>${desLinks || "-"}</td>
+    </tr>`;
+  }).join("");
+
+  const costHtml = (so.cost_optimizations || []).length
+    ? `<div style="margin:6px 0;font-weight:600">立创扩展库 -> 基础库平替降本方案</div><table class="data-tbl"><thead><tr><th>扩展料号</th><th>基础库替代料</th><th>规格/封装</th><th>位号</th><th>净省</th></tr></thead><tbody>` +
+      so.cost_optimizations.map((c) =>
+        `<tr><td class="mono">${esc(c.old_lcsc)}</td><td class="mono" style="color:var(--emerald)">${esc(c.new_lcsc)} (${esc(c.new_manufacturer_part)})</td><td>${esc(c.value)} / ${esc(c.footprint)}</td><td class="mono">${esc(c.designators.join(", "))}</td><td class="mono">¥${c.estimated_savings_rmb}</td></tr>`
+      ).join("") + `</tbody></table>`
+    : "";
+
+  host.innerHTML =
+    topBanner +
+    `<table class="data-tbl"><thead><tr><th>规则</th><th>级别</th><th>体检结论与物理风险</th><th>位号(点击定位)</th></tr></thead><tbody>${rows}</tbody></table>` +
+    costHtml;
+
+  host.querySelectorAll(".des-link").forEach((elLink) => {
+    elLink.addEventListener("click", () => {
+      document.getElementById("inp-targets").value = elLink.dataset.des;
+      refreshImpact();
+    });
+  });
 }
 
 function renderBomTab(bom, titlePrefix = "当前基线 BOM 审计") {
   const host = document.getElementById("bom-content");
-  if (!bom) {
-    host.innerHTML = `<div style="color:var(--muted)">暂无 BOM 数据</div>`;
-    return;
-  }
+  if (!bom) return;
   const hints = (bom.suggestions || []).map((s) => `<li>${esc(s)}</li>`).join("");
   const rows = (bom.groups || []).map((g) => {
     const clsBadge = g.jlcpcb_part_class === "Basic Part"
@@ -912,15 +963,14 @@ function renderBomTab(bom, titlePrefix = "当前基线 BOM 审计") {
       <td>${esc(g.footprint_name)}</td>
       <td class="mono">${g.quantity}</td>
       <td>${clsBadge}</td>
-      <td class="mono" style="max-width:110px;word-break:break-word">${esc((g.designators || []).slice(0, 8).join(", "))}${g.designators.length > 8 ? ` 等${g.designators.length}颗` : ""}</td>
+      <td class="mono">${esc((g.designators || []).slice(0, 6).join(", "))}${g.designators.length > 6 ? ` 等${g.designators.length}颗` : ""}</td>
     </tr>`;
   }).join("");
 
   host.innerHTML =
-    `<div class="banner pass">${esc(titlePrefix)}：共 <b>${bom.total_parts}</b> 颗器件（唯一料号 <b>${bom.unique_parts}</b> 种），` +
-    `基础库 <b>${bom.basic_part_refs}</b> 颗 / 扩展库 <b>${bom.extended_part_refs}</b> 颗，估算 SMT 换料费 <b>¥${bom.estimated_extended_fee_rmb}</b></div>` +
+    `<div class="banner pass">${esc(titlePrefix)}：共 <b>${bom.total_parts}</b> 颗器件（唯一 <b>${bom.unique_parts}</b> 种），基础库 <b>${bom.basic_part_refs}</b> / 扩展库 <b>${bom.extended_part_refs}</b>，SMT 换料费预估 <b>¥${bom.estimated_extended_fee_rmb}</b></div>` +
     (hints ? `<ul style="margin:0 0 8px 18px;padding:0;color:#fde68a;font-size:11.5px">${hints}</ul>` : "") +
-    `<table class="data-tbl"><thead><tr><th>立创号</th><th>规格/型号</th><th>封装</th><th>数量</th><th>库分类</th><th>位号清单</th></tr></thead><tbody>${rows}</tbody></table>`;
+    `<table class="data-tbl"><thead><tr><th>立创号</th><th>规格/型号</th><th>封装</th><th>数量</th><th>分类</th><th>位号</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
 function renderAuditTab(result) {
@@ -932,7 +982,7 @@ function renderAuditTab(result) {
     bannerTitle = `PASSED · 全项验收通过（耗时 ${result.duration_ms} ms，约束锁 0.00 mil 漂移）`;
   } else if (result.status === "ROLLED_BACK") {
     bannerCls = "rb";
-    bannerTitle = `ROLLED_BACK · 违例拦截已触发全文件 SHA-256 100% 字节级自动回滚（${Object.keys(result.sha256_after || {}).length} 份工程文件零损伤）`;
+    bannerTitle = `ROLLED_BACK · 违例拦截已触发全文件 SHA-256 100% 字节级自动回滚（${Object.keys(result.sha256_after || {}).length} 份文件零损伤）`;
   }
 
   const auditsHtml = (result.electrical_audits || []).map((a) =>
@@ -949,7 +999,7 @@ function renderAuditTab(result) {
   ).join("");
 
   const lcscHtml = (result.plan?.lcsc_verifications || []).length
-    ? `<div style="margin:6px 0;font-weight:600">立创料号核验</div><table class="data-tbl"><thead><tr><th>立创号</th><th>规格</th><th>厂商型号</th><th>分类</th><th>来源</th></tr></thead><tbody>` +
+    ? `<div style="margin:6px 0;font-weight:600">立创料号核验</div><table class="data-tbl"><thead><tr><th>立创号</th><th>规格</th><th>厂家型号</th><th>分类</th><th>来源</th></tr></thead><tbody>` +
       result.plan.lcsc_verifications.map((v) =>
         `<tr><td class="mono">${esc(v.lcsc_id)}</td><td>${esc(v.value)}</td><td>${esc(v.manufacturer_part)}</td><td>${esc(v.jlcpcb_class)}</td><td class="mono">${esc(v.source)}</td></tr>`
       ).join("") + `</tbody></table>`
@@ -957,7 +1007,7 @@ function renderAuditTab(result) {
 
   const cv = result.client_verify || {};
   const liveSummary = cv.executed_live
-    ? `<div class="banner pass">实机桌面客户端闭环：SCH_Drc 违例=${cv.sch_drc_count ?? "-"}（网表 ${cv.sch_netlist_parts ?? "-"} 颗） | PCB_Drc 违例=${cv.pcb_drc_count ?? "-"} | 前台保留打开=${cv.window_kept_open}</div>`
+    ? `<div class="banner pass">实机桌面客户端闭环：SCH_Drc 违例=${cv.sch_drc_count ?? "-"}（网表 ${cv.sch_netlist_parts ?? "-"} 颗） | PCB_Drc 违例=${cv.pcb_drc_count ?? "-"} | 前台保留=${cv.window_kept_open}</div>`
     : "";
 
   host.innerHTML =
@@ -979,20 +1029,20 @@ function renderBenchmarkTab() {
     return `<tr><td class="mono">${esc(p.id)}</td><td>${esc(p.vendor)}</td><td class="mono">${esc(p.default_model)}</td><td>${st}</td></tr>`;
   }).join("");
 
-  let benchHtml = `<div style="color:var(--muted);margin-bottom:8px">尚未生成评测 JSON，请运行 uv run python eval/run_benchmark.py</div>`;
+  let benchHtml = `<div style="color:var(--muted);margin-bottom:8px">运行 uv run python eval/run_benchmark.py 更新横向评测</div>`;
   if (state.benchmark && (state.benchmark.rows || []).length) {
     const bRows = state.benchmark.rows.map((r) =>
       `<tr><td class="mono">${esc(r.provider_id)}</td><td>${esc(r.status)}</td><td class="mono">${r.status === "SKIPPED" ? "-" : `${r.passed_cases}/${r.total_cases}`}</td><td class="mono">${r.avg_duration_ms ?? "-"} ms</td><td>${esc(r.reason)}</td></tr>`
     ).join("");
-    benchHtml = `<div style="margin-bottom:6px;font-size:11.5px;color:var(--muted)">最新评测时间：${esc(state.benchmark.generated_at)}（绝不伪造未配置密钥成绩）</div>` +
+    benchHtml = `<div style="margin-bottom:6px;font-size:11.5px;color:var(--muted)">最新评测：${esc(state.benchmark.generated_at)}（绝不伪造未配置密钥成绩）</div>` +
       `<table class="data-tbl"><thead><tr><th>引擎</th><th>状态</th><th>通过率</th><th>平均耗时</th><th>备注</th></tr></thead><tbody>${bRows}</tbody></table>`;
   }
 
   host.innerHTML =
-    `<div style="font-weight:600;margin-bottom:4px">三大工业用例横向评测结果</div>` +
+    `<div style="font-weight:600;margin-bottom:4px">四大工业用例横向评测结果</div>` +
     benchHtml +
-    `<div style="font-weight:600;margin:8px 0 4px">内置支持 12 家模型厂商接口（OpenAI 兼容统一抽象）</div>` +
-    `<table class="data-tbl"><thead><tr><th>ID</th><th>厂商</th><th>默认模型</th><th>当前环境变量</th></tr></thead><tbody>${pRows}</tbody></table>`;
+    `<div style="font-weight:600;margin:8px 0 4px">内置支持 12 家大模型厂商接口（OpenAI-compatible 统一抽象）</div>` +
+    `<table class="data-tbl"><thead><tr><th>ID</th><th>厂商</th><th>默认模型</th><th>当前状态</th></tr></thead><tbody>${pRows}</tbody></table>`;
 }
 
 async function refreshImpact() {
@@ -1005,19 +1055,18 @@ async function refreshImpact() {
     );
     renderPcbSvg();
     renderTopologySvg();
-  } catch (e) {
-    console.error(e);
-  }
+    updateKpiStrip();
+  } catch (e) { console.error(e); }
 }
 
 async function selectCase(caseId) {
   state.activeCaseId = caseId;
+  state.signoffAfter = null;
+  state.lastRunResult = null;
   state.zoomScale = 1;
   state.panX = 0;
   state.panY = 0;
-  document.querySelectorAll(".case-btn").forEach((b) => {
-    b.classList.toggle("active", b.dataset.caseId === caseId);
-  });
+  document.querySelectorAll(".case-btn").forEach((b) => b.classList.toggle("active", b.dataset.caseId === caseId));
   const spec = state.cases.find((c) => c.case_id === caseId);
   if (!spec) return;
   document.getElementById("inp-instruction").value = spec.instruction;
@@ -1025,8 +1074,14 @@ async function selectCase(caseId) {
   document.getElementById("inp-hops").value = String(spec.hops ?? 1);
   document.getElementById("chk-live-eda").checked = Boolean(spec.live_recommended);
 
-  state.overview = await fetchJson(`/api/project/overview?case_id=${encodeURIComponent(caseId)}`);
-  renderBomTab(state.overview.bom, "当前基线 BOM 审计");
+  const [ov, so] = await Promise.all([
+    fetchJson(`/api/project/overview?case_id=${encodeURIComponent(caseId)}`),
+    fetchJson(`/api/project/signoff?case_id=${encodeURIComponent(caseId)}`),
+  ]);
+  state.overview = ov;
+  state.signoffBefore = so;
+  renderBomTab(ov.bom, "当前基线 BOM 审计");
+  renderSignoffTab();
   await refreshImpact();
 }
 
@@ -1041,7 +1096,7 @@ async function loadCasesAndMeta() {
   state.benchmark = benchRes;
 
   const sel = document.getElementById("inp-provider");
-  sel.innerHTML = `<option value="deterministic">deterministic · 本地确定性规则 + LCSC 实库基线</option>`;
+  sel.innerHTML = `<option value="deterministic">deterministic · 本地确定性硬件规则 + LCSC 实库引擎</option>`;
   state.providers.forEach((p) => {
     const opt = document.createElement("option");
     opt.value = p.id;
@@ -1056,26 +1111,25 @@ async function loadCasesAndMeta() {
     const btn = document.createElement("button");
     btn.className = "case-btn";
     btn.dataset.caseId = c.case_id;
-    const badge = c.expected_status === "PASSED"
-      ? `<span class="tag pass">预期 PASSED</span>`
-      : `<span class="tag rb">预期 ROLLED_BACK</span>`;
     const st = c.stats || {};
+    const statusTag = c.expected_status === "PASSED"
+      ? `<span class="tag pass">PASSED</span>`
+      : `<span class="tag rb">ROLLED_BACK</span>`;
+    const critTag = (st.critical_count || 0) > 0 ? `<span class="tag crit">${st.critical_count} 致命雷</span>` : `<span class="tag pass">健康 ${st.health_score ?? "-"}</span>`;
+    const savTag = (st.potential_savings_rmb || 0) > 0 ? `<span class="tag high">省 ¥${st.potential_savings_rmb}</span>` : "";
     btn.innerHTML =
       `<div class="case-title">${esc(c.title)}</div>` +
-      `<div class="case-meta">${badge}<span class="tag">${st.sch_parts ?? "?"} 器件</span><span class="tag">${st.nets ?? "?"} 网络</span><span class="tag">${st.tracks ?? "?"} 走线</span></div>`;
+      `<div class="case-meta">${statusTag}${critTag}${savTag}<span class="tag">${st.sch_parts ?? "?"} 器件</span><span class="tag">${st.tracks ?? "?"} 走线</span></div>`;
     btn.addEventListener("click", () => selectCase(c.case_id));
     host.appendChild(btn);
   });
 
-  if (state.cases.length) {
-    await selectCase(state.cases[0].case_id);
-  }
+  if (state.cases.length) await selectCase(state.cases[0].case_id);
 }
 
 function resetAgentCards() {
   ["topology", "planner", "executor", "auditor"].forEach((ag) => {
-    const box = document.getElementById(`ag-${ag}`);
-    box.className = "agent-box";
+    document.getElementById(`ag-${ag}`).className = "agent-box";
     document.getElementById(`ag-${ag}-st`).textContent = "等待";
   });
   document.getElementById("event-log").innerHTML = "";
@@ -1085,7 +1139,7 @@ function handleAgentEvent(evt) {
   const log = document.getElementById("event-log");
   const line = document.createElement("div");
   line.className = "ev-line";
-  const colorMap = { started: "#38bdf8", info: "#94a3b8", passed: "#34d399", rolled_back: "#f59e0b", failed: "#ff5a5f" };
+  const colorMap = { started: "#38bdf8", info: "#94a3b8", passed: "#34d399", rolled_back: "#f59e0b", failed: "#ff4d57" };
   line.style.color = colorMap[evt.status] || "#e2e8f0";
   line.textContent = `[${evt.timestamp}] [${evt.agent}:${evt.phase}] ${evt.message}`;
   log.appendChild(line);
@@ -1106,7 +1160,7 @@ async function runEcoStream() {
   const btn = document.getElementById("btn-run-eco");
   const stPill = document.getElementById("run-status-pill");
   btn.disabled = true;
-  btn.textContent = "4-Agent 正在协同运行中...";
+  btn.textContent = "4-Agent 正在协同排雷与自愈...";
   stPill.textContent = "RUNNING";
   stPill.style.color = "#38bdf8";
   resetAgentCards();
@@ -1129,7 +1183,6 @@ async function runEcoStream() {
       body: JSON.stringify(payload),
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-
     const reader = resp.body.getReader();
     const decoder = new TextDecoder("utf-8");
     let buf = "";
@@ -1155,26 +1208,27 @@ async function runEcoStream() {
         } else if (evName === "result") {
           stPill.textContent = `${parsed.status} · ${parsed.duration_ms}ms`;
           stPill.style.color = parsed.status === "PASSED" ? "#34d399" : "#f59e0b";
+          state.lastRunResult = parsed;
+          if (parsed.signoff_before) state.signoffBefore = parsed.signoff_before;
+          if (parsed.signoff_after) state.signoffAfter = parsed.signoff_after;
+          renderSignoffTab();
           renderAuditTab(parsed);
-          if (parsed.bom_after) renderBomTab(parsed.bom_after, "改版后 BOM 审计");
-          document.querySelector('.tab-btn[data-tab="tab-audit"]').click();
+          if (parsed.bom_after) renderBomTab(parsed.bom_after, "自愈后 BOM 审计");
+          updateKpiStrip();
+          renderPcbSvg();
         } else if (evName === "error") {
           stPill.textContent = "ERROR";
-          stPill.style.color = "#ff5a5f";
-          document.getElementById("audit-content").innerHTML =
-            `<div class="banner fail">执行失败：${esc(parsed.message)}</div>`;
+          stPill.style.color = "#ff4d57";
         }
       }
     }
   } catch (err) {
     stPill.textContent = "ERROR";
-    stPill.style.color = "#ff5a5f";
-    document.getElementById("audit-content").innerHTML =
-      `<div class="banner fail">请求失败：${esc(err.message)}</div>`;
+    stPill.style.color = "#ff4d57";
   } finally {
     state.running = false;
     btn.disabled = false;
-    btn.textContent = "启动 4-Agent 协同 ECO 流水线";
+    btn.textContent = "一键启动 4-Agent 排雷 / 自愈 / 回归";
   }
 }
 
@@ -1193,7 +1247,7 @@ document.getElementById("btn-activate-eda").addEventListener("click", async () =
     b.textContent = "已置顶嘉立创EDA";
     setTimeout(() => { b.textContent = "置顶桌面嘉立创EDA"; }, 2000);
   } catch (e) {
-    alert("未能唤起桌面客户端（请先运行一次联动桌面模式，或确认已打开嘉立创EDA专业版）：\n" + e.message);
+    alert("未能唤起桌面客户端：" + e.message);
   } finally {
     b.disabled = false;
   }

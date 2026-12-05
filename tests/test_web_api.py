@@ -85,16 +85,21 @@ def test_web_studio_eco_run_and_sse_stream(tmp_path: Path) -> None:
     assert rb_data["status"] == "ROLLED_BACK"
     assert rb_data["rollback_verified"] is True
 
-    # 2) Case 1 SSE 实时流接口应完整输出 agent_event 与最终 result
+    # 2) Case 0 SSE 实时流接口应完整输出 agent_event 与自愈后 100/100 result，且 /api/project/signoff 返回 3 致命雷
+    so0 = client.get("/api/project/signoff?case_id=case0-tapeout-rescue-autoheal").json()
+    assert so0["health_score"] == 27
+    assert so0["critical_count"] == 3
+    assert so0["total_potential_savings_rmb"] == 80.0
+
     events_seen: list[str] = []
     final_result = None
     with client.stream(
         "POST",
         "/api/eco/stream",
         json={
-            "case_id": "case1-breath555-charge-eco",
-            "instruction": "将 TP4056 恒流电阻 R3 替换为 4.7kΩ 基础库 (C23162)",
-            "target_designators": ["R3"],
+            "case_id": "case0-tapeout-rescue-autoheal",
+            "instruction": "投产前排雷与成本自愈：检出全部传统 DRC 漏报的致命设计雷并把扩展库阻容自动平替为嘉立创基础库",
+            "target_designators": ["R1", "R2", "R3", "R9"],
             "hops": 1,
             "provider": "deterministic",
             "live_eda": False,
@@ -113,3 +118,6 @@ def test_web_studio_eco_run_and_sse_stream(tmp_path: Path) -> None:
     assert "result" in events_seen
     assert final_result is not None
     assert final_result["status"] == "PASSED"
+    assert final_result["signoff_after"]["health_score"] == 100
+    assert final_result["signoff_after"]["critical_count"] == 0
+    assert final_result["bom_after"]["estimated_extended_fee_rmb"] == 160.0
