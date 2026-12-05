@@ -1,0 +1,33 @@
+name: EPRJ3-ECO-Pilot CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-ci-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync --extra dev
+
+      - name: Run full pytest suite (offline graceful mode)
+        run: uv run pytest -v
+
+      - name: Run Hardware CI Gate on official RA6E2 board
+        run: uv run eco-pilot ci-gate examples/case1-ra6e2-mcu-devboard/board --fail-on-critical --markdown-out runs/ra6e2_ci_gate.md

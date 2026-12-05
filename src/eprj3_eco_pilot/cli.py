@@ -15,15 +15,18 @@ from eprj3_eco_pilot.agents import EcoMultiAgentOrchestrator, EcoRequest
 from eprj3_eco_pilot.cases import discover_cases, run_case_spec
 from eprj3_eco_pilot.cli_bridge import LcedaCliBridge, LcedaCliError
 from eprj3_eco_pilot.diff import compute_eco_diff, render_eco_diff_markdown
+from eprj3_eco_pilot.export_pack import export_production_pack
 from eprj3_eco_pilot.graph import compute_impact_subgraph
 from eprj3_eco_pilot.llm_client import BUILTIN_PROVIDERS
+from eprj3_eco_pilot.mcp_server import run_stdio_server
 from eprj3_eco_pilot.models import ConstraintLock
 from eprj3_eco_pilot.parser import load_project
+from eprj3_eco_pilot.pcb_dfm import run_pcb_dfm_audit
 from eprj3_eco_pilot.signoff import run_hardware_signoff
 
 app = typer.Typer(
     name="eco-pilot",
-    help="EPRJ3-ECO-Pilot v2.0：面向嘉立创 .eprj3 与 lceda-pro CLI 的投产前电路排雷、SMT 省钱自愈与受控改版平台",
+    help="EPRJ3-ECO-Pilot v2.3：面向嘉立创 .eprj3 与 lceda-pro CLI 的投产排雷、PCB DFM、SMT 省钱自愈与受控改版平台",
     no_args_is_help=True,
 )
 console = Console()
@@ -452,6 +455,106 @@ def signoff(
     if json_out is not None:
         json_out.parent.mkdir(parents=True, exist_ok=True)
         json_out.write_text(json.dumps(rep.model_dump(mode="json"), ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+@app.command()
+def dfm(
+    project_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="目标 .eprj3 工程目录"),
+    json_out: Optional[Path] = typer.Option(None, "--json-out", help="可选输出 DFM 报告 JSON 路径"),
+) -> None:
+    """运行 5 项嘉立创 PCB 物理工艺（DFM）体检与免费打样资格校验。"""
+    import json
+
+    proj = load_project(project_dir)
+    rep = run_pcb_dfm_audit(proj)
+    color = "green" if rep.dfm_score >= 90 else ("yellow" if rep.dfm_score >= 70 else "red")
+    free_tag = "[green]符合 100×100mm 免费打样[/green]" if rep.free_prototype_eligible else "[yellow]超出免费打样尺寸[/yellow]"
+    console.print(
+        Panel.fit(
+            f"[bold {color}]PCB DFM 工艺分：{rep.dfm_score}/100[/bold {color}] | {rep.layers_count} 层板 | "
+            f"{rep.board_width_mm:.2f} × {rep.board_height_mm:.2f} mm ({free_tag})\n"
+            f"最小线宽：{rep.min_track_mil or '-'} mil | 最小过孔：{rep.min_via_drill_mil or '-'} mil | "
+            f"最小孔环：{rep.min_annular_ring_mil or '-'} mil | 最小电源线宽：{rep.min_power_track_mil or '-'} mil",
+            title=f"嘉立创 PCB DFM 体检：{rep.project_name}",
+        )
+    )
+
+    tbl = Table(title="PCB 物理工艺规则明细")
+    tbl.add_column("规则", style="cyan")
+    tbl.add_column("级别")
+    tbl.add_column("检查项")
+    tbl.add_column("详细结论")
+    for f in rep.findings:
+        sev_col = {"CRITICAL": "red", "HIGH": "yellow", "MEDIUM": "cyan", "PASS": "green"}.get(f.severity, "white")
+        tbl.add_row(f.rule_id, f"[{sev_col}]{f.severity}[/{sev_col}]", f.title, f.detail)
+    console.print(tbl)
+
+    if json_out is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(json.dumps(rep.model_dump(mode="json"), ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+@app.command("export-pack")
+def export_pack(
+    project_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="目标 .eprj3 工程目录"),
+    out_dir: Path = typer.Option(Path("runs/export_pack"), "--out-dir", help="投产交付包输出目录"),
+) -> None:
+    """一键生成嘉立创 SMT BOM CSV、贴片坐标 CPL CSV 与离线签核 HTML 报告。"""
+    proj = load_project(project_dir)
+    files = export_production_pack(proj, out_dir)
+    tbl = Table(title=f"嘉立创投产交付包已生成：{proj.name}")
+    tbl.add_column("文件类型", style="cyan")
+    tbl.add_column("输出路径")
+    tbl.add_column("大小", justify="right")
+    for label, fp in files.items():
+        tbl.add_row(label, str(fp), f"{fp.stat().st_size} B")
+    console.print(tbl)
+
+
+@app.command()
+def mcp() -> None:
+    """启动标准 stdio MCP Server（JSON-RPC 2.0），供 AI Agent 宿主直接挂载调用。"""
+    run_stdio_server()
+
+
+@app.command("ci-gate")
+def ci_gate(
+    project_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="目标 .eprj3 工程目录"),
+    fail_on_critical: bool = typer.Option(True, "--fail-on-critical/--no-fail-on-critical", help="存在逻辑或 DFM CRITICAL 时返回非零退出码"),
+    markdown_out: Optional[Path] = typer.Option(None, "--markdown-out", help="可选写入 GitHub Actions PR 评论 Markdown 摘要"),
+) -> None:
+    """面向 GitHub Actions / PR 审查的硬件投产质量门禁检查。"""
+    proj = load_project(project_dir)
+    so = run_hardware_signoff(proj)
+    dfm_rep = run_pcb_dfm_audit(proj)
+    total_crit = so.critical_count + dfm_rep.critical_count
+    gate_passed = (total_crit == 0) if fail_on_critical else True
+
+    lines = [
+        f"## EPRJ3-ECO-Pilot CI 硬件质量门禁：{'PASS' if gate_passed else 'BLOCKED'}",
+        "",
+        f"- **工程名称**：`{proj.name}`（`{dfm_rep.layers_count}` 层板，`{dfm_rep.board_width_mm:.2f} × {dfm_rep.board_height_mm:.2f} mm`）",
+        f"- **电路逻辑健康分**：`{so.health_score}/100`（CRITICAL `{so.critical_count}` / HIGH `{so.high_count}` / MEDIUM `{so.medium_count}`）",
+        f"- **PCB DFM 工艺分**：`{dfm_rep.dfm_score}/100`（CRITICAL `{dfm_rep.critical_count}` / HIGH `{dfm_rep.high_count}` / MEDIUM `{dfm_rep.medium_count}`）",
+        f"- **SMT 基础库优化潜力**：当前扩展换料费 `¥{so.extended_fee_before_rmb:.0f}`，可无损省下 `¥{so.total_potential_savings_rmb:.0f}`",
+        "",
+        "### 非 PASS 检出项明细",
+    ]
+    non_pass = [f for f in so.findings if f.severity != "PASS"] + [f for f in dfm_rep.findings if f.severity != "PASS"]
+    if non_pass:
+        for item in non_pass:
+            lines.append(f"- `[{item.rule_id}] [{item.severity}]` **{item.title}**：{item.detail}")
+    else:
+        lines.append("- 无阻塞或风险项，全部 15 项电路与工艺规则检查通过。")
+
+    md = "\n".join(lines) + "\n"
+    if markdown_out is not None:
+        markdown_out.parent.mkdir(parents=True, exist_ok=True)
+        markdown_out.write_text(md, encoding="utf-8")
+
+    typer.echo(md)
+    if not gate_passed:
+        raise typer.Exit(code=2)
 
 
 if __name__ == "__main__":
