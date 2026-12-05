@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from eprj3_eco_pilot.agents import AgentEvent, AgentRunResult, EcoMultiAgentOrchestrator, EcoRequest
+from eprj3_eco_pilot.agents.schemas import EcoAction
 
 DEFAULT_EXAMPLES_DIR = Path(__file__).resolve().parents[2] / "examples"
 
@@ -30,6 +31,7 @@ class CaseSpec(BaseModel):
     instruction: str
     expected_status: Literal["PASSED", "ROLLED_BACK", "FAILED"] = "PASSED"
     expected_rollback: bool = False
+    explicit_actions: list[dict[str, Any]] = Field(default_factory=list)
     lock_board_outline: bool = True
     live_recommended: bool = False
     keep_window_open: bool = True
@@ -62,6 +64,7 @@ def discover_cases(examples_dir: Path | None = None) -> list[CaseSpec]:
                 instruction=raw["instruction"],
                 expected_status=raw.get("expected_status", "PASSED"),
                 expected_rollback=bool(raw.get("expected_rollback", False)),
+                explicit_actions=list(raw.get("explicit_actions") or []),
                 lock_board_outline=bool(raw.get("lock_board_outline", True)),
                 live_recommended=bool(raw.get("live_recommended", False)),
                 keep_window_open=bool(raw.get("keep_window_open", True)),
@@ -107,6 +110,7 @@ def run_case_spec(
         hops=spec.hops,
         provider=provider,
         model=model,
+        explicit_actions=[EcoAction.model_validate(a) for a in spec.explicit_actions],
         lock_board_outline=spec.lock_board_outline,
         live_eda=use_live,
         keep_window_open=spec.keep_window_open,

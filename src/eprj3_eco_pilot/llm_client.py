@@ -132,10 +132,25 @@ BUILTIN_PROVIDERS: tuple[ProviderSpec, ...] = (
 PROVIDERS_BY_ID: dict[str, ProviderSpec] = {p.id: p for p in BUILTIN_PROVIDERS}
 
 
-def load_dotenv_if_present(dotenv_path: Path | None = None) -> Path | None:
-    """加载仓库根目录 .env 文件到进程环境（不覆盖已有环境变量，不依赖第三方包）。"""
+_DOTENV_LOADED: Path | None = None
+
+
+def load_dotenv_if_present(dotenv_path: Path | None = None, *, force: bool = False) -> Path | None:
+    """加载 .env 到进程环境（不覆盖已有环境变量，不依赖第三方包）。
+
+    无参调用是幂等的：首次解析成功后记住来源路径，后续调用直接复用，避免
+    ``UnifiedLLMClient`` 在调用方已显式加载某份 .env 之后，又去读取当前工作目录
+    的仓库根 .env，把测试/沙箱里被刻意清空的变量重新灌回进程环境。
+    显式传入 ``dotenv_path`` 或 ``force=True`` 时始终重新解析，并更新记忆路径。
+    """
+    global _DOTENV_LOADED
+
+    explicit = dotenv_path is not None
+    if not explicit and not force and _DOTENV_LOADED is not None:
+        return _DOTENV_LOADED
+
     candidates: list[Path] = []
-    if dotenv_path is not None:
+    if explicit:
         candidates.append(Path(dotenv_path))
     else:
         candidates.append(Path.cwd() / ".env")
@@ -160,7 +175,41 @@ def load_dotenv_if_present(dotenv_path: Path | None = None) -> Path | None:
             v = v[1:-1]
         if k:
             os.environ.setdefault(k, v)
+    _DOTENV_LOADED = target
     return target
+
+
+_NO_PROXY_ENV_KEYS = ("NO_PROXY", "no_proxy")
+_NO_PROXY_FALLBACK = "localhost,127.0.0.1"
+
+
+def sanitize_no_proxy() -> list[str]:
+    """剔除 NO_PROXY 中会让 httpx 在建立 Client 阶段直接抛错的条件项。
+
+    Windows 代理客户端常把 NO_PROXY 写成 ``localhost,127.0.0.1,::1,[::1]``。
+    httpx 的 ``trust_env=True`` 会把每个条目当作 ``URLPattern`` 解析，``[::1]``
+    会得到 ``InvalidURL: Invalid port: ':1]'``，导致连 DeepSeek 这种直连厂商都在
+    Client 构造阶段失败。这里只保留 httpx 能安全解析的 host / host:port 条目。
+
+    返回被判为不安全并剔除的原始条目，便于调用方记录。
+    """
+    removed: list[str] = []
+    for key in _NO_PROXY_ENV_KEYS:
+        raw = os.environ.get(key)
+        if not raw:
+            continue
+        kept: list[str] = []
+        for item in raw.split(","):
+            token = item.strip()
+            if not token:
+                continue
+            if "]" in token or token.count(":") > 1:
+                if token not in removed:
+                    removed.append(token)
+                continue
+            kept.append(token)
+        os.environ[key] = ",".join(kept) or _NO_PROXY_FALLBACK
+    return removed
 
 
 def _normalize_message_content(raw_content: Any) -> str:
@@ -264,6 +313,7 @@ class UnifiedLLMClient:
         timeout_sec: float = 60.0,
     ) -> None:
         load_dotenv_if_present()
+        self.no_proxy_removed = sanitize_no_proxy()
         if provider_id not in PROVIDERS_BY_ID:
             valid = ", ".join(PROVIDERS_BY_ID.keys())
             raise ValueError(f"未知厂商 ID '{provider_id}'，可选值: {valid}")

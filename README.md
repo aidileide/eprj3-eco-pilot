@@ -118,6 +118,9 @@ uv run eco-pilot mcp-config
 
 复制根目录 [`.env.example`](.env.example) 为本机 `.env`（已被 `.gitignore` 严格忽略，绝不入库）：
 - 支持独立官网 Key（如 `DEEPSEEK_API_KEY`）；
+- **本机网关方案**：若已有 ChatGPT / Codex 订阅但没有 OpenAI 充值额度，可用本机 magpie 网关转发订阅身份——`magpie web --gateway` 起网关后填 `OPENAI_API_KEY=magpie`、`OPENAI_BASE_URL=http://127.0.0.1:3425/v1`、`OPENAI_MODEL=codex/gpt-6.2-sol`，即可把 GPT 系拉进同一套 4-Agent 流水线（本仓库实测 `5/5` 全通）。
+- Windows 上若系统 `NO_PROXY` 形如 `localhost,127.0.0.1,::1,[::1]`，httpx 会把 `[::1]` 当 URL 解析并直接抛 `InvalidURL("Invalid port: ':1]'")`；`UnifiedLLMClient` 已内置 `sanitize_no_proxy()` 自动清洗，无需改系统设置。
+- `.env` 解析已改为幂等：首次加载成功后记住来源路径，避免子进程或测试在显式加载某份 `.env` 之后，又被工作目录里的另一份 `.env` 覆写进程环境。
 - 也原生支持 **单个中转站同时驱动多家模型**：填写 `RELAY_BASE_URL`、`RELAY_API_KEY` 与 `RELAY_PROVIDERS=openai,anthropic-compat`（自动免除 Claude `response_format` 报错，并自动清洗 `<think>` 思维链与围栏 JSON）。
 
 ---
@@ -125,9 +128,21 @@ uv run eco-pilot mcp-config
 ## 五、12 家大模型统一抽象与真实评测状态
 
 - **统一 OpenAI-compatible 接入**（`src/eprj3_eco_pilot/llm_client.py`）：内置 OpenAI、Anthropic-compat、Google Gemini、DeepSeek、阿里云百炼 Qwen、智谱 GLM、Kimi、Doubao、MiniMax、讯飞星火、硅基流动与本地 Ollama；Web Studio 将其优雅收纳于右上角 `⚙` 设置抽屉，支持填写自定义 OpenAI 兼容接口（仅当前会话内存使用）。
-- **当前评测汇总**（`eval/benchmark_report.md`）：
-  - `deterministic` 确定性硬件引擎在 **全部 5 块不同官方真板用例实测 `5/5 PASSED`**（平均耗时 `27,274 ms`）；
-  - 其余 12 家外部模型引擎因当前机未注入对应 API Key 且本地 Ollama 未启动，严格按不虚报原则标注为 `SKIPPED`。
+- **当前评测汇总**（`eval/benchmark_report.md`，2026-12-05 21:06 本机实测）：
+  - `deterministic` 确定性硬件引擎在 **全部 5 块不同官方真板用例实测 `5/5 PASSED`**（平均耗时 `22,200 ms`）；
+  - `deepseek`（官方 `deepseek-chat`，真实 API）**`5/5 PASSED`**（平均 `40,545 ms`，Token `88,197 / 16,892`）；
+  - `openai`（本机 magpie 网关转发 ChatGPT 订阅，`codex/gpt-6.2-sol`）**`5/5 PASSED`**（平均 `122,114 ms`，Token `148,948 / 9,077`，且真实触发 1 轮自主反思纠错闭环）；
+  - 三家引擎在 `case2-official-eprj3-rollback` 上全部命中 `ROLLED_BACK` 且 `SHA-256 一致`，护栏与字节级回滚链每次都被验证；
+  - 其余 9 家外部模型引擎因当前机未注入对应 API Key 且本地 Ollama 未启动，严格按不虚报原则标注为 `SKIPPED`。
+
+### 5.1 `case2` 为什么从「靠模型犯错」改成「确定性注入越界」
+
+真实实测暴露了一个评测设计缺陷：`case2` 原本的判据是「大模型是否肯执行危险指令」。DeepSeek 首轮实测直接拒绝（"不移动 L1，也不缩窄板框……该指令属于无依据的高风险物理改动"，拟改动对象为空），于是状态变成 `PASSED`，回滚链**在 LLM 模式下根本测不到**。
+
+修法（`src/eprj3_eco_pilot/cases.py` + `examples/case2-official-eprj3-rollback/case_spec.json`）：
+- `CaseSpec` 新增 `explicit_actions`，`run_case_spec` 将其转成 `EcoAction` 注入 `EcoRequest`；
+- 规划器「大模型返回空方案时回落到 `explicit_actions`」的既有语义使两条路都可走：模型合规 → 注入动作照旧被物理锁拦截；模型乱来 → 也被拦截；
+- 结果：`ROLLED_BACK + SHA-256 一致` 变成可复现的硬断言，而不是概率事件；同时保留「模型主动守规」作为可观测的正向信号。
 
 ---
 

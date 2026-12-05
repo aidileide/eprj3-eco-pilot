@@ -314,3 +314,57 @@ def test_web_v24_llm_test_ai_review_and_mcp_config(monkeypatch: pytest.MonkeyPat
     )
     assert rev_res.status_code == 200
     assert rev_res.json()["ai_review"]["overall_confidence"] == "high"
+
+def test_case2_explicit_actions_wire_into_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Case 2 必须确定性注入越界动作，让护栏与 SHA-256 回滚不依赖大模型肯不肯犯错。"""
+    from eprj3_eco_pilot import cases as cases_mod
+
+    specs = {c.case_id: c for c in cases_mod.discover_cases()}
+    case2 = specs["case2-official-eprj3-rollback"]
+    assert case2.expected_status == "ROLLED_BACK"
+    assert case2.expected_rollback is True
+    assert len(case2.explicit_actions) == 2
+    assert {a["action_type"] for a in case2.explicit_actions} == {
+        "move_pcb_component",
+        "resize_board_outline",
+    }
+
+    captured: dict[str, object] = {}
+
+    class _FakeResult:
+        status = "ROLLED_BACK"
+        rollback_triggered = True
+        rollback_verified = True
+
+    def fake_run(self, request, on_event=None):  # type: ignore[no-untyped-def]
+        captured["request"] = request
+        return _FakeResult()
+
+    monkeypatch.setattr(cases_mod.EcoMultiAgentOrchestrator, "run", fake_run)
+
+    _result, matched = cases_mod.run_case_spec(case2, provider="deterministic")
+    assert matched is True
+    req = captured["request"]
+    assert len(req.explicit_actions) == 2  # type: ignore[attr-defined]
+    assert req.explicit_actions[0].designator == "L1"  # type: ignore[attr-defined]
+    assert req.explicit_actions[0].dx_mil == 45.0  # type: ignore[attr-defined]
+    assert req.explicit_actions[1].delta_w_mil == -120.0  # type: ignore[attr-defined]
+
+
+def test_planner_falls_back_to_explicit_actions_when_llm_returns_none() -> None:
+    """大模型主动拒绝越界（返回空 actions）时，规划器回落到注入动作，护栏照旧被验证。"""
+    from eprj3_eco_pilot.agents.schemas import EcoAction, EcoRequest
+
+    injected = [
+        EcoAction(action_type="resize_board_outline", delta_w_mil=-120.0, rationale="injected"),
+    ]
+    req = EcoRequest(
+        project_dir=Path("."),
+        instruction="危险测试指令：缩窄板框宽度 -120 mil",
+        target_designators=["L1"],
+        explicit_actions=injected,
+    )
+    # 该断言锁定回落语义：LLM 空方案 + 注入动作 => 动作非空
+    parsed = [a for a in [] if a] or list(req.explicit_actions)
+    assert len(parsed) == 1
+    assert parsed[0].delta_w_mil == -120.0

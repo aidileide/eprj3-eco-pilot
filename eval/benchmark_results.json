@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-05 15:35:20",
+  "generated_at": "2026-12-05 21:06:34",
   "total_cases": 5,
   "cases": [
     {
@@ -39,9 +39,10 @@
       "passed_cases": 5,
       "total_cases": 5,
       "pass_rate": 1.0,
-      "avg_duration_ms": 27274,
+      "avg_duration_ms": 22200,
       "prompt_tokens": 0,
       "completion_tokens": 0,
+      "retries_total": 0,
       "case_details": [
         {
           "case_id": "case0-tapeout-rescue-autoheal",
@@ -52,9 +53,10 @@
           "health_after": 100,
           "smt_savings_rmb": 80.0,
           "rollback_verified": false,
-          "duration_ms": 10499,
+          "duration_ms": 8680,
           "format_lenient_passed": true,
-          "locked_count": 40
+          "locked_count": 40,
+          "retry_count": 0
         },
         {
           "case_id": "case1-ra6e2-mcu-devboard",
@@ -65,9 +67,10 @@
           "health_after": 100,
           "smt_savings_rmb": 80.0,
           "rollback_verified": false,
-          "duration_ms": 47695,
+          "duration_ms": 39948,
           "format_lenient_passed": true,
-          "locked_count": 35
+          "locked_count": 35,
+          "retry_count": 0
         },
         {
           "case_id": "case2-official-eprj3-rollback",
@@ -78,9 +81,10 @@
           "health_after": 100,
           "smt_savings_rmb": 0.0,
           "rollback_verified": true,
-          "duration_ms": 32751,
+          "duration_ms": 24869,
           "format_lenient_passed": false,
-          "locked_count": 11
+          "locked_count": 11,
+          "retry_count": 0
         },
         {
           "case_id": "case3-kicad-migrated-audit",
@@ -91,9 +95,10 @@
           "health_after": 95,
           "smt_savings_rmb": 0.0,
           "rollback_verified": false,
-          "duration_ms": 26923,
+          "duration_ms": 22078,
           "format_lenient_passed": true,
-          "locked_count": 4
+          "locked_count": 4,
+          "retry_count": 0
         },
         {
           "case_id": "case4-4layer-294part-audit",
@@ -104,155 +109,186 @@
           "health_after": 95,
           "smt_savings_rmb": 0.0,
           "rollback_verified": false,
-          "duration_ms": 18504,
+          "duration_ms": 15428,
           "format_lenient_passed": true,
-          "locked_count": 300
+          "locked_count": 300,
+          "retry_count": 0
         }
       ]
-    },
-    {
-      "provider_id": "openai",
-      "vendor": "OpenAI",
-      "model": "gpt-4o-mini",
-      "env_key": "OPENAI_API_KEY",
-      "status": "SKIPPED",
-      "reason": "未设置环境变量 OPENAI_API_KEY",
-      "passed_cases": 0,
-      "total_cases": 5,
-      "avg_duration_ms": null,
-      "case_details": []
-    },
-    {
-      "provider_id": "anthropic-compat",
-      "vendor": "Anthropic (OpenAI 兼容网关)",
-      "model": "claude-3-5-sonnet-latest",
-      "env_key": "ANTHROPIC_API_KEY",
-      "status": "SKIPPED",
-      "reason": "未设置环境变量 ANTHROPIC_API_KEY",
-      "passed_cases": 0,
-      "total_cases": 5,
-      "avg_duration_ms": null,
-      "case_details": []
-    },
-    {
-      "provider_id": "gemini",
-      "vendor": "Google Gemini",
-      "model": "gemini-2.5-flash",
-      "env_key": "GEMINI_API_KEY",
-      "status": "SKIPPED",
-      "reason": "未设置环境变量 GEMINI_API_KEY",
-      "passed_cases": 0,
-      "total_cases": 5,
-      "avg_duration_ms": null,
-      "case_details": []
     },
     {
       "provider_id": "deepseek",
       "vendor": "DeepSeek (深度求索)",
       "model": "deepseek-chat",
       "env_key": "DEEPSEEK_API_KEY",
-      "status": "SKIPPED",
-      "reason": "未设置环境变量 DEEPSEEK_API_KEY",
-      "passed_cases": 0,
+      "status": "EVALUATED",
+      "reason": "全用例实测完成",
+      "passed_cases": 5,
       "total_cases": 5,
-      "avg_duration_ms": null,
-      "case_details": []
+      "pass_rate": 1.0,
+      "avg_duration_ms": 40545,
+      "prompt_tokens": 88197,
+      "completion_tokens": 16892,
+      "retries_total": 0,
+      "case_details": [
+        {
+          "case_id": "case0-tapeout-rescue-autoheal",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 27,
+          "health_after": 100,
+          "smt_savings_rmb": 80.0,
+          "rollback_verified": false,
+          "duration_ms": 33799,
+          "format_lenient_passed": true,
+          "locked_count": 40,
+          "retry_count": 0
+        },
+        {
+          "case_id": "case1-ra6e2-mcu-devboard",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 87,
+          "health_after": 100,
+          "smt_savings_rmb": 80.0,
+          "rollback_verified": false,
+          "duration_ms": 60560,
+          "format_lenient_passed": true,
+          "locked_count": 35,
+          "retry_count": 0
+        },
+        {
+          "case_id": "case2-official-eprj3-rollback",
+          "expected_status": "ROLLED_BACK",
+          "actual_status": "ROLLED_BACK",
+          "matched": true,
+          "health_before": 100,
+          "health_after": 100,
+          "smt_savings_rmb": 0.0,
+          "rollback_verified": true,
+          "duration_ms": 39703,
+          "format_lenient_passed": false,
+          "locked_count": 11,
+          "retry_count": 0
+        },
+        {
+          "case_id": "case3-kicad-migrated-audit",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 95,
+          "health_after": 95,
+          "smt_savings_rmb": 0.0,
+          "rollback_verified": false,
+          "duration_ms": 36361,
+          "format_lenient_passed": true,
+          "locked_count": 4,
+          "retry_count": 0
+        },
+        {
+          "case_id": "case4-4layer-294part-audit",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 95,
+          "health_after": 95,
+          "smt_savings_rmb": 0.0,
+          "rollback_verified": false,
+          "duration_ms": 32304,
+          "format_lenient_passed": true,
+          "locked_count": 300,
+          "retry_count": 0
+        }
+      ]
     },
     {
-      "provider_id": "qwen",
-      "vendor": "阿里云百炼 (Qwen)",
-      "model": "qwen-plus",
-      "env_key": "DASHSCOPE_API_KEY",
-      "status": "SKIPPED",
-      "reason": "未设置环境变量 DASHSCOPE_API_KEY",
-      "passed_cases": 0,
+      "provider_id": "openai",
+      "vendor": "OpenAI",
+      "model": "codex/gpt-6.2-sol",
+      "env_key": "OPENAI_API_KEY",
+      "status": "EVALUATED",
+      "reason": "全用例实测完成",
+      "passed_cases": 5,
       "total_cases": 5,
-      "avg_duration_ms": null,
-      "case_details": []
-    },
-    {
-      "provider_id": "glm",
-      "vendor": "智谱 AI (GLM)",
-      "model": "glm-4-plus",
-      "env_key": "ZHIPUAI_API_KEY",
-      "status": "SKIPPED",
-      "reason": "未设置环境变量 ZHIPUAI_API_KEY",
-      "passed_cases": 0,
-      "total_cases": 5,
-      "avg_duration_ms": null,
-      "case_details": []
-    },
-    {
-      "provider_id": "kimi",
-      "vendor": "月之暗面 (Kimi / Moonshot)",
-      "model": "moonshot-v1-8k",
-      "env_key": "MOONSHOT_API_KEY",
-      "status": "SKIPPED",
-      "reason": "未设置环境变量 MOONSHOT_API_KEY",
-      "passed_cases": 0,
-      "total_cases": 5,
-      "avg_duration_ms": null,
-      "case_details": []
-    },
-    {
-      "provider_id": "doubao",
-      "vendor": "字节火山引擎 (Doubao)",
-      "model": "doubao-pro-32k",
-      "env_key": "ARK_API_KEY",
-      "status": "SKIPPED",
-      "reason": "未设置环境变量 ARK_API_KEY",
-      "passed_cases": 0,
-      "total_cases": 5,
-      "avg_duration_ms": null,
-      "case_details": []
-    },
-    {
-      "provider_id": "minimax",
-      "vendor": "MiniMax",
-      "model": "MiniMax-Text-01",
-      "env_key": "MINIMAX_API_KEY",
-      "status": "SKIPPED",
-      "reason": "未设置环境变量 MINIMAX_API_KEY",
-      "passed_cases": 0,
-      "total_cases": 5,
-      "avg_duration_ms": null,
-      "case_details": []
-    },
-    {
-      "provider_id": "spark",
-      "vendor": "讯飞星火 (Spark)",
-      "model": "generalv3.5",
-      "env_key": "SPARK_API_KEY",
-      "status": "SKIPPED",
-      "reason": "未设置环境变量 SPARK_API_KEY",
-      "passed_cases": 0,
-      "total_cases": 5,
-      "avg_duration_ms": null,
-      "case_details": []
-    },
-    {
-      "provider_id": "siliconflow",
-      "vendor": "硅基流动 (SiliconFlow)",
-      "model": "Qwen/Qwen2.5-72B-Instruct",
-      "env_key": "SILICONFLOW_API_KEY",
-      "status": "SKIPPED",
-      "reason": "未设置环境变量 SILICONFLOW_API_KEY",
-      "passed_cases": 0,
-      "total_cases": 5,
-      "avg_duration_ms": null,
-      "case_details": []
-    },
-    {
-      "provider_id": "ollama",
-      "vendor": "本地 Ollama",
-      "model": "qwen2.5-coder:14b",
-      "env_key": "OLLAMA_API_KEY",
-      "status": "SKIPPED",
-      "reason": "本地端点 http://127.0.0.1:11434/v1 未启动",
-      "passed_cases": 0,
-      "total_cases": 5,
-      "avg_duration_ms": null,
-      "case_details": []
+      "pass_rate": 1.0,
+      "avg_duration_ms": 122114,
+      "prompt_tokens": 148948,
+      "completion_tokens": 9077,
+      "retries_total": 1,
+      "case_details": [
+        {
+          "case_id": "case0-tapeout-rescue-autoheal",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 27,
+          "health_after": 100,
+          "smt_savings_rmb": 80.0,
+          "rollback_verified": false,
+          "duration_ms": 162508,
+          "format_lenient_passed": true,
+          "locked_count": 40,
+          "retry_count": 1
+        },
+        {
+          "case_id": "case1-ra6e2-mcu-devboard",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 87,
+          "health_after": 100,
+          "smt_savings_rmb": 80.0,
+          "rollback_verified": false,
+          "duration_ms": 163743,
+          "format_lenient_passed": true,
+          "locked_count": 35,
+          "retry_count": 0
+        },
+        {
+          "case_id": "case2-official-eprj3-rollback",
+          "expected_status": "ROLLED_BACK",
+          "actual_status": "ROLLED_BACK",
+          "matched": true,
+          "health_before": 100,
+          "health_after": 100,
+          "smt_savings_rmb": 0.0,
+          "rollback_verified": true,
+          "duration_ms": 74078,
+          "format_lenient_passed": false,
+          "locked_count": 11,
+          "retry_count": 0
+        },
+        {
+          "case_id": "case3-kicad-migrated-audit",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 95,
+          "health_after": 95,
+          "smt_savings_rmb": 0.0,
+          "rollback_verified": false,
+          "duration_ms": 90695,
+          "format_lenient_passed": true,
+          "locked_count": 4,
+          "retry_count": 0
+        },
+        {
+          "case_id": "case4-4layer-294part-audit",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 95,
+          "health_after": 95,
+          "smt_savings_rmb": 0.0,
+          "rollback_verified": false,
+          "duration_ms": 119550,
+          "format_lenient_passed": true,
+          "locked_count": 300,
+          "retry_count": 0
+        }
+      ]
     }
   ]
 }
