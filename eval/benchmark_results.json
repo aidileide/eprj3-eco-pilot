@@ -1,0 +1,213 @@
+{
+  "generated_at": "2026-12-05 12:36:05",
+  "total_cases": 3,
+  "cases": [
+    {
+      "case_id": "case1-breath555-charge-eco",
+      "title": "Case 1: BREATH-555 恒流充电阻值受控 ECO + 桌面客户端实时闭环",
+      "expected_status": "PASSED"
+    },
+    {
+      "case_id": "case2-breath555-unsafe-rollback",
+      "title": "Case 2: 破坏性结构边界改版拦截 + 全文件 SHA-256 字节级自动回滚",
+      "expected_status": "ROLLED_BACK"
+    },
+    {
+      "case_id": "case3-4layer-294part-audit",
+      "title": "Case 3: 294 器件 4 层板（LED 矩阵胸牌）工业级影响子图与 BOM 供应链审计",
+      "expected_status": "PASSED"
+    }
+  ],
+  "rows": [
+    {
+      "provider_id": "deterministic",
+      "vendor": "确定性硬件规则 + LCSC 实库基线",
+      "model": "rule-engine-v1",
+      "env_key": "-",
+      "status": "EVALUATED",
+      "reason": "全用例实测完成",
+      "passed_cases": 3,
+      "total_cases": 3,
+      "pass_rate": 1.0,
+      "avg_duration_ms": 9692,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "case_details": [
+        {
+          "case_id": "case1-breath555-charge-eco",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "rollback_verified": false,
+          "duration_ms": 7404,
+          "format_lenient_passed": true,
+          "locked_count": 38
+        },
+        {
+          "case_id": "case2-breath555-unsafe-rollback",
+          "expected_status": "ROLLED_BACK",
+          "actual_status": "ROLLED_BACK",
+          "matched": true,
+          "rollback_verified": true,
+          "duration_ms": 7520,
+          "format_lenient_passed": true,
+          "locked_count": 38
+        },
+        {
+          "case_id": "case3-4layer-294part-audit",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "rollback_verified": false,
+          "duration_ms": 14153,
+          "format_lenient_passed": true,
+          "locked_count": 300
+        }
+      ]
+    },
+    {
+      "provider_id": "openai",
+      "vendor": "OpenAI",
+      "model": "gpt-4o-mini",
+      "env_key": "OPENAI_API_KEY",
+      "status": "SKIPPED",
+      "reason": "未设置环境变量 OPENAI_API_KEY",
+      "passed_cases": 0,
+      "total_cases": 3,
+      "avg_duration_ms": null,
+      "case_details": []
+    },
+    {
+      "provider_id": "anthropic-compat",
+      "vendor": "Anthropic (OpenAI 兼容网关)",
+      "model": "claude-3-5-sonnet-latest",
+      "env_key": "ANTHROPIC_API_KEY",
+      "status": "SKIPPED",
+      "reason": "未设置环境变量 ANTHROPIC_API_KEY",
+      "passed_cases": 0,
+      "total_cases": 3,
+      "avg_duration_ms": null,
+      "case_details": []
+    },
+    {
+      "provider_id": "gemini",
+      "vendor": "Google Gemini",
+      "model": "gemini-2.5-flash",
+      "env_key": "GEMINI_API_KEY",
+      "status": "SKIPPED",
+      "reason": "未设置环境变量 GEMINI_API_KEY",
+      "passed_cases": 0,
+      "total_cases": 3,
+      "avg_duration_ms": null,
+      "case_details": []
+    },
+    {
+      "provider_id": "deepseek",
+      "vendor": "DeepSeek (深度求索)",
+      "model": "deepseek-chat",
+      "env_key": "DEEPSEEK_API_KEY",
+      "status": "SKIPPED",
+      "reason": "未设置环境变量 DEEPSEEK_API_KEY",
+      "passed_cases": 0,
+      "total_cases": 3,
+      "avg_duration_ms": null,
+      "case_details": []
+    },
+    {
+      "provider_id": "qwen",
+      "vendor": "阿里云百炼 (Qwen)",
+      "model": "qwen-plus",
+      "env_key": "DASHSCOPE_API_KEY",
+      "status": "SKIPPED",
+      "reason": "未设置环境变量 DASHSCOPE_API_KEY",
+      "passed_cases": 0,
+      "total_cases": 3,
+      "avg_duration_ms": null,
+      "case_details": []
+    },
+    {
+      "provider_id": "glm",
+      "vendor": "智谱 AI (GLM)",
+      "model": "glm-4-plus",
+      "env_key": "ZHIPUAI_API_KEY",
+      "status": "SKIPPED",
+      "reason": "未设置环境变量 ZHIPUAI_API_KEY",
+      "passed_cases": 0,
+      "total_cases": 3,
+      "avg_duration_ms": null,
+      "case_details": []
+    },
+    {
+      "provider_id": "kimi",
+      "vendor": "月之暗面 (Kimi / Moonshot)",
+      "model": "moonshot-v1-8k",
+      "env_key": "MOONSHOT_API_KEY",
+      "status": "SKIPPED",
+      "reason": "未设置环境变量 MOONSHOT_API_KEY",
+      "passed_cases": 0,
+      "total_cases": 3,
+      "avg_duration_ms": null,
+      "case_details": []
+    },
+    {
+      "provider_id": "doubao",
+      "vendor": "字节火山引擎 (Doubao)",
+      "model": "doubao-pro-32k",
+      "env_key": "ARK_API_KEY",
+      "status": "SKIPPED",
+      "reason": "未设置环境变量 ARK_API_KEY",
+      "passed_cases": 0,
+      "total_cases": 3,
+      "avg_duration_ms": null,
+      "case_details": []
+    },
+    {
+      "provider_id": "minimax",
+      "vendor": "MiniMax",
+      "model": "MiniMax-Text-01",
+      "env_key": "MINIMAX_API_KEY",
+      "status": "SKIPPED",
+      "reason": "未设置环境变量 MINIMAX_API_KEY",
+      "passed_cases": 0,
+      "total_cases": 3,
+      "avg_duration_ms": null,
+      "case_details": []
+    },
+    {
+      "provider_id": "spark",
+      "vendor": "讯飞星火 (Spark)",
+      "model": "generalv3.5",
+      "env_key": "SPARK_API_KEY",
+      "status": "SKIPPED",
+      "reason": "未设置环境变量 SPARK_API_KEY",
+      "passed_cases": 0,
+      "total_cases": 3,
+      "avg_duration_ms": null,
+      "case_details": []
+    },
+    {
+      "provider_id": "siliconflow",
+      "vendor": "硅基流动 (SiliconFlow)",
+      "model": "Qwen/Qwen2.5-72B-Instruct",
+      "env_key": "SILICONFLOW_API_KEY",
+      "status": "SKIPPED",
+      "reason": "未设置环境变量 SILICONFLOW_API_KEY",
+      "passed_cases": 0,
+      "total_cases": 3,
+      "avg_duration_ms": null,
+      "case_details": []
+    },
+    {
+      "provider_id": "ollama",
+      "vendor": "本地 Ollama",
+      "model": "qwen2.5-coder:14b",
+      "env_key": "OLLAMA_API_KEY",
+      "status": "SKIPPED",
+      "reason": "本地端点 http://127.0.0.1:11434/v1 未启动",
+      "passed_cases": 0,
+      "total_cases": 3,
+      "avg_duration_ms": null,
+      "case_details": []
+    }
+  ]
+}

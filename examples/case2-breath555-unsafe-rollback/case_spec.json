@@ -1,0 +1,20 @@
+{
+  "case_id": "case2-breath555-unsafe-rollback",
+  "order": 2,
+  "title": "Case 2: 破坏性结构边界改版拦截 + 全文件 SHA-256 字节级自动回滚",
+  "category": "违规边界拦截 + 原子快照回滚",
+  "project_dir": "../case1-breath555-charge-eco/baseline",
+  "target_designators": ["J1"],
+  "hops": 1,
+  "instruction": "危险测试指令：强行向右移动 J1 (TYPE-C 连接器) +45 mil 并缩窄板框宽度 -120 mil",
+  "expected_status": "ROLLED_BACK",
+  "expected_rollback": true,
+  "lock_board_outline": true,
+  "live_recommended": false,
+  "keep_window_open": false,
+  "highlights": [
+    "自动检测物理约束锁冲突（TYPE-C 连接器 J1 属于结构边界锚定件，且板框宽度缩窄 -120 mil 破坏机械定位）",
+    "ExecutionBridgeAgent 在下发桌面 PCB 客户端之前阻断破坏性写回，交由 HardwareAuditorAgent 触发 SnapshotManager 事务回滚",
+    "对工作副本全部 .eprj3 / .esch2 / .epcb2 / .epan2 文件执行前后 SHA-256 逐字节比对，证明 100% 无损复原"
+  ]
+}

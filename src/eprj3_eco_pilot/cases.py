@@ -1,0 +1,112 @@
+"""三大工业级基准用例发现与自动化回归运行器。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from eprj3_eco_pilot.agents import AgentEvent, AgentRunResult, EcoMultiAgentOrchestrator, EcoRequest
+
+DEFAULT_EXAMPLES_DIR = Path(__file__).resolve().parents[2] / "examples"
+
+
+class CaseSpec(BaseModel):
+    """单个工业级测试用例的元数据与验收断言。"""
+
+    case_id: str
+    order: int = 99
+    title: str
+    category: str
+    case_dir: Path
+    project_dir: Path
+    target_designators: list[str] = Field(default_factory=list)
+    hops: int = 1
+    instruction: str
+    expected_status: Literal["PASSED", "ROLLED_BACK", "FAILED"] = "PASSED"
+    expected_rollback: bool = False
+    lock_board_outline: bool = True
+    live_recommended: bool = False
+    keep_window_open: bool = True
+    highlights: list[str] = Field(default_factory=list)
+
+
+def discover_cases(examples_dir: Path | None = None) -> list[CaseSpec]:
+    """扫描 examples/*/case_spec.json 并按预设顺序返回三大工业基准用例。"""
+    base = (examples_dir or DEFAULT_EXAMPLES_DIR).resolve()
+    specs: list[CaseSpec] = []
+    if not base.exists():
+        return specs
+
+    for spec_file in sorted(base.glob("*/case_spec.json")):
+        raw = json.loads(spec_file.read_text(encoding="utf-8"))
+        proj_dir = (spec_file.parent / raw["project_dir"]).resolve()
+        specs.append(
+            CaseSpec(
+                case_id=raw["case_id"],
+                order=int(raw.get("order", 99)),
+                title=raw["title"],
+                category=raw.get("category", "硬件 ECO 用例"),
+                case_dir=spec_file.parent.resolve(),
+                project_dir=proj_dir,
+                target_designators=list(raw.get("target_designators") or []),
+                hops=int(raw.get("hops", 1)),
+                instruction=raw["instruction"],
+                expected_status=raw.get("expected_status", "PASSED"),
+                expected_rollback=bool(raw.get("expected_rollback", False)),
+                lock_board_outline=bool(raw.get("lock_board_outline", True)),
+                live_recommended=bool(raw.get("live_recommended", False)),
+                keep_window_open=bool(raw.get("keep_window_open", True)),
+                highlights=list(raw.get("highlights") or []),
+            )
+        )
+    specs.sort(key=lambda c: (c.order, c.case_id))
+    return specs
+
+
+def evaluate_case_expectation(spec: CaseSpec, result: AgentRunResult) -> bool:
+    """判定运行结果是否严格命中用例预期状态与字节级回滚验证。"""
+    if result.status != spec.expected_status:
+        return False
+    if spec.expected_rollback:
+        return bool(result.rollback_triggered and result.rollback_verified)
+    return not result.rollback_triggered
+
+
+def run_case_spec(
+    spec: CaseSpec,
+    orchestrator: EcoMultiAgentOrchestrator | None = None,
+    provider: str = "deterministic",
+    model: str | None = None,
+    live_eda: bool = False,
+    all_live: bool = False,
+    out_dir: Path | None = None,
+    work_dir: Path | None = None,
+    on_event: object | None = None,
+) -> tuple[AgentRunResult, bool]:
+    """执行单个标准用例并核对验收断言。"""
+    orch = orchestrator or EcoMultiAgentOrchestrator()
+    case_out = (out_dir / spec.case_id) if out_dir is not None else None
+    case_work = work_dir if work_dir is not None else (
+        (out_dir / spec.case_id / "work") if out_dir is not None else None
+    )
+    use_live = bool(live_eda and (spec.live_recommended or all_live))
+
+    req = EcoRequest(
+        project_dir=spec.project_dir,
+        instruction=spec.instruction,
+        target_designators=list(spec.target_designators),
+        hops=spec.hops,
+        provider=provider,
+        model=model,
+        lock_board_outline=spec.lock_board_outline,
+        live_eda=use_live,
+        keep_window_open=spec.keep_window_open,
+        work_dir=case_work,
+        out_dir=case_out,
+    )
+    cb = on_event if callable(on_event) else None
+    result = orch.run(req, on_event=cb)  # type: ignore[arg-type]
+    return result, evaluate_case_expectation(spec, result)

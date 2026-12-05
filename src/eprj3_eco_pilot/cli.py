@@ -11,6 +11,8 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from eprj3_eco_pilot.agents import EcoMultiAgentOrchestrator, EcoRequest
+from eprj3_eco_pilot.cases import discover_cases, run_case_spec
 from eprj3_eco_pilot.cli_bridge import LcedaCliBridge, LcedaCliError
 from eprj3_eco_pilot.diff import compute_eco_diff, render_eco_diff_markdown
 from eprj3_eco_pilot.graph import compute_impact_subgraph
@@ -213,6 +215,165 @@ def providers() -> None:
         table.add_row(spec.id, spec.vendor, spec.default_model, spec.env_key, status)
 
     console.print(table)
+
+
+@app.command()
+def eco(
+    project_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="目标 .eprj3 工程目录"),
+    instruction: str = typer.Option(..., "--instruction", "-i", help="自然语言硬件改版或审计需求"),
+    targets: Optional[str] = typer.Option(None, "--targets", "-t", help="可选逗号分隔锚点位号，如 R3"),
+    hops: int = typer.Option(1, "--hops", help="影响子图邻域跳数"),
+    provider: str = typer.Option("deterministic", "--provider", "-p", help="规划引擎：deterministic 或 12 家厂商 ID"),
+    model: Optional[str] = typer.Option(None, "--model", "-m", help="覆盖厂商默认模型"),
+    live: bool = typer.Option(False, "--live/--no-live", help="是否驱动可见桌面嘉立创EDA完成查库与 SCH/PCB DRC"),
+    keep_open: bool = typer.Option(True, "--keep-open/--no-keep-open", help="实机运行后是否保持桌面 EDA 窗口可见置顶"),
+    expect_status: str = typer.Option("PASSED", "--expect-status", help="预期结束状态（PASSED 或 ROLLED_BACK）"),
+    out_dir: Optional[Path] = typer.Option(None, "--out-dir", "-o", help="报告与 JSON 产出目录"),
+) -> None:
+    """运行 4-Agent 协作硬件增量改版（拓扑隔离 -> 立创规划 -> 客户端执行 -> 审计回滚）。"""
+    target_list = [x.strip() for x in targets.split(",") if x.strip()] if targets else []
+    orch = EcoMultiAgentOrchestrator()
+
+    def _on_event(evt) -> None:  # type: ignore[no-untyped-def]
+        color = {"started": "cyan", "info": "blue", "passed": "green", "rolled_back": "yellow", "failed": "red"}.get(
+            evt.status, "white"
+        )
+        console.print(f"[{color}][{evt.timestamp}] [{evt.agent}:{evt.phase}][/{color}] {evt.message}")
+
+    result = orch.run(
+        EcoRequest(
+            project_dir=project_dir,
+            instruction=instruction,
+            target_designators=target_list,
+            hops=hops,
+            provider=provider,
+            model=model,
+            live_eda=live,
+            keep_window_open=keep_open,
+            out_dir=out_dir,
+        ),
+        on_event=_on_event,
+    )
+
+    table = Table(title=f"4-Agent 审查汇总（状态: {result.status}，耗时: {result.duration_ms} ms）")
+    table.add_column("检查项", style="cyan")
+    table.add_column("结论")
+    table.add_column("详细说明")
+    for item in result.electrical_audits:
+        badge = "[green]PASS[/green]" if item.passed else "[red]FAIL[/red]"
+        table.add_row(item.check, badge, item.detail)
+    console.print(table)
+
+    if out_dir is not None:
+        console.print(f"[green]完整审计报告已输出至:[/green] {(out_dir.resolve() / 'eco_report.md')}")
+
+    if result.status != expect_status:
+        raise typer.Exit(code=1)
+
+
+@app.command(name="run-cases")
+def run_cases(
+    examples_dir: Optional[Path] = typer.Option(None, "--examples-dir", help="自定义用例根目录（默认 examples/）"),
+    provider: str = typer.Option("deterministic", "--provider", "-p", help="规划引擎"),
+    live: bool = typer.Option(False, "--live/--no-live", help="在推荐用例（Case 1）联动桌面嘉立创EDA实时客户端"),
+    all_live: bool = typer.Option(False, "--all-live", help="强制全部用例均拉起桌面客户端"),
+    out_dir: Path = typer.Option(Path("runs/cases"), "--out-dir", "-o", help="所有用例结果沉淀目录"),
+) -> None:
+    """一键串行跑通全部工业级标准回归用例（40 器件 555 改版 / 自动回滚 / 294 器件 4 层板审计）。"""
+    import json
+
+    specs = discover_cases(examples_dir)
+    if not specs:
+        console.print("[red]未在 examples/*/case_spec.json 发现任何标准用例。[/red]")
+        raise typer.Exit(code=1)
+
+    orch = EcoMultiAgentOrchestrator()
+    summary_rows: list[dict[str, object]] = []
+    all_ok = True
+
+    table = Table(title="EPRJ3-ECO-Pilot 工业级回归测试套件汇总")
+    table.add_column("用例 ID", style="cyan")
+    table.add_column("预期 -> 实测")
+    table.add_column("回滚验证")
+    table.add_column("锁定数")
+    table.add_column("实机 DRC")
+    table.add_column("耗时")
+
+    for spec in specs:
+        console.print(Panel.fit(f"[bold]{spec.title}[/bold]\n{spec.instruction}", title=spec.case_id))
+        res, matched = run_case_spec(
+            spec,
+            orchestrator=orch,
+            provider=provider,
+            live_eda=live,
+            all_live=all_live,
+            out_dir=out_dir,
+        )
+        all_ok = all_ok and matched
+        status_str = f"{spec.expected_status} -> [{'green' if matched else 'red'}]{res.status}[/{'green' if matched else 'red'}]"
+        rb_str = "SHA-256 100%" if res.rollback_verified else ("触发未验证" if res.rollback_triggered else "-")
+        drc_str = (
+            f"SCH={res.client_verify.sch_drc_count}/PCB={res.client_verify.pcb_drc_count}"
+            if res.client_verify.executed_live
+            else f"fmt={res.client_verify.format_after_strict_errors}"
+        )
+        table.add_row(
+            spec.case_id,
+            status_str,
+            rb_str,
+            str(len(res.constraint_lock.locked_designators)),
+            drc_str,
+            f"{res.duration_ms} ms",
+        )
+        summary_rows.append(
+            {
+                "case_id": spec.case_id,
+                "title": spec.title,
+                "expected_status": spec.expected_status,
+                "actual_status": res.status,
+                "matched": matched,
+                "rollback_verified": res.rollback_verified,
+                "locked_count": len(res.constraint_lock.locked_designators),
+                "executed_live": res.client_verify.executed_live,
+                "sch_drc_count": res.client_verify.sch_drc_count,
+                "pcb_drc_count": res.client_verify.pcb_drc_count,
+                "duration_ms": res.duration_ms,
+                "report_path": str((out_dir.resolve() / spec.case_id / "eco_report.md")),
+            }
+        )
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "cases_summary.json").write_text(json.dumps(summary_rows, ensure_ascii=False, indent=2), encoding="utf-8")
+    console.print(table)
+    if not all_ok:
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def studio(
+    host: str = typer.Option("127.0.0.1", "--host", help="监听主机地址"),
+    port: int = typer.Option(8765, "--port", help="Web 监控台服务端口"),
+    open_browser: bool = typer.Option(True, "--open-browser/--no-open-browser", help="启动后自动打开默认浏览器"),
+) -> None:
+    """启动 EPRJ3-ECO-Pilot 交互式硬件 ECO 监控台（FastAPI + 2D PCB 视图 + 4-Agent SSE 直播）。"""
+    import threading
+    import time
+    import webbrowser
+
+    import uvicorn
+
+    from eprj3_eco_pilot.web.server import create_app
+
+    web_app = create_app()
+    url = f"http://{host}:{port}"
+    console.print(f"[green]正在启动 EPRJ3-ECO-Pilot 交互式工作台:[/green] {url}")
+    if open_browser:
+        def _open() -> None:
+            time.sleep(1.0)
+            webbrowser.open(url)
+        threading.Thread(target=_open, daemon=True).start()
+
+    uvicorn.run(web_app, host=host, port=port, log_level="info")
 
 
 if __name__ == "__main__":

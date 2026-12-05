@@ -1,0 +1,20 @@
+{
+  "case_id": "case1-breath555-charge-eco",
+  "order": 1,
+  "title": "Case 1: BREATH-555 恒流充电阻值受控 ECO + 桌面客户端实时闭环",
+  "category": "受控原理图 ECO + LCSC 基础库升级",
+  "project_dir": "baseline",
+  "target_designators": ["R3"],
+  "hops": 1,
+  "instruction": "将 TP4056 恒流编程电阻 R3 从 3kΩ (C4211) 原地替换为 4.7kΩ 基础库电阻 (C23162)，使锂电充电电流从 400mA 调优至约 255mA，锁定其余 38 颗器件物理位姿、板框以及 BAT_N/GND 电气隔离",
+  "expected_status": "PASSED",
+  "expected_rollback": false,
+  "lock_board_outline": true,
+  "live_recommended": true,
+  "keep_window_open": true,
+  "highlights": [
+    "1-hop 最小影响子图精准收敛为 [R3, U1]，隔离 VBUS/GND/BAT_P/VCC_SYS 四大电源轨，自动冻结安全区 38 颗器件",
+    "立创料号核验 C23162 (0603WAF4701T5E, 4.7kΩ, Basic Part, 含 3D 模型) 不引入额外 SMT 扩展换料费（保持 12 种基础库 + 8 种扩展库）",
+    "保留全部 299 根 PCB 走线与 16 枚过孔零漂移（0.00 mil），实机客户端触发 SCH_Drc / PCB_Drc 双归零并在前台保留可见"
+  ]
+}
