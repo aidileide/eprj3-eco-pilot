@@ -1,13 +1,15 @@
-"""EcoMultiAgentOrchestrator：串联四大硬件专家 Agent 并持久化输出可复现审计报告。"""
+"""EcoMultiAgentOrchestrator：串联四大硬件专家 Agent、支持自主反思纠错闭环与方向 9 AI 语义审图。"""
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from eprj3_eco_pilot.agents.auditor_agent import HardwareAuditorAgent
 from eprj3_eco_pilot.agents.executor_agent import ExecutionBridgeAgent
@@ -15,8 +17,28 @@ from eprj3_eco_pilot.agents.planner_agent import EcoPlannerAgent
 from eprj3_eco_pilot.agents.schemas import AgentEvent, AgentRunResult, EcoRequest
 from eprj3_eco_pilot.agents.topology_agent import TopologyImpactAgent
 from eprj3_eco_pilot.cli_bridge import LcedaCliBridge
+from eprj3_eco_pilot.llm_client import UnifiedLLMClient
+from eprj3_eco_pilot.models import ProjectModel
+from eprj3_eco_pilot.parser import load_project
+from eprj3_eco_pilot.pcb_dfm import PcbDfmSummary, run_pcb_dfm_audit
+from eprj3_eco_pilot.signoff import SignoffReport, run_hardware_signoff
 
 EventCallback = Callable[[AgentEvent], None]
+
+_UNSAFE_MOVE_RE = re.compile(
+    r"(?:移动|平移|挪动|move)\s*([A-Za-z]{1,4}\d{1,3}).*?([+-]?\d+(?:\.\d+)?)\s*mil"
+    r"|(?:缩窄|缩放|调整|resize).*?板框.*?([+-]?\d+(?:\.\d+)?)\s*mil",
+    re.I,
+)
+_POWER_RAILS = ("VBUS", "5V", "+5V", "3V3", "+3V3", "3.3V", "VCC", "VDD", "VCC_SYS", "BAT_P", "BAT_N", "GND")
+
+
+def _try_default_bridge() -> LcedaCliBridge | None:
+    """尝试自动探测并创建 lceda-pro 桥接器；未安装桌面端环境（如 CI）安全返回 None。"""
+    try:
+        return LcedaCliBridge()
+    except FileNotFoundError:
+        return None
 
 
 def _prepare_work_project(src_dir: Path, work_dir: Path | None) -> Path:
@@ -33,16 +55,97 @@ def _prepare_work_project(src_dir: Path, work_dir: Path | None) -> Path:
     return dst
 
 
-def _try_default_bridge() -> LcedaCliBridge | None:
-    """尝试自动探测并创建 lceda-pro 桥接器；未安装桌面端环境（如 CI）安全返回 None。"""
-    try:
-        return LcedaCliBridge()
-    except FileNotFoundError:
-        return None
+def build_semantic_review_context(
+    project: ProjectModel,
+    signoff: SignoffReport | None = None,
+    dfm: PcbDfmSummary | None = None,
+) -> dict[str, Any]:
+    """提取对齐官方方向 9（跨手册语义与电气安全裕量审查）的紧凑电路拓扑上下文。"""
+    so = signoff or run_hardware_signoff(project)
+    dfm_rep = dfm or run_pcb_dfm_audit(project)
+
+    sch_by_des: dict[str, Any] = {}
+    for c in project.sch_components:
+        if not c.is_power_or_port and c.designator and c.designator not in sch_by_des:
+            sch_by_des[c.designator] = c
+
+    rail_connections: dict[str, list[str]] = {}
+    ic_nets: dict[str, dict[str, str]] = {}
+    for pn in project.pad_nets:
+        des = (pn.designator or "").strip()
+        net = (pn.net_name or "").strip()
+        if not des or not net:
+            continue
+        net_up = net.upper()
+        if net_up in _POWER_RAILS or net_up.startswith(("VDD", "VCC", "BAT", "VBUS")):
+            arr = rail_connections.setdefault(net, [])
+            if des not in arr and len(arr) < 25:
+                arr.append(des)
+        if des.upper().startswith(("U", "J", "Q", "LDO", "USB", "IC")):
+            ic_nets.setdefault(des, {})[pn.pad_num] = net
+
+    active_ics = []
+    for des, c in list(sch_by_des.items()):
+        if des.upper().startswith(("U", "J", "Q", "LDO", "USB", "Y", "D")) and len(active_ics) < 24:
+            active_ics.append(
+                {
+                    "designator": des,
+                    "value": c.value,
+                    "manufacturer_part": c.manufacturer_part,
+                    "footprint": c.footprint_name,
+                    "lcsc_part": c.lcsc_part,
+                    "pin_nets": ic_nets.get(des, {}),
+                }
+            )
+
+    pkg_counts: dict[str, int] = {}
+    for c in sch_by_des.values():
+        fp = (c.footprint_name or "unknown").strip()
+        pkg_counts[fp] = pkg_counts.get(fp, 0) + 1
+
+    return {
+        "project_name": project.name,
+        "layers_count": dfm_rep.layers_count,
+        "board_size_mm": [dfm_rep.board_width_mm, dfm_rep.board_height_mm],
+        "power_rails": rail_connections,
+        "active_components_and_interfaces": active_ics,
+        "footprint_distribution": dict(sorted(pkg_counts.items(), key=lambda kv: -kv[1])[:12]),
+        "static_signoff_summary": {
+            "health_score": so.health_score,
+            "non_pass_findings": [
+                {"rule_id": f.rule_id, "severity": f.severity, "title": f.title, "designators": f.designators}
+                for f in so.findings
+                if f.severity != "PASS"
+            ],
+        },
+        "pcb_dfm_summary": {
+            "dfm_score": dfm_rep.dfm_score,
+            "min_track_mil": dfm_rep.min_track_mil,
+            "min_power_track_mil": dfm_rep.min_power_track_mil,
+            "non_pass_findings": [
+                {"rule_id": f.rule_id, "severity": f.severity, "title": f.title, "nets": f.nets}
+                for f in dfm_rep.findings
+                if f.severity != "PASS"
+            ],
+        },
+    }
+
+
+def _build_auditor_feedback(result: AgentRunResult) -> str:
+    """将审计失败原因及剩余隐患汇总成结构化反馈，供大模型反思修正。"""
+    lines: list[str] = []
+    for a in result.electrical_audits:
+        if not a.passed:
+            lines.append(f"- 审计未通过 [{a.check}]: {a.detail}")
+    if result.signoff_after:
+        for f in result.signoff_after.findings:
+            if f.severity == "CRITICAL":
+                lines.append(f"- 仍存在致命逻辑雷 [{f.rule_id}] {f.title}: 涉事={f.designators}, 建议fixes={[x.model_dump() for x in f.auto_fixes]}")
+    return "\n".join(lines) or f"状态={result.status}，请重新校验器件属性、封装一致性和约束锁限制。"
 
 
 class EcoMultiAgentOrchestrator:
-    """四阶段 Multi-Agent 硬件 ECO 编排器（Topology -> Planner -> Executor -> Auditor）。"""
+    """四阶段 Multi-Agent 硬件 ECO 编排器（支持大模型自主反思闭环与方向 9 深度审图）。"""
 
     def __init__(self, bridge: LcedaCliBridge | None = None) -> None:
         self.bridge = bridge if bridge is not None else _try_default_bridge()
@@ -109,12 +212,112 @@ class EcoMultiAgentOrchestrator:
             snap_dir=snap_dir,
             sha_before=sha_before,
             verify=verify,
-            events=[],  # 下方合并前序事件
+            events=[],
             duration_ms=elapsed_ms,
             signoff_before=signoff_before,
             emit=on_event,
         )
-        # 保留完整 4 个 Agent 的按序事件流
+
+        # 真 AI Agent 自主反思重试闭环（仅非确定性大模型、首轮失败且非显式越界移动测试时触发）
+        retry_count = 0
+        is_unsafe_test = bool(_UNSAFE_MOVE_RE.search(request.instruction))
+        while (
+            request.provider != "deterministic"
+            and not result.success
+            and result.rollback_verified
+            and not is_unsafe_test
+            and retry_count < request.max_llm_retries
+        ):
+            retry_count += 1
+            feedback = _build_auditor_feedback(result)
+            emit(
+                AgentEvent(
+                    agent="orchestrator",
+                    phase="self_correction",
+                    status="started",
+                    message=f"触发大模型第 {retry_count} 轮自主反思纠错：依据审计反馈重新生成安全合规方案...",
+                    payload={"retry": retry_count, "feedback": feedback},
+                )
+            )
+            plan = self.planner_agent.plan(
+                work_req,
+                before_project,
+                impact,
+                bom_before,
+                signoff_before=signoff_before,
+                feedback_from_auditor=feedback,
+                emit=emit,
+            )
+            snap_dir, sha_before, verify = self.executor_agent.execute(
+                work_req, work_dir, before_project, lock, plan, emit=emit
+            )
+            result = self.auditor_agent.audit_and_finalize(
+                request=work_req,
+                work_dir=work_dir,
+                before_project=before_project,
+                impact=impact,
+                bom_before=bom_before,
+                constraint_lock=lock,
+                plan=plan,
+                snap_dir=snap_dir,
+                sha_before=sha_before,
+                verify=verify,
+                events=list(result.events),
+                duration_ms=int((time.perf_counter() - t0) * 1000),
+                signoff_before=signoff_before,
+                emit=on_event,
+            )
+
+        result.retry_count = retry_count
+
+        # 方向 9 扩展：使用外部大模型时补充电路深度语义安全裕量评审
+        if request.provider != "deterministic" and request.run_ai_review:
+            try:
+                final_proj = load_project(work_dir)
+                ctx = build_semantic_review_context(final_proj, signoff=result.signoff_after)
+                client = UnifiedLLMClient(
+                    provider_id=request.provider,
+                    model=request.model,
+                    api_key=request.api_key,
+                    base_url=request.base_url,
+                )
+                ai_rev, rev_rec = client.semantic_circuit_review(ctx)
+                result.ai_review = {
+                    **ai_rev,
+                    "provider_id": rev_rec.provider_id,
+                    "model": rev_rec.model,
+                    "duration_ms": rev_rec.duration_ms,
+                    "prompt_tokens": rev_rec.prompt_tokens,
+                    "completion_tokens": rev_rec.completion_tokens,
+                }
+                emit(
+                    AgentEvent(
+                        agent="auditor",
+                        phase="ai_semantic_review",
+                        status="passed",
+                        message=f"AI 深度电路语义评审完成（{rev_rec.model}, {len(ai_rev.get('semantic_findings') or [])} 条裕量建议）。",
+                        payload=result.ai_review,
+                    )
+                )
+                rev_lines = ["", "## AI 深度电路语义评审（方向 9 安全裕量）", "", f"- **总评**：{ai_rev.get('summary', '')}"]
+                for note in ai_rev.get("architecture_notes") or []:
+                    rev_lines.append(f"- {note}")
+                for sf in ai_rev.get("semantic_findings") or []:
+                    rev_lines.append(
+                        f"- `[{sf.get('severity', 'INFO')}]` **{sf.get('title', '')}**：{sf.get('detail', '')}（建议：{sf.get('suggestion', '-')}）"
+                    )
+                result.report_markdown += "\n".join(rev_lines) + "\n"
+            except Exception as exc:
+                emit(
+                    AgentEvent(
+                        agent="auditor",
+                        phase="ai_semantic_review",
+                        status="info",
+                        message=f"AI 深度电路语义评审跳过或异常（不影响主闭环结论）：{exc}",
+                    )
+                )
+
+        # 保留完整按序事件流
         all_events = events + result.events
         result.events = all_events
         result.duration_ms = int((time.perf_counter() - t0) * 1000)
@@ -123,8 +326,10 @@ class EcoMultiAgentOrchestrator:
             agent="orchestrator",
             phase="complete",
             status="passed" if result.success else ("rolled_back" if result.rollback_verified else "failed"),
-            message=f"4-Agent 流程结束：状态={result.status}，总耗时 {result.duration_ms} ms。",
-            payload={"status": result.status, "duration_ms": result.duration_ms},
+            message=f"4-Agent 流程结束：状态={result.status}，总耗时 {result.duration_ms} ms"
+            + (f"（含 {retry_count} 轮自主反思）" if retry_count else "")
+            + "。",
+            payload={"status": result.status, "duration_ms": result.duration_ms, "retry_count": retry_count},
         )
         result.events.append(emit_end)
         if on_event:

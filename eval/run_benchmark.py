@@ -23,7 +23,7 @@ if str(SRC_DIR) not in sys.path:
 
 from eprj3_eco_pilot.agents import EcoMultiAgentOrchestrator  # noqa: E402
 from eprj3_eco_pilot.cases import discover_cases, run_case_spec  # noqa: E402
-from eprj3_eco_pilot.llm_client import BUILTIN_PROVIDERS, PROVIDERS_BY_ID, UnifiedLLMClient  # noqa: E402
+from eprj3_eco_pilot.llm_client import BUILTIN_PROVIDERS, PROVIDERS_BY_ID, UnifiedLLMClient, load_dotenv_if_present  # noqa: E402
 
 
 def _resolve_provider_list(raw: str) -> list[str]:
@@ -52,6 +52,7 @@ def run_benchmark(
     md_out: Path | None = None,
 ) -> dict[str, Any]:
     """执行横向评测并输出结构化 JSON 与 Markdown 报告。"""
+    load_dotenv_if_present()
     cases = discover_cases(ROOT_DIR / "examples")
     orch = EcoMultiAgentOrchestrator()
     rows: list[dict[str, Any]] = []
@@ -63,10 +64,10 @@ def run_benchmark(
             env_key = "-"
         elif pid in PROVIDERS_BY_ID:
             spec = PROVIDERS_BY_ID[pid]
-            vendor_name = spec.vendor
-            model_name = spec.default_model
-            env_key = spec.env_key
             client = UnifiedLLMClient(provider_id=pid)
+            vendor_name = f"{spec.vendor}{' [中转站]' if client.uses_relay else ''}"
+            model_name = client.model
+            env_key = spec.env_key
             if not client.is_configured():
                 rows.append(
                     {
@@ -121,6 +122,7 @@ def run_benchmark(
         total_ms = 0
         prompt_toks = 0
         comp_toks = 0
+        retries_sum = 0
         run_error: str | None = None
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -137,9 +139,13 @@ def run_benchmark(
                     if matched:
                         passed_cnt += 1
                     total_ms += res.duration_ms
+                    retries_sum += res.retry_count
                     if res.plan.llm_record:
                         prompt_toks += res.plan.llm_record.prompt_tokens
                         comp_toks += res.plan.llm_record.completion_tokens
+                    if isinstance(res.ai_review, dict):
+                        prompt_toks += int(res.ai_review.get("prompt_tokens", 0))
+                        comp_toks += int(res.ai_review.get("completion_tokens", 0))
                     saved_rmb = (
                         max(0.0, res.bom_before.estimated_extended_fee_rmb - res.bom_after.estimated_extended_fee_rmb)
                         if res.bom_after
@@ -158,6 +164,7 @@ def run_benchmark(
                             "duration_ms": res.duration_ms,
                             "format_lenient_passed": res.client_verify.format_after_lenient_passed,
                             "locked_count": len(res.constraint_lock.locked_designators),
+                            "retry_count": res.retry_count,
                         }
                     )
                 except Exception as exc:
@@ -186,6 +193,7 @@ def run_benchmark(
                 "avg_duration_ms": int(total_ms / max(len(cases), 1)),
                 "prompt_tokens": prompt_toks,
                 "completion_tokens": comp_toks,
+                "retries_total": retries_sum,
                 "case_details": case_details,
             }
         )
@@ -204,14 +212,20 @@ def run_benchmark(
         f"- **基准用例数**：{len(cases)} 项工业级工程回归（Case 0 BREATH-555 排雷自愈 / Case 1 官方 RA6E2 降本 / Case 2 官方 eprj3-example 越界回滚 / Case 3 官方 KiCad 迁移审计 / Case 4 294 器件 4 层板审计）",
         "- **评测原则**：严禁伪造未配置凭据厂商分数；仅实测本机可用引擎。",
         "",
-        "| 引擎 ID | 厂商 / 类型 | 模型 | 状态 | 通过用例 | 平均耗时 | 说明 |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
+        "| 引擎 ID | 厂商 / 类型 | 模型 | 状态 | 通过用例 | 平均耗时 | Token (In/Out) | 反思次数 | 说明 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for r in rows:
         avg_str = f"{r['avg_duration_ms']} ms" if r["avg_duration_ms"] is not None else "-"
         score_str = f"{r['passed_cases']}/{r['total_cases']}" if r["status"] != "SKIPPED" else "-"
+        tok_str = (
+            f"{r['prompt_tokens']}/{r['completion_tokens']}"
+            if r["status"] != "SKIPPED" and (r["prompt_tokens"] or r["completion_tokens"])
+            else "-"
+        )
+        ret_str = str(r.get("retries_total", 0)) if r["status"] != "SKIPPED" else "-"
         md_lines.append(
-            f"| `{r['provider_id']}` | {r['vendor']} | `{r['model']}` | {r['status']} | {score_str} | {avg_str} | {r['reason']} |"
+            f"| `{r['provider_id']}` | {r['vendor']} | `{r['model']}` | {r['status']} | {score_str} | {avg_str} | {tok_str} | {ret_str} | {r['reason']} |"
         )
 
     evaluated = [r for r in rows if r["status"] != "SKIPPED"]

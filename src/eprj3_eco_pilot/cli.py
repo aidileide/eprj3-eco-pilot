@@ -17,8 +17,8 @@ from eprj3_eco_pilot.cli_bridge import LcedaCliBridge, LcedaCliError
 from eprj3_eco_pilot.diff import compute_eco_diff, render_eco_diff_markdown
 from eprj3_eco_pilot.export_pack import export_production_pack
 from eprj3_eco_pilot.graph import compute_impact_subgraph
-from eprj3_eco_pilot.llm_client import BUILTIN_PROVIDERS
-from eprj3_eco_pilot.mcp_server import run_stdio_server
+from eprj3_eco_pilot.llm_client import BUILTIN_PROVIDERS, UnifiedLLMClient, load_dotenv_if_present
+from eprj3_eco_pilot.mcp_server import build_mcp_config_dict, run_stdio_server
 from eprj3_eco_pilot.models import ConstraintLock
 from eprj3_eco_pilot.parser import load_project
 from eprj3_eco_pilot.pcb_dfm import run_pcb_dfm_audit
@@ -26,7 +26,7 @@ from eprj3_eco_pilot.signoff import run_hardware_signoff
 
 app = typer.Typer(
     name="eco-pilot",
-    help="EPRJ3-ECO-Pilot v2.3：面向嘉立创 .eprj3 与 lceda-pro CLI 的投产排雷、PCB DFM、SMT 省钱自愈与受控改版平台",
+    help="EPRJ3-ECO-Pilot v2.4：面向嘉立创 .eprj3 与 lceda-pro CLI 的真 AI Agent 排雷、PCB DFM、SMT 省钱自愈与受控改版平台",
     no_args_is_help=True,
 )
 console = Console()
@@ -201,22 +201,26 @@ def validate(
 
 @app.command()
 def providers() -> None:
-    """列出内置支持的 12 家主流大模型厂商及当前环境凭据状态。"""
-    table = Table(title="EPRJ3-ECO-Pilot 内置多模型适配清单（12 家）")
+    """列出内置支持的 12 家主流大模型厂商及当前 .env / 中转站凭据状态。"""
+    load_dotenv_if_present()
+    table = Table(title="EPRJ3-ECO-Pilot 内置多模型适配清单（12 家，兼容中转站）")
     table.add_column("ID", style="cyan")
     table.add_column("厂商")
-    table.add_column("默认模型")
+    table.add_column("生效模型")
     table.add_column("环境变量")
     table.add_column("当前状态")
 
     for spec in BUILTIN_PROVIDERS:
+        client = UnifiedLLMClient(provider_id=spec.id)
         if not spec.requires_api_key:
             status = "[green]本地端点（免密钥）[/green]"
-        elif os.environ.get(spec.env_key, "").strip():
+        elif client.uses_relay:
+            status = "[green]中转站已接管[/green]"
+        elif client.is_configured():
             status = "[green]已配置[/green]"
         else:
             status = "[dim]未设置[/dim]"
-        table.add_row(spec.id, spec.vendor, spec.default_model, spec.env_key, status)
+        table.add_row(spec.id, spec.vendor, client.model, spec.env_key, status)
 
     console.print(table)
 
@@ -555,6 +559,38 @@ def ci_gate(
     typer.echo(md)
     if not gate_passed:
         raise typer.Exit(code=2)
+
+
+@app.command("mcp-config")
+def mcp_config(
+    json_only: bool = typer.Option(False, "--json-only", help="仅输出纯 JSON 便于管道重定向"),
+) -> None:
+    """输出可直接粘贴到 DeepSeek Harness / Hermes / Claude Code / Antigravity 的 MCP 挂载配置。"""
+    import json
+
+    cfg = build_mcp_config_dict()
+    text = json.dumps(cfg, ensure_ascii=False, indent=2)
+    if json_only:
+        typer.echo(text)
+        return
+    console.print(Panel(text, title="即插即用 MCP Server 配置（复制到宿主 mcpServers 即可）"))
+
+
+@app.command("llm-test")
+def llm_test(
+    provider: str = typer.Option("deepseek", "--provider", "-p", help="厂商 ID，例如 deepseek / openai / anthropic-compat"),
+    model: Optional[str] = typer.Option(None, "--model", "-m", help="覆盖默认模型名"),
+    base_url: Optional[str] = typer.Option(None, "--base-url", help="可选覆盖兼容接口 Base URL（中转站）"),
+    api_key: Optional[str] = typer.Option(None, "--api-key", help="可选覆盖 API Key（不填则自动读 .env / 环境变量）"),
+) -> None:
+    """测试单家大模型或中转站接口连通性与毫秒响应速度。"""
+    client = UnifiedLLMClient(provider_id=provider, model=model, api_key=api_key, base_url=base_url)
+    res = client.probe_connection()
+    if res.get("ok"):
+        console.print(f"[green][OK][/green] {res['provider_id']} ({res['model']}) -> {res['detail']}")
+    else:
+        console.print(f"[red][FAIL][/red] {res['provider_id']} ({res['model']}) -> {res['detail']}")
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":

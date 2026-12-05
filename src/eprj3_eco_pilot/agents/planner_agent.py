@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from typing import Any
@@ -16,7 +17,8 @@ from eprj3_eco_pilot.agents.schemas import (
 from eprj3_eco_pilot.cli_bridge import LcedaCliBridge, LcedaCliError
 from eprj3_eco_pilot.llm_client import ProviderRunRecord, UnifiedLLMClient
 from eprj3_eco_pilot.models import BomAuditReport, ImpactAnalysis, ProjectModel
-from eprj3_eco_pilot.signoff import VERIFIED_BASIC_PARTS, SignoffReport
+from eprj3_eco_pilot.pcb_dfm import run_pcb_dfm_audit
+from eprj3_eco_pilot.signoff import VERIFIED_BASIC_PARTS, SignoffReport, run_hardware_signoff
 
 EventCallback = Callable[[AgentEvent], None]
 
@@ -176,19 +178,37 @@ class EcoPlannerAgent:
         impact: ImpactAnalysis,
         bom_report: BomAuditReport,
         signoff_before: SignoffReport | None = None,
+        feedback_from_auditor: str | None = None,
+        emit: EventCallback | None = None,
     ) -> EcoPlan:
-        """调用 UnifiedLLMClient（OpenAI-compatible 厂商或自定义兼容端点）规划 JSON 动作方案。"""
+        """调用 UnifiedLLMClient 以多轮 Tool-Calling 自主查网表/查立创基础库并规划受控 ECO 方案。"""
         client = UnifiedLLMClient(
             provider_id=request.provider,
             model=request.model,
             api_key=request.api_key,
             base_url=request.base_url,
         )
+        sch_by_des: dict[str, Any] = {}
+        for c in project.sch_components:
+            if not c.is_power_or_port and c.designator and c.designator not in sch_by_des:
+                sch_by_des[c.designator] = c
+
+        pcb_by_des = {c.designator: c for c in project.pcb_components if c.designator}
+        pads_by_des: dict[str, list[dict[str, str]]] = {}
+        pads_by_net: dict[str, list[dict[str, str]]] = {}
+        for pn in project.pad_nets:
+            if pn.designator and pn.net_name:
+                pads_by_des.setdefault(pn.designator, []).append({"pad": pn.pad_num, "net": pn.net_name})
+                pads_by_net.setdefault(pn.net_name.upper(), []).append(
+                    {"designator": pn.designator, "pad": pn.pad_num, "net": pn.net_name}
+                )
+
         affected_and_signoff = set(impact.affected_designators)
         if signoff_before is not None:
             for f in signoff_before.findings:
                 if f.severity != "PASS":
                     affected_and_signoff.update(f.designators)
+
         sch_sample = [
             {
                 "designator": c.designator,
@@ -198,8 +218,8 @@ class EcoPlannerAgent:
                 "footprint": c.footprint_name,
                 "class": c.jlcpcb_part_class,
             }
-            for c in project.sch_components
-            if not c.is_power_or_port and c.designator in affected_and_signoff
+            for c in sch_by_des.values()
+            if c.designator in affected_and_signoff
         ]
         summary_payload = {
             "project_name": project.name,
@@ -225,6 +245,7 @@ class EcoPlannerAgent:
                 for f in (signoff_before.findings if signoff_before else [])
                 if f.severity != "PASS"
             ],
+            # 完整开放全量已核验立创基础库清单（含全部 0402/0603/0805 料号）
             "verified_basic_catalog": [
                 {
                     "lcsc_part": item["lcsc_part"],
@@ -233,19 +254,163 @@ class EcoPlannerAgent:
                     "value": item["value"],
                     "manufacturer_part": item["manufacturer_part"],
                 }
-                for item in VERIFIED_BASIC_PARTS[:20]
+                for item in VERIFIED_BASIC_PARTS
             ],
             "allowed_actions": [
-                {"action_type": "update_sch_attrs", "designator": "R3", "updates": {"Value": "4.7kΩ", "Supplier Part": "C23162"}},
+                {
+                    "action_type": "update_sch_attrs",
+                    "designator": "R3",
+                    "updates": {
+                        "Value": "4.7kΩ",
+                        "Name": "4.7kΩ",
+                        "Supplier Part": "C23162",
+                        "Manufacturer Part": "0603WAF4701T5E",
+                        "JLCPCB Part Class": "Basic Part",
+                    },
+                },
                 {"action_type": "move_pcb_component", "designator": "J1", "dx_mil": 45.0, "dy_mil": 0.0},
                 {"action_type": "resize_board_outline", "delta_w_mil": -120.0},
             ],
         }
-        raw_plan, record = client.plan_eco_change(summary_payload, request.instruction)
+
+        tools_schema = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "inspect_component_detail",
+                    "description": "查询指定位号的原理图型号、封装、立创料号、库别及 PCB 坐标/焊盘网络。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"designators": {"type": "array", "items": {"type": "string"}}},
+                        "required": ["designators"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "inspect_net_connections",
+                    "description": "查询指定网络名（如 VBUS、CC1、PROG、SDA、SCL）关联的全部器件焊盘。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"net_names": {"type": "array", "items": {"type": "string"}}},
+                        "required": ["net_names"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "search_verified_basic_parts",
+                    "description": "按封装(0402/0603/0805)或数值关键词检索经 lceda-pro 实测核验的立创 Basic Part 清单。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "footprint": {"type": "string", "description": "例如 0402、0603、0805"},
+                            "value_hint": {"type": "string", "description": "例如 100nF、5.1k、4.7k"},
+                        },
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_signoff_and_dfm_findings",
+                    "description": "读取当前工程完整的 10 项逻辑排雷、5 项 PCB DFM 物理体检与推荐修复项。",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+        ]
+
+        def _tool_exec(fn_name: str, args: dict[str, Any]) -> str:
+            res_obj: Any
+            if fn_name == "inspect_component_detail":
+                items = []
+                for d in args.get("designators") or []:
+                    key = str(d).strip()
+                    sc = sch_by_des.get(key)
+                    pc = pcb_by_des.get(key)
+                    items.append(
+                        {
+                            "designator": key,
+                            "value": sc.value if sc else None,
+                            "footprint": sc.footprint_name if sc else (pc.footprint if pc else None),
+                            "lcsc_part": sc.lcsc_part if sc else None,
+                            "manufacturer_part": sc.manufacturer_part if sc else None,
+                            "jlcpcb_part_class": sc.jlcpcb_part_class if sc else None,
+                            "pcb_pose": {"x": pc.x, "y": pc.y, "layer": pc.layer_id} if pc else None,
+                            "pads": pads_by_des.get(key, []),
+                        }
+                    )
+                res_obj = {"components": items}
+            elif fn_name == "inspect_net_connections":
+                nets_out = {}
+                for n in args.get("net_names") or []:
+                    nets_out[str(n)] = pads_by_net.get(str(n).strip().upper(), [])
+                res_obj = {"nets": nets_out}
+            elif fn_name == "search_verified_basic_parts":
+                fp = str(args.get("footprint") or "").strip().upper()
+                vh = str(args.get("value_hint") or "").strip().lower()
+                matched = []
+                for item in VERIFIED_BASIC_PARTS:
+                    if fp and fp not in str(item["footprint"]).upper():
+                        continue
+                    if vh and vh not in str(item["value"]).lower() and vh not in str(item["lcsc_part_name"]).lower():
+                        continue
+                    matched.append(item)
+                res_obj = {"parts": matched or list(VERIFIED_BASIC_PARTS)}
+            elif fn_name == "get_signoff_and_dfm_findings":
+                so = signoff_before or run_hardware_signoff(project)
+                dfm = run_pcb_dfm_audit(project)
+                res_obj = {
+                    "signoff_score": so.health_score,
+                    "signoff_findings": [f.model_dump(mode="json") for f in so.findings if f.severity != "PASS"],
+                    "cost_optimizations": [c.model_dump(mode="json") for c in so.cost_optimizations],
+                    "dfm_score": dfm.dfm_score,
+                    "dfm_findings": [f.model_dump(mode="json") for f in dfm.findings if f.severity != "PASS"],
+                }
+            else:
+                res_obj = {"error": f"未知工具: {fn_name}"}
+
+            if emit:
+                emit(
+                    AgentEvent(
+                        agent="planner",
+                        phase="tool_call",
+                        status="info",
+                        message=f"大模型调用硬件工具 {fn_name}({json.dumps(args, ensure_ascii=False)})",
+                        payload={"tool": fn_name, "arguments": args},
+                    )
+                )
+            return json.dumps(res_obj, ensure_ascii=False)
+
+        system_prompt = (
+            "你是精通嘉立创 .eprj3 硬件工程的增量改版 (ECO) 自主 Agent。"
+            "可先调用工具查清元件封装、焊盘连接与核验通过的立创 Basic Part，然后输出严格 JSON 对象："
+            '{"target_designators": [...], "hops": 1, "summary": "...", "reasoning_summary": "...", '
+            '"actions": [{"action_type": "update_sch_attrs", "designator": "R3", "updates": {...}, "rationale": "..."}], '
+            '"risk_notes": [...]}\n'
+            "规范：除非指令明确要求移动器件或改动板框，否则严禁改动 PCB 位姿和 BOARD_OUTLINE；替料时必须严格保持与原封装一致（0402 只能换 0402）。"
+        )
+        user_payload: dict[str, Any] = {
+            "project_summary": summary_payload,
+            "eco_request": request.instruction,
+        }
+        if feedback_from_auditor:
+            user_payload["auditor_feedback_retry"] = (
+                f"注意：你上一轮提出的方案未能通过硬件审计，请反思以下具体报错并输出修正后的方案：\n{feedback_from_auditor}"
+            )
+
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
+        ]
+        raw_plan, record, tool_trace = client.chat_with_tools(messages, tools_schema, _tool_exec, max_rounds=5)
 
         parsed_actions: list[EcoAction] = []
+        valid_action_types = {"update_sch_attrs", "move_pcb_component", "resize_board_outline"}
         for item in raw_plan.get("actions", []):
-            if isinstance(item, dict) and item.get("action_type"):
+            if isinstance(item, dict) and item.get("action_type") in valid_action_types:
                 parsed_actions.append(EcoAction.model_validate(item))
         if not parsed_actions and request.explicit_actions:
             parsed_actions = list(request.explicit_actions)
@@ -258,6 +423,8 @@ class EcoPlannerAgent:
             summary=str(raw_plan.get("summary") or f"{client.spec.vendor} ({client.model}) 生成 {len(parsed_actions)} 项 ECO 动作"),
             actions=parsed_actions,
             risk_notes=[str(x) for x in (raw_plan.get("risk_notes") or [])],
+            reasoning_summary=str(raw_plan.get("reasoning_summary") or ""),
+            tool_calls_trace=tool_trace,
             llm_record=record,
         )
 
@@ -336,6 +503,7 @@ class EcoPlannerAgent:
         impact: ImpactAnalysis,
         bom_report: BomAuditReport,
         signoff_before: SignoffReport | None = None,
+        feedback_from_auditor: str | None = None,
         emit: EventCallback | None = None,
     ) -> EcoPlan:
         def log(phase: str, status: str, message: str, **payload: object) -> None:
@@ -346,7 +514,15 @@ class EcoPlannerAgent:
         if request.provider == "deterministic":
             plan = self._plan_deterministic(request, project, impact, bom_report, signoff_before=signoff_before)
         else:
-            plan = self._plan_with_llm(request, project, impact, bom_report, signoff_before=signoff_before)
+            plan = self._plan_with_llm(
+                request,
+                project,
+                impact,
+                bom_report,
+                signoff_before=signoff_before,
+                feedback_from_auditor=feedback_from_auditor,
+                emit=emit,
+            )
 
         lcsc_ids: list[str] = []
         for act in plan.actions:

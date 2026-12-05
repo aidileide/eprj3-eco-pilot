@@ -232,6 +232,8 @@ class HardwareAuditorAgent:
                     lcsc_rows,
                 ]
             )
+        if plan.reasoning_summary:
+            report_sections.extend(["", "## AI 规划推导摘要", "", plan.reasoning_summary])
         report_sections.extend(["", render_signoff_comparison_markdown(signoff_before or signoff_after, signoff_after if signoff_before else None), "", diff_md])
         full_md = "\n".join(report_sections)
 

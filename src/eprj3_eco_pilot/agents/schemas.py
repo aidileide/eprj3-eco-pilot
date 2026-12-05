@@ -68,6 +68,8 @@ class EcoRequest(BaseModel):
     out_dir: Path | None = None
     import_to_pcb: bool = True
     rebuild_pours: bool = True
+    run_ai_review: bool = True
+    max_llm_retries: int = 1
 
 
 class LcscVerification(BaseModel):
@@ -95,6 +97,8 @@ class EcoPlan(BaseModel):
     actions: list[EcoAction] = Field(default_factory=list)
     lcsc_verifications: list[LcscVerification] = Field(default_factory=list)
     risk_notes: list[str] = Field(default_factory=list)
+    reasoning_summary: str = ""
+    tool_calls_trace: list[dict[str, Any]] = Field(default_factory=list)
     llm_record: ProviderRunRecord | None = None
 
 
@@ -152,3 +156,5 @@ class AgentRunResult(BaseModel):
     report_markdown: str = ""
     events: list[AgentEvent] = Field(default_factory=list)
     duration_ms: int = 0
+    retry_count: int = 0
+    ai_review: dict[str, Any] | None = None

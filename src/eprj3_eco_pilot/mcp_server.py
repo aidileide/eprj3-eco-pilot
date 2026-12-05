@@ -20,7 +20,40 @@ from eprj3_eco_pilot.pcb_dfm import run_pcb_dfm_audit
 from eprj3_eco_pilot.signoff import run_hardware_signoff
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "eprj3-eco-pilot", "version": "2.3.0"}
+SERVER_INFO = {"name": "eprj3-eco-pilot", "version": "2.4.0"}
+
+
+def build_mcp_config_dict(repo_root: Path | None = None) -> dict[str, Any]:
+    """生成即插即用的 mcpServers 配置字典（适配 DeepSeek Harness / Hermes / Claude Code / Antigravity）。"""
+    root = (repo_root or Path(__file__).resolve().parents[2]).resolve()
+    win_py = root / ".venv" / "Scripts" / "python.exe"
+    nix_py = root / ".venv" / "bin" / "python"
+    if win_py.is_file():
+        return {
+            "mcpServers": {
+                "eprj3-eco-pilot": {
+                    "command": str(win_py),
+                    "args": ["-m", "eprj3_eco_pilot.cli", "mcp"],
+                }
+            }
+        }
+    if nix_py.is_file():
+        return {
+            "mcpServers": {
+                "eprj3-eco-pilot": {
+                    "command": str(nix_py),
+                    "args": ["-m", "eprj3_eco_pilot.cli", "mcp"],
+                }
+            }
+        }
+    return {
+        "mcpServers": {
+            "eprj3-eco-pilot": {
+                "command": "uv",
+                "args": ["run", "--project", str(root), "eco-pilot", "mcp"],
+            }
+        }
+    }
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -102,6 +135,27 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "properties": {},
         },
     },
+    {
+        "name": "inspect_net_topology",
+        "description": "按位号或网络名深挖 .eprj3 引脚级焊盘网表与器件封装参数，供大模型做跨器件语义/电源树/接口安全 Margin 推理。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_dir": {"type": "string", "description": "目标 .eprj3 工程文件夹路径"},
+                "designators": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "可选过滤位号列表，例如 ['U1', 'R3']",
+                },
+                "nets": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "可选过滤网络名列表，例如 ['VBUS', 'CC1', 'PROG']",
+                },
+            },
+            "required": ["project_dir"],
+        },
+    },
 ]
 
 
@@ -180,6 +234,59 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             "executable": str(exe),
             "doctor": doc_info,
             "mode": mode_info,
+        }
+
+    if name == "inspect_net_topology":
+        proj = load_project(Path(arguments["project_dir"]))
+        filter_des = {str(x).strip().upper() for x in (arguments.get("designators") or []) if str(x).strip()}
+        filter_nets = {str(x).strip().upper() for x in (arguments.get("nets") or []) if str(x).strip()}
+
+        sch_map: dict[str, Any] = {}
+        for c in proj.sch_components:
+            if not c.is_power_or_port and c.designator and c.designator not in sch_map:
+                sch_map[c.designator] = c
+
+        by_net: dict[str, list[str]] = {}
+        by_des: dict[str, list[dict[str, str]]] = {}
+        for pn in proj.pad_nets:
+            des = (pn.designator or "").strip()
+            net = (pn.net_name or "").strip()
+            if not des or not net:
+                continue
+            by_net.setdefault(net, []).append(f"{des}.{pn.pad_num}")
+            by_des.setdefault(des, []).append({"pad": pn.pad_num, "net": net})
+
+        selected_comps = []
+        for des, comp in sorted(sch_map.items()):
+            if filter_des and des.upper() not in filter_des:
+                continue
+            if not filter_des and len(selected_comps) >= 40:
+                break
+            selected_comps.append(
+                {
+                    "designator": des,
+                    "value": comp.value,
+                    "manufacturer_part": comp.manufacturer_part,
+                    "footprint": comp.footprint_name,
+                    "lcsc_part": comp.lcsc_part,
+                    "jlcpcb_part_class": comp.jlcpcb_part_class,
+                    "pads": by_des.get(des, []),
+                }
+            )
+
+        selected_nets = {}
+        for net_name, pins in sorted(by_net.items()):
+            if filter_nets and net_name.upper() not in filter_nets:
+                continue
+            if not filter_nets and len(selected_nets) >= 40:
+                break
+            selected_nets[net_name] = pins
+
+        return {
+            "project_name": proj.name,
+            "total_nets": len(by_net),
+            "components": selected_comps,
+            "nets": selected_nets,
         }
 
     raise ValueError(f"未知 MCP 工具: {name}")
