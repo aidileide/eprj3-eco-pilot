@@ -2,21 +2,25 @@
 
 from __future__ import annotations
 
+import io
 import json
 import queue
+import re
 import threading
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from eprj3_eco_pilot.agents import EcoMultiAgentOrchestrator, EcoRequest
 from eprj3_eco_pilot.cases import CaseSpec, discover_cases
 from eprj3_eco_pilot.cli_bridge import LcedaCliBridge, LcedaCliError, find_lceda_executable
 from eprj3_eco_pilot.graph import (
+    _normalize_jlcpcb_class,
     audit_bom_and_supply_chain,
     compute_impact_subgraph,
     suggest_constraint_locks,
@@ -25,10 +29,18 @@ from eprj3_eco_pilot.llm_client import BUILTIN_PROVIDERS, UnifiedLLMClient
 from eprj3_eco_pilot.models import ProjectModel
 from eprj3_eco_pilot.parser import load_project
 from eprj3_eco_pilot.signoff import run_hardware_signoff
-from eprj3_eco_pilot.web.pcb_geometry import extract_pcb_render_data
+from eprj3_eco_pilot.web.pcb_geometry import _parse_poly_path, extract_pcb_render_data
 
 STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
+VENDOR_VIEWER_HTML = Path(__file__).resolve().parent / "static" / "vendor" / "easyeda-viewer.html"
 REPO_ROOT = Path(__file__).resolve().parents[3]
+_HEX_UUID_RE = re.compile(r"^[0-9a-f]{16,32}$", re.I)
+
+
+class LocalInspectPayload(BaseModel):
+    """校验并加载任意本机 `.eprj3` 工程目录的请求载荷。"""
+
+    project_dir: str
 
 
 class EcoRunPayload(BaseModel):
@@ -73,19 +85,10 @@ def _extract_board_bounds(project: ProjectModel) -> dict[str, Any]:
                 }
             )
         elif isinstance(path, list) and path:
-            pts: list[list[float]] = []
-            i = 0
-            while i < len(path):
-                item = path[i]
-                if isinstance(item, (int, float)) and i + 1 < len(path) and isinstance(path[i + 1], (int, float)):
-                    pts.append([float(item), float(path[i + 1])])
-                    i += 2
-                    continue
-                if isinstance(item, list) and len(item) >= 2 and all(isinstance(v, (int, float)) for v in item[:2]):
-                    pts.append([float(item[0]), float(item[1])])
-                i += 1
-            if pts:
-                polygons.append(pts)
+            lines, _ = _parse_poly_path(path)
+            for poly in lines:
+                if len(poly) >= 2:
+                    polygons.append(poly)
 
     if rects:
         x_min = min(r["x_min"] for r in rects)
@@ -123,8 +126,8 @@ def create_app(
     work_root: Path | None = None,
     benchmark_json_path: Path | None = None,
 ) -> FastAPI:
-    """构建配置完整的 EPRJ3-ECO-Pilot v2.0 Web Studio 应用。"""
-    app = FastAPI(title="EPRJ3-ECO-Pilot Studio v2.1", version="2.1.0")
+    """构建配置完整的 EPRJ3-ECO-Pilot v2.2 Web Studio 应用。"""
+    app = FastAPI(title="EPRJ3-ECO-Pilot Studio v2.2", version="2.2.0")
     ex_dir = (examples_dir or (REPO_ROOT / "examples")).resolve()
     studio_work = (work_root or (REPO_ROOT / "runs" / "studio")).resolve()
     bench_path = (benchmark_json_path or (REPO_ROOT / "eval" / "benchmark_results.json")).resolve()
@@ -136,16 +139,21 @@ def create_app(
         return {c.case_id: c for c in discover_cases(ex_dir)}
 
     def _resolve_project_dir(case_id: str | None, project_dir: str | None) -> Path:
+        if project_dir:
+            raw_pd = Path(project_dir)
+            if raw_pd.is_file() and raw_pd.suffix.lower() == ".eprj3":
+                raw_pd = raw_pd.parent
+            p = raw_pd.resolve()
+            if not p.exists() or not p.is_dir():
+                raise HTTPException(status_code=404, detail=f"工程目录不存在: {project_dir}")
+            if not list(p.glob("*.eprj3")):
+                raise HTTPException(status_code=400, detail=f"目录下未找到 .eprj3 索引文件: {p}")
+            return p
         cases_map = _get_cases_map()
         if case_id:
             if case_id not in cases_map:
                 raise HTTPException(status_code=404, detail=f"未找到测试用例: {case_id}")
             return cases_map[case_id].project_dir
-        if project_dir:
-            p = Path(project_dir).resolve()
-            if not p.exists() or not p.is_dir():
-                raise HTTPException(status_code=404, detail=f"工程目录不存在: {project_dir}")
-            return p
         first = next(iter(cases_map.values()), None)
         if first is None:
             raise HTTPException(status_code=404, detail="未传 case_id/project_dir 且 examples 目录为空")
@@ -163,6 +171,12 @@ def create_app(
             raise HTTPException(status_code=500, detail="前端静态页面 static/index.html 缺失")
         return HTMLResponse(content=STATIC_INDEX.read_text(encoding="utf-8"))
 
+    @app.get("/vendor/easyeda-viewer.html", response_class=HTMLResponse)
+    def vendor_easyeda_viewer() -> HTMLResponse:
+        if not VENDOR_VIEWER_HTML.exists():
+            raise HTTPException(status_code=404, detail="官方 easyeda-viewer.html 离线引擎未就绪")
+        return HTMLResponse(content=VENDOR_VIEWER_HTML.read_text(encoding="utf-8"))
+
     @app.get("/api/health")
     def api_health() -> dict[str, Any]:
         exe = find_lceda_executable()
@@ -174,10 +188,11 @@ def create_app(
                 doctor_info = {"error": str(exc)}
         return {
             "ok": True,
-            "version": "2.1.0",
+            "version": "2.2.0",
             "lceda_available": exe is not None,
             "lceda_executable": str(exe) if exe else None,
             "lceda_doctor": doctor_info,
+            "viewer_available": VENDOR_VIEWER_HTML.exists(),
             "cases_count": len(discover_cases(ex_dir)),
         }
 
@@ -191,13 +206,17 @@ def create_app(
                 proj = _load_cached(c.project_dir)
                 bom = audit_bom_and_supply_chain(proj)
                 so = run_hardware_signoff(proj)
+                cache_key = str(c.project_dir.resolve())
+                if cache_key not in render_cache:
+                    render_cache[cache_key] = extract_pcb_render_data(proj)
                 stats = {
                     "project_name": proj.name,
-                    "sch_parts": sum(1 for s in proj.sch_components if not s.is_power_or_port and s.designator),
+                    "sch_parts": bom.total_parts,
                     "pcb_parts": len(proj.pcb_components),
                     "nets": len(proj.nets),
                     "tracks": len(proj.pcb_tracks),
                     "vias": len(proj.pcb_vias),
+                    "layers_count": render_cache[cache_key].get("board_layers_count", 2),
                     "basic_refs": bom.basic_part_refs,
                     "extended_refs": bom.extended_part_refs,
                     "extended_fee_rmb": bom.estimated_extended_fee_rmb,
@@ -214,6 +233,68 @@ def create_app(
                 }
             )
         return {"cases": items}
+
+    @app.post("/api/project/inspect-local")
+    def api_inspect_local(payload: LocalInspectPayload) -> dict[str, Any]:
+        proj_path = _resolve_project_dir(None, payload.project_dir)
+        proj = _load_cached(proj_path)
+        bom = audit_bom_and_supply_chain(proj)
+        so = run_hardware_signoff(proj)
+        crit_targets = sorted({d for f in so.findings if f.severity == "CRITICAL" for d in f.designators})
+        opt_targets = sorted({d for c in so.cost_optimizations for d in c.designators})
+        first_sch = next((s.designator for s in proj.sch_components if not s.is_power_or_port and s.designator), None)
+        first_pcb = proj.pcb_components[0].designator if proj.pcb_components else None
+        default_targets = (crit_targets or opt_targets or ([first_sch] if first_sch else []) or ([first_pcb] if first_pcb else []) or ["R1"])[:6]
+        if so.critical_count > 0 or so.total_potential_savings_rmb > 0:
+            default_inst = (
+                f"投产前排雷与降本自愈：修复 {so.critical_count} 项 DRC 漏报致命雷并将可替换扩展库阻容"
+                f"平替为嘉立创基础库（预计省 ¥{so.total_potential_savings_rmb:.0f}），锁定全板 PCB 零漂移"
+            )
+        else:
+            default_inst = f"全面审计本地工程 {proj.name}：生成 1-hop 影响子图并盘点 BOM 供应链扩展费（只读不修改）"
+        return {
+            "ok": True,
+            "project_dir": str(proj_path),
+            "project_name": proj.name,
+            "sch_parts": bom.total_parts,
+            "pcb_parts": len(proj.pcb_components),
+            "nets": len(proj.nets),
+            "tracks": len(proj.pcb_tracks),
+            "vias": len(proj.pcb_vias),
+            "health_score": so.health_score,
+            "critical_count": so.critical_count,
+            "potential_savings_rmb": so.total_potential_savings_rmb,
+            "default_targets": default_targets,
+            "default_instruction": default_inst,
+        }
+
+    @app.get("/api/project/archive.zip")
+    def api_project_archive(
+        case_id: str | None = Query(default=None),
+        project_dir: str | None = Query(default=None),
+    ) -> Response:
+        proj_path = _resolve_project_dir(case_id, project_dir)
+        allowed_exts = {".eprj3", ".esch2", ".epcb2", ".epan2", ".ecfg", ".evar", ".elib", ".elibz2"}
+        buf = io.BytesIO()
+        root_prefix = proj_path.name
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for item in sorted(proj_path.rglob("*")):
+                if not item.is_file():
+                    continue
+                if item.suffix.lower() not in allowed_exts:
+                    continue
+                rel = item.relative_to(proj_path).as_posix()
+                if rel.startswith(("runs/", ".git/", "snapshots/")):
+                    continue
+                zf.write(item, arcname=f"{root_prefix}/{rel}")
+        return Response(
+            content=buf.getvalue(),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'inline; filename="{root_prefix}.zip"',
+                "Cache-Control": "no-store",
+            },
+        )
 
     @app.get("/api/project/signoff")
     def api_project_signoff(
@@ -238,9 +319,21 @@ def create_app(
             if not s.is_power_or_port and s.designator and s.designator not in sch_by_des:
                 sch_by_des[s.designator] = s
 
+        nets_by_des: dict[str, list[str]] = {}
+        for pn in proj.pad_nets:
+            if pn.designator and pn.net_name:
+                lst = nets_by_des.setdefault(pn.designator, [])
+                if pn.net_name not in lst:
+                    lst.append(pn.net_name)
+
         pcb_items: list[dict[str, Any]] = []
         for c in proj.pcb_components:
             sch_c = sch_by_des.get(c.designator or "")
+            raw_fp = sch_c.footprint_name if sch_c else None
+            if raw_fp and _HEX_UUID_RE.match(raw_fp):
+                raw_fp = None
+            pcb_fp = c.footprint if (c.footprint and not _HEX_UUID_RE.match(c.footprint)) else None
+            fp_label = raw_fp or pcb_fp or c.footprint or ""
             pcb_items.append(
                 {
                     "designator": c.designator or c.record_id,
@@ -248,10 +341,13 @@ def create_app(
                     "y": round(c.y, 3),
                     "angle": round(c.angle, 2),
                     "layer_id": c.layer_id,
-                    "footprint": c.footprint or (sch_c.footprint_name if sch_c else None) or "",
+                    "footprint": fp_label,
                     "value": (sch_c.value if sch_c else None) or c.device_name or "",
                     "lcsc_part": (sch_c.lcsc_part if sch_c else None) or "",
-                    "jlcpcb_part_class": (sch_c.jlcpcb_part_class if sch_c else None) or "Unknown",
+                    "manufacturer_part": (sch_c.manufacturer_part if sch_c else None) or "",
+                    "description": (sch_c.description if sch_c else None) or "",
+                    "jlcpcb_part_class": _normalize_jlcpcb_class(sch_c.jlcpcb_part_class if sch_c else None),
+                    "nets": nets_by_des.get(c.designator or "", []),
                 }
             )
 
@@ -266,11 +362,17 @@ def create_app(
         cache_key = str(proj_path.resolve())
         if cache_key not in render_cache:
             render_cache[cache_key] = extract_pcb_render_data(proj)
+        rd = render_cache[cache_key]
 
         return {
             "project_name": proj.name,
             "project_dir": str(proj_path),
-            "sch_parts_count": len(sch_by_des),
+            "primary_sch_files": [f.relative_to(proj.root_dir).as_posix() for f in proj.sch_files],
+            "primary_pcb_file": proj.pcb_files[0].relative_to(proj.root_dir).as_posix() if proj.pcb_files else None,
+            "layers_count": rd.get("board_layers_count", 2),
+            "board_width_mm": round(bounds["width"] * 0.0254, 2),
+            "board_height_mm": round(bounds["height"] * 0.0254, 2),
+            "sch_parts_count": bom.total_parts,
             "pcb_parts_count": len(proj.pcb_components),
             "nets_count": len(proj.nets),
             "tracks_count": len(proj.pcb_tracks),
@@ -280,7 +382,7 @@ def create_app(
             "tracks_by_layer": {str(k): v for k, v in sorted(tracks_by_layer.items())},
             "vias": vias,
             "bom": bom.model_dump(mode="json"),
-            "render_data": render_cache[cache_key],
+            "render_data": rd,
         }
 
     @app.get("/api/project/impact")
@@ -296,7 +398,17 @@ def create_app(
         if not target_list:
             raise HTTPException(status_code=400, detail="targets 不能为空")
 
-        impact = compute_impact_subgraph(proj, target_list, hops=hops, ignore_power_nets=True)
+        try:
+            impact = compute_impact_subgraph(proj, target_list, hops=hops, ignore_power_nets=True)
+        except KeyError:
+            # 当切换工程或打开自定义本地工程时，自动兜底至本板首个有效位号避免 500
+            fallback = (
+                [c.designator for c in proj.pcb_components if c.designator][:1]
+                or [s.designator for s in proj.sch_components if not s.is_power_or_port and s.designator][:1]
+            )
+            if not fallback:
+                raise HTTPException(status_code=404, detail=f"未在工程中找到目标位号: {targets}")
+            impact = compute_impact_subgraph(proj, fallback, hops=hops, ignore_power_nets=True)
         lock = suggest_constraint_locks(proj, impact, lock_untouched=True)
 
         affected_set = set(impact.affected_designators)

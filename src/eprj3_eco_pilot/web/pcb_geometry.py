@@ -339,6 +339,12 @@ def extract_pcb_render_data(project: ProjectModel) -> dict[str, Any]:
             if pn.net_name not in arr:
                 arr.append(pn.net_name)
 
+    # 统计板内有效铜皮信号层数（至少区分 2 层与 4+ 层）
+    copper_layers = {int(lid) for lid in tracks_detailed.keys() if lid.isdigit() and int(lid) in (1, 2, 15, 16, 17, 18, 19, 20)}
+    for p in pours:
+        copper_layers.add(int(p.get("layer") or 1))
+    board_layers_count = 4 if any(l >= 15 for l in copper_layers) else (2 if len(copper_layers) >= 2 or not copper_layers else 2)
+
     return {
         "footprints": footprints,
         "component_fp_uuids": comp_fp_map,
@@ -348,4 +354,5 @@ def extract_pcb_render_data(project: ProjectModel) -> dict[str, Any]:
         "vias_detailed": vias_detailed,
         "strings": strings,
         "pours": pours,
+        "board_layers_count": board_layers_count,
     }
