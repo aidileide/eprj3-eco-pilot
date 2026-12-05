@@ -1,0 +1,111 @@
+"""EPRJ3-ECO-Pilot Studio FastAPI 路由与 SSE 实时推送集成测试。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from eprj3_eco_pilot.web import create_app
+
+
+def test_web_studio_overview_impact_and_cases(tmp_path: Path) -> None:
+    """验证 Studio 首页、健康检查、三大用例、2D PCB 坐标以及 4 层板子图切片接口。"""
+    app = create_app(work_root=tmp_path / "studio_work")
+    client = TestClient(app)
+
+    res_idx = client.get("/")
+    assert res_idx.status_code == 200
+    assert "EPRJ3-ECO-Pilot Studio" in res_idx.text
+
+    res_health = client.get("/api/health")
+    assert res_health.status_code == 200
+    assert res_health.json()["cases_count"] == 3
+
+    res_cases = client.get("/api/cases")
+    assert res_cases.status_code == 200
+    cases = res_cases.json()["cases"]
+    assert [c["case_id"] for c in cases] == [
+        "case1-breath555-charge-eco",
+        "case2-breath555-unsafe-rollback",
+        "case3-4layer-294part-audit",
+    ]
+
+    # 校验 Case 1 (40 器件 555) 板框 Y-up 换算结果
+    ov1 = client.get("/api/project/overview?case_id=case1-breath555-charge-eco").json()
+    assert ov1["sch_parts_count"] == 40
+    assert ov1["pcb_parts_count"] == 40
+    assert ov1["bounds"]["y_min"] == 0.0
+    assert ov1["bounds"]["y_max"] == 1260.0
+    assert ov1["bounds"]["width"] == 2677.0
+
+    # 校验 Case 3 (294 器件 4 层板) 大板坐标及 BOM
+    ov3 = client.get("/api/project/overview?case_id=case3-4layer-294part-audit").json()
+    assert ov3["sch_parts_count"] == 294
+    assert ov3["pcb_parts_count"] == 301
+    assert ov3["bounds"]["y_min"] == -1950.0
+    assert ov3["bounds"]["y_max"] == 0.0
+    assert ov3["bom"]["extended_part_refs"] == 264
+
+    # 实时影响子图重计算接口
+    imp = client.get("/api/project/impact?case_id=case3-4layer-294part-audit&targets=R1&hops=1").json()
+    assert imp["impact"]["affected_designators"] == ["J1", "R1"]
+    assert len(imp["constraint_lock"]["locked_designators"]) == 300
+
+    # 12 厂商与评测数据接口
+    prov = client.get("/api/providers").json()
+    assert len(prov["providers"]) >= 12
+    assert client.get("/api/benchmark").status_code == 200
+
+
+def test_web_studio_eco_run_and_sse_stream(tmp_path: Path) -> None:
+    """验证同步 /api/eco/run 回滚保护与 /api/eco/stream SSE 事件推流。"""
+    app = create_app(work_root=tmp_path / "studio_work")
+    client = TestClient(app)
+
+    # 1) Case 2 同步接口应触发锁拦截并返回 ROLLED_BACK
+    res_rb = client.post(
+        "/api/eco/run",
+        json={
+            "case_id": "case2-breath555-unsafe-rollback",
+            "instruction": "危险测试指令：强行向右移动 J1 +45 mil 并缩窄板框宽度 -120 mil",
+            "target_designators": ["J1"],
+            "hops": 1,
+            "provider": "deterministic",
+            "live_eda": False,
+        },
+    )
+    assert res_rb.status_code == 200
+    rb_data = res_rb.json()
+    assert rb_data["status"] == "ROLLED_BACK"
+    assert rb_data["rollback_verified"] is True
+
+    # 2) Case 1 SSE 实时流接口应完整输出 agent_event 与最终 result
+    events_seen: list[str] = []
+    final_result = None
+    with client.stream(
+        "POST",
+        "/api/eco/stream",
+        json={
+            "case_id": "case1-breath555-charge-eco",
+            "instruction": "将 TP4056 恒流电阻 R3 替换为 4.7kΩ 基础库 (C23162)",
+            "target_designators": ["R3"],
+            "hops": 1,
+            "provider": "deterministic",
+            "live_eda": False,
+        },
+    ) as resp:
+        assert resp.status_code == 200
+        cur_ev = ""
+        for line in resp.iter_lines():
+            if line.startswith("event:"):
+                cur_ev = line.split(":", 1)[1].strip()
+                events_seen.append(cur_ev)
+            elif line.startswith("data:") and cur_ev == "result":
+                final_result = json.loads(line.split(":", 1)[1].strip())
+
+    assert "agent_event" in events_seen
+    assert "result" in events_seen
+    assert final_result is not None
+    assert final_result["status"] == "PASSED"
