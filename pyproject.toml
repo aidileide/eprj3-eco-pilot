@@ -1,7 +1,7 @@
 [project]
 name = "eprj3-eco-pilot"
-version = "0.1.0"
-description = "面向嘉立创 .eprj3 工程与 lceda-pro CLI 的 AI 硬件增量改版 (ECO) 与回归测试 Agent"
+version = "1.0.0"
+description = "面向嘉立创 .eprj3 工程与 lceda-pro CLI 的 Multi-Agent AI 硬件增量改版、供应链审计与回归测试平台"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -14,6 +14,8 @@ dependencies = [
     "httpx>=0.27",
     "typer>=0.12",
     "rich>=13.7",
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
 ]
 
 [project.optional-dependencies]

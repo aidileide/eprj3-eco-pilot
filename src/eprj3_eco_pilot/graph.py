@@ -10,6 +10,8 @@ import networkx as nx
 
 from eprj3_eco_pilot.models import (
     BoardOutline,
+    BomAuditGroup,
+    BomAuditReport,
     ConstraintLock,
     ImpactAnalysis,
     LockViolation,
@@ -25,16 +27,35 @@ DEFAULT_GLOBAL_POWER_NETS: frozenset[str] = frozenset(
         "PGND",
         "VCC",
         "VDD",
+        "VCC_SYS",
+        "BAT_P",
+        "VBUS",
+        "VBAT",
         "3V3",
         "3.3V",
         "5V",
-        "VBUS",
-        "VBAT",
         "+3V3",
         "+5V",
         "+12V",
+        "5V_USB",
     }
 )
+
+# 锂电保护回路负端 BAT_N 绝对不可视为全板大 GND 忽略，须始终保持拓扑受影响边界可见
+EXCLUDED_FROM_GLOBAL_POWER: frozenset[str] = frozenset({"BAT_N"})
+
+MECHANICAL_DESIGNATOR_PREFIXES: tuple[str, ...] = ("J", "SW", "H", "USB", "CON", "KEY")
+
+
+def is_global_power_net(
+    net_name: str,
+    global_power_nets: frozenset[str] = DEFAULT_GLOBAL_POWER_NETS,
+) -> bool:
+    """判定指定网络是否属于全局供电/大面积地网（显式排除电池保护负端 BAT_N）。"""
+    up = net_name.strip().upper()
+    if up in EXCLUDED_FROM_GLOBAL_POWER:
+        return False
+    return up in global_power_nets
 
 
 def _comp_node(designator: str) -> tuple[str, str]:
@@ -108,7 +129,7 @@ def compute_impact_subgraph(
 
     graph = build_connectivity_graph(project)
     ignored_nets_in_project = sorted(
-        {n for n in project.nets if ignore_power_nets and n.upper() in global_power_nets}
+        {n for n in project.nets if ignore_power_nets and is_global_power_net(n, global_power_nets)}
     )
     ignored_upper = {n.upper() for n in ignored_nets_in_project}
 
@@ -284,3 +305,127 @@ def verify_constraint_locks(
             )
 
     return violations
+
+
+def suggest_constraint_locks(
+    project: ProjectModel,
+    impact: ImpactAnalysis,
+    lock_untouched: bool = True,
+) -> ConstraintLock:
+    """根据影响子图与封装位号特征自动生成物理边界及安全区约束锁配置。"""
+    locked: set[str] = set()
+    pcb_des = {c.designator for c in project.pcb_components}
+    for des in pcb_des:
+        up = des.upper()
+        if any(up.startswith(pfx) and (len(up) == len(pfx) or up[len(pfx) :].isdigit()) for pfx in MECHANICAL_DESIGNATOR_PREFIXES):
+            locked.add(des)
+        elif up.startswith(("USB", "CON", "KEY")):
+            locked.add(des)
+    if lock_untouched:
+        locked.update(des for des in impact.untouched_designators if des in pcb_des)
+    return ConstraintLock(
+        lock_board_outline=True,
+        locked_designators=sorted(locked),
+        tolerance_mil=0.001,
+    )
+
+
+def audit_bom_and_supply_chain(project: ProjectModel) -> BomAuditReport:
+    """分析工程原理图物料的立创料号覆盖率、基础库/扩展库占比与 SMT 换料费优化潜力。"""
+    real_parts = [c for c in project.sch_components if not c.is_power_or_port and c.designator]
+    grouped: dict[tuple[str, str, str, str, str], list[str]] = {}
+    basic_refs = 0
+    extended_refs = 0
+    unlinked_refs = 0
+
+    for comp in real_parts:
+        lcsc = (comp.lcsc_part or "").strip()
+        p_cls = (comp.jlcpcb_part_class or "").strip() or "Unknown"
+        if not lcsc:
+            unlinked_refs += 1
+        if p_cls.lower() == "basic part":
+            basic_refs += 1
+            norm_cls = "Basic Part"
+        elif p_cls.lower() == "extended part":
+            extended_refs += 1
+            norm_cls = "Extended Part"
+        else:
+            norm_cls = p_cls
+
+        key = (
+            lcsc,
+            comp.manufacturer_part or comp.name or "",
+            comp.value or "",
+            comp.footprint_name or "",
+            norm_cls,
+        )
+        grouped.setdefault(key, []).append(comp.designator or "")
+
+    groups: list[BomAuditGroup] = []
+    unique_basic = 0
+    unique_extended = 0
+    total_ext_fee = 0.0
+    suggestions: list[str] = []
+
+    for (lcsc, mfr_part, val, fp, norm_cls), refs in sorted(
+        grouped.items(),
+        key=lambda item: (0 if item[0][4] == "Extended Part" else 1, -len(item[1]), item[0][0]),
+    ):
+        fee = 20.0 if norm_cls == "Extended Part" else 0.0
+        hint = None
+        sorted_refs = sorted(refs)
+        refs_label = (
+            f"{sorted_refs[0]}..{sorted_refs[-1]} (共{len(sorted_refs)}颗)"
+            if len(sorted_refs) > 6
+            else ", ".join(sorted_refs)
+        )
+        is_rc = all(r.upper().startswith(("R", "C")) and not r.upper().startswith(("CON", "CN")) for r in sorted_refs)
+        if norm_cls == "Basic Part":
+            unique_basic += 1
+        elif norm_cls == "Extended Part":
+            unique_extended += 1
+            total_ext_fee += fee
+            if is_rc and any(token in fp.upper() or token in (val or "").upper() for token in ("0402", "0603", "0805", "R0", "C0")):
+                hint = "常规阻容属于扩展库，优先替换为同封装立创基础库可立省 ¥20 换料费。"
+                suggestions.append(
+                    f"器件 {refs_label} ({lcsc or mfr_part}, {val or '-'}) 为扩展库常规阻容，建议替换为立创基础库同规格料号（省 ¥20/种）。"
+                )
+            elif len(sorted_refs) >= 10:
+                hint = "高频重复扩展库料号，若量产建议评估基础库同封装替代料。"
+                suggestions.append(
+                    f"大批量器件 {refs_label} ({lcsc or mfr_part}) 当前为扩展库，若存在基础库替代可省 ¥20/种换料费。"
+                )
+        if not lcsc:
+            suggestions.append(f"器件 {refs_label} ({val or mfr_part}) 尚未绑定立创 C 编号，SMT 下单前需补齐匹配。")
+
+        groups.append(
+            BomAuditGroup(
+                lcsc_part=lcsc or None,
+                manufacturer_part=mfr_part or None,
+                value=val or None,
+                footprint_name=fp or None,
+                jlcpcb_part_class=norm_cls,
+                designators=sorted(refs),
+                quantity=len(refs),
+                extended_fee_rmb=fee,
+                optimization_hint=hint,
+            )
+        )
+
+    if unique_extended > 0 and not suggestions:
+        suggestions.append(f"当前共 {unique_extended} 种唯一扩展库料号（接插件/IC 等），预计 SMT 扩展换料费约 ¥{total_ext_fee:.0f}。")
+    if unlinked_refs == 0 and total_ext_fee == 0:
+        suggestions.append("全板 100% 为立创基础库且均绑定 C 编号，SMT 换料费为 ¥0。")
+
+    return BomAuditReport(
+        total_parts=len(real_parts),
+        unique_parts=len(groups),
+        basic_part_refs=basic_refs,
+        extended_part_refs=extended_refs,
+        unlinked_part_refs=unlinked_refs,
+        unique_basic_parts=unique_basic,
+        unique_extended_parts=unique_extended,
+        estimated_extended_fee_rmb=round(total_ext_fee, 2),
+        groups=groups,
+        suggestions=suggestions,
+    )

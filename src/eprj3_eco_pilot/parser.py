@@ -81,9 +81,9 @@ def serialize_record(record: Eprj3Record) -> str:
 
 
 def parse_container_file(path: Path) -> list[Eprj3Document]:
-    """解析 `.esch2` / `.epcb2` / `.epan2` 容器文件中的所有文档段。"""
+    """解析 `.esch2` / `.epcb2` / `.epan2` 容器文件中的所有文档段（兼容 CRLF 与 LF）。"""
     raw_text = path.read_bytes().decode("utf-8")
-    lines = raw_text.split("\n")
+    lines = [line.rstrip("\r") for line in raw_text.split("\n")]
     if lines and lines[-1] == "":
         lines = lines[:-1]
 
@@ -142,15 +142,38 @@ def _group_attrs_by_parent(records: list[Eprj3Record]) -> dict[str, dict[str, Ep
     return grouped
 
 
+def _collect_device_metadata(docs: list[Eprj3Document]) -> dict[str, dict[str, Any]]:
+    """收集容器内嵌入式 DEVICE 文档的 META.attributes，用于展开组件占位符与立创编号。"""
+    meta_by_uuid: dict[str, dict[str, Any]] = {}
+    for doc in docs:
+        if doc.doc_type != "DEVICE" or not doc.uuid:
+            continue
+        for rec in doc.records:
+            if rec.type == "META" and isinstance(rec.body, dict):
+                attrs = rec.body.get("attributes")
+                if isinstance(attrs, dict):
+                    meta_by_uuid[doc.uuid] = attrs
+                    break
+    return meta_by_uuid
+
+
+def _clean_attr_val(raw: Any) -> str | None:
+    if raw in (None, ""):
+        return None
+    text = str(raw).strip()
+    return text or None
+
+
 def _extract_sch_data(
     esch_path: Path,
 ) -> tuple[list[SchComponent], set[str]]:
-    """从单个 `.esch2` 文件提取原理图器件列表与导线网络集合。"""
+    """从单个 `.esch2` 文件提取原理图器件列表（含立创料号/基础库展开）与导线网络集合。"""
     docs = parse_container_file(esch_path)
     main_doc = _find_main_document(docs, "SCH_PAGE")
     if main_doc is None:
         return [], set()
 
+    device_meta_map = _collect_device_metadata(docs)
     attrs_by_parent = _group_attrs_by_parent(main_doc.records)
     components: list[SchComponent] = []
     nets: set[str] = set()
@@ -162,40 +185,54 @@ def _extract_sch_data(
             inner_attrs = body.get("attrs", {}) if isinstance(body.get("attrs"), dict) else {}
             dev_info = _parse_json_dict(inner_attrs.get("DeviceName"))
 
-            designator_rec = comp_attrs.get("Designator")
-            designator = str(designator_rec.body["value"]) if (designator_rec and designator_rec.body.get("value")) else None
-
-            global_net_rec = comp_attrs.get("Global Net Name")
-            global_net_name = (
-                str(global_net_rec.body["value"])
-                if (global_net_rec and global_net_rec.body.get("value"))
-                else None
-            )
-
-            dev_title = str(dev_info["name"]) if dev_info.get("name") else None
-            # 过滤图框组件（无位号、无网络标识、且型号为图框）
-            is_power_or_port = inner_attrs.get("DeviceName") is None and global_net_name is not None
-            if not designator and not is_power_or_port:
-                if dev_title and dev_title.startswith("Drawing-Symbol"):
-                    continue
-                if not dev_title:
-                    continue
-
-            name_rec = comp_attrs.get("Name")
-            name_val = (
-                str(name_rec.body["value"])
-                if (name_rec and name_rec.body.get("value") not in (None, ""))
-                else dev_title
-            )
-            value_rec = comp_attrs.get("Value")
-            val_str = (
-                str(value_rec.body["value"])
-                if (value_rec and value_rec.body.get("value") not in (None, ""))
-                else name_val
-            )
-
             dev_uuid_rec = comp_attrs.get("Device")
             sym_uuid_rec = comp_attrs.get("Symbol")
+            device_uuid = (
+                str(dev_uuid_rec.body.get("value"))
+                if dev_uuid_rec and dev_uuid_rec.body.get("value")
+                else dev_info.get("uuid")
+            )
+            dev_meta = device_meta_map.get(str(device_uuid or ""), {})
+
+            def pick_attr(key: str) -> str | None:
+                a_rec = comp_attrs.get(key)
+                if a_rec is not None:
+                    v = _clean_attr_val(a_rec.body.get("value"))
+                    if v is not None:
+                        return v
+                return _clean_attr_val(dev_meta.get(key))
+
+            designator = pick_attr("Designator")
+            global_net_name = pick_attr("Global Net Name")
+            dev_title = str(dev_info["name"]) if dev_info.get("name") else None
+
+            # NetFlag / NetPort 等无有效位号且携带全局网络名的特殊符号归为电源/端口
+            is_power_or_port = (not designator or designator.startswith("$")) and global_net_name is not None
+            if not designator and not is_power_or_port:
+                # 兼容 NetPort：其 Symbol/Name 常见为 NetPort-* 且 partId 为空或标题框
+                if dev_title and dev_title.startswith("Drawing-Symbol"):
+                    continue
+                if not dev_title and not pick_attr("Supplier Part"):
+                    continue
+
+            manufacturer_part = pick_attr("Manufacturer Part")
+            raw_value = pick_attr("Value")
+            raw_name = pick_attr("Name")
+            lcsc_part = pick_attr("Supplier Part")
+            manufacturer = pick_attr("Manufacturer")
+            jlcpcb_part_class = pick_attr("JLCPCB Part Class")
+            footprint_name = pick_attr("Supplier Footprint") or pick_attr("Footprint")
+            description = pick_attr("Description")
+
+            def expand_placeholder(val: str | None) -> str | None:
+                if val == "={Value}":
+                    return raw_value or manufacturer_part or dev_title
+                if val == "={Manufacturer Part}":
+                    return manufacturer_part or raw_value or dev_title
+                return val
+
+            name_val = expand_placeholder(raw_name) or raw_value or manufacturer_part or dev_title
+            val_str = expand_placeholder(raw_value) or name_val
 
             if global_net_name:
                 nets.add(global_net_name)
@@ -206,11 +243,13 @@ def _extract_sch_data(
                     designator=designator,
                     name=name_val,
                     value=val_str,
-                    device_uuid=(
-                        str(dev_uuid_rec.body.get("value"))
-                        if dev_uuid_rec and dev_uuid_rec.body.get("value")
-                        else dev_info.get("uuid")
-                    ),
+                    lcsc_part=lcsc_part,
+                    manufacturer=manufacturer,
+                    manufacturer_part=manufacturer_part,
+                    footprint_name=footprint_name,
+                    jlcpcb_part_class=jlcpcb_part_class,
+                    description=description,
+                    device_uuid=device_uuid,
                     symbol_uuid=(
                         str(sym_uuid_rec.body.get("value"))
                         if sym_uuid_rec and sym_uuid_rec.body.get("value")
@@ -425,13 +464,69 @@ def load_project(project_dir: Path) -> ProjectModel:
     )
 
 
-def update_component_attr_in_sch(
-    project_dir: Path,
-    designator: str,
+def _set_or_insert_comp_attr(
+    main_doc: Eprj3Document,
+    target_comp_id: str,
+    attr_map: dict[str, Eprj3Record],
     attr_key: str,
     new_value: str,
+) -> None:
+    """在内存文档中更新或插入单条器件 ATTR，并保持相邻 ticket/zIndex 合法。"""
+    existing_attr = attr_map.get(attr_key)
+    if existing_attr is not None:
+        existing_attr.body["value"] = new_value
+        existing_attr.raw_line = None
+        return
+
+    max_ticket = max((r.ticket for r in main_doc.records if r.ticket is not None), default=1)
+    comp_attr_recs = [
+        (idx, r)
+        for idx, r in enumerate(main_doc.records)
+        if r.type == "ATTR" and r.body.get("parentId") == target_comp_id
+    ]
+    max_z = max(
+        (int(r.body["zIndex"]) for _, r in comp_attr_recs if r.body.get("zIndex") is not None),
+        default=10,
+    )
+    insert_pos = comp_attr_recs[-1][0] + 1 if comp_attr_recs else len(main_doc.records)
+    new_attr = Eprj3Record(
+        type="ATTR",
+        ticket=max_ticket + 1,
+        id=secrets.token_hex(8),
+        body={
+            "x": None,
+            "y": None,
+            "rotation": None,
+            "color": None,
+            "fontFamily": None,
+            "fontSize": None,
+            "fontWeight": None,
+            "italic": None,
+            "underline": None,
+            "align": None,
+            "value": new_value,
+            "keyVisible": None,
+            "valueVisible": False,
+            "key": attr_key,
+            "fillColor": None,
+            "parentId": target_comp_id,
+            "zIndex": max_z + 1,
+            "yAxisDirection": "up",
+        },
+        body_is_empty=False,
+        raw_line=None,
+        has_trailing_pipe=True,
+    )
+    main_doc.records.insert(insert_pos, new_attr)
+    attr_map[attr_key] = new_attr
+
+
+def update_component_attrs_in_sch(
+    project_dir: Path,
+    designator: str,
+    updates: dict[str, str],
 ) -> list[Path]:
-    """原地修改原理图中指定器件的属性值，不触碰其他器件或嵌入式库文档。"""
+    """原地原子更新原理图中指定器件的多项属性，同时同步对应嵌入 DEVICE 元数据中缺失条目。"""
     root = project_dir.resolve()
     sch_files = sorted(root.rglob("*.esch2"))
     modified_files: list[Path] = []
@@ -454,52 +549,9 @@ def update_component_attr_in_sch(
         if target_comp_id is None:
             continue
 
-        existing_attr = attrs_by_parent.get(target_comp_id, {}).get(attr_key)
-        if existing_attr is not None:
-            existing_attr.body["value"] = new_value
-            existing_attr.raw_line = None
-        else:
-            # 在该器件最后一条 ATTR 之后追加新属性记录，并确保 ticket 与 zIndex 合法唯一
-            max_ticket = max((r.ticket for r in main_doc.records if r.ticket is not None), default=1)
-            comp_attr_recs = [
-                (idx, r)
-                for idx, r in enumerate(main_doc.records)
-                if r.type == "ATTR" and r.body.get("parentId") == target_comp_id
-            ]
-            max_z = max(
-                (int(r.body["zIndex"]) for _, r in comp_attr_recs if r.body.get("zIndex") is not None),
-                default=10,
-            )
-            insert_pos = comp_attr_recs[-1][0] + 1 if comp_attr_recs else len(main_doc.records)
-            new_attr = Eprj3Record(
-                type="ATTR",
-                ticket=max_ticket + 1,
-                id=secrets.token_hex(8),
-                body={
-                    "x": None,
-                    "y": None,
-                    "rotation": None,
-                    "color": None,
-                    "fontFamily": None,
-                    "fontSize": None,
-                    "fontWeight": None,
-                    "italic": None,
-                    "underline": None,
-                    "align": None,
-                    "value": new_value,
-                    "keyVisible": None,
-                    "valueVisible": False,
-                    "key": attr_key,
-                    "fillColor": None,
-                    "parentId": target_comp_id,
-                    "zIndex": max_z + 1,
-                    "yAxisDirection": "up",
-                },
-                body_is_empty=False,
-                raw_line=None,
-                has_trailing_pipe=True,
-            )
-            main_doc.records.insert(insert_pos, new_attr)
+        comp_attr_map = attrs_by_parent.setdefault(target_comp_id, {})
+        for key, val in updates.items():
+            _set_or_insert_comp_attr(main_doc, target_comp_id, comp_attr_map, key, val)
 
         serialized = serialize_container_documents(docs)
         sf.write_bytes(serialized.encode("utf-8"))
@@ -508,3 +560,111 @@ def update_component_attr_in_sch(
     if not modified_files:
         raise KeyError(f"在工程原理图中未找到器件位号: {designator}")
     return modified_files
+
+
+def update_component_attr_in_sch(
+    project_dir: Path,
+    designator: str,
+    attr_key: str,
+    new_value: str,
+) -> list[Path]:
+    """原地修改原理图中指定器件的单条属性值（向后兼容接口）。"""
+    return update_component_attrs_in_sch(project_dir, designator, {attr_key: new_value})
+
+
+def move_pcb_component(
+    project_dir: Path,
+    designator: str,
+    dx_mil: float,
+    dy_mil: float,
+    d_angle: float = 0.0,
+) -> list[Path]:
+    """在 `.epcb2` 中按增量位移指定位号封装（主要用于危险越界变更演示与回滚验证）。"""
+    root = project_dir.resolve()
+    pcb_files = sorted(root.rglob("*.epcb2"))
+    modified: list[Path] = []
+
+    for pf in pcb_files:
+        docs = parse_container_file(pf)
+        main_doc = _find_main_document(docs, "PCB")
+        if main_doc is None:
+            continue
+
+        attrs_by_parent = _group_attrs_by_parent(main_doc.records)
+        hit = False
+        for rec in main_doc.records:
+            if rec.type != "COMPONENT" or not rec.id:
+                continue
+            des_rec = attrs_by_parent.get(rec.id, {}).get("Designator")
+            cur_des = str(des_rec.body.get("value")) if des_rec and des_rec.body.get("value") else None
+            if cur_des == designator:
+                rec.body["x"] = round(float(rec.body.get("x", 0.0)) + dx_mil, 4)
+                rec.body["y"] = round(float(rec.body.get("y", 0.0)) + dy_mil, 4)
+                if abs(d_angle) > 1e-6:
+                    rec.body["angle"] = round((float(rec.body.get("angle", 0.0)) + d_angle) % 360.0, 4)
+                rec.raw_line = None
+                hit = True
+                break
+
+        if hit:
+            pf.write_bytes(serialize_container_documents(docs).encode("utf-8"))
+            modified.append(pf)
+
+    if not modified:
+        raise KeyError(f"在工程 PCB 中未找到器件位号: {designator}")
+    return modified
+
+
+def resize_board_outline(
+    project_dir: Path,
+    delta_w_mil: float,
+    delta_h_mil: float = 0.0,
+) -> list[Path]:
+    """在 `.epcb2` 中调整板框轮廓尺寸（主要用于板框破坏越界检验与自动回滚测试）。"""
+    root = project_dir.resolve()
+    pcb_files = sorted(root.rglob("*.epcb2"))
+    modified: list[Path] = []
+
+    for pf in pcb_files:
+        docs = parse_container_file(pf)
+        main_doc = _find_main_document(docs, "PCB")
+        if main_doc is None:
+            continue
+
+        hit = False
+        for rec in main_doc.records:
+            if rec.type != "POLY":
+                continue
+            if rec.body.get("polyType") != "BOARD_OUTLINE" and rec.body.get("layerId") != 11:
+                continue
+            path = list(rec.body.get("path", []))
+            if len(path) >= 5 and path[0] == "R" and isinstance(path[3], (int, float)):
+                path[3] = round(max(100.0, float(path[3]) + delta_w_mil), 4)
+                path[4] = round(max(100.0, float(path[4]) + delta_h_mil), 4)
+                rec.body["path"] = path
+                rec.raw_line = None
+                hit = True
+                break
+            elif len(path) >= 2 and isinstance(path[0], (int, float)):
+                # 多边形路径点列 [x0, y0, ...]：整体拉伸最大 X / Y
+                xs = [float(path[i]) for i in range(0, len(path), 2) if isinstance(path[i], (int, float))]
+                ys = [float(path[i + 1]) for i in range(0, len(path) - 1, 2) if isinstance(path[i + 1], (int, float))]
+                max_x = max(xs) if xs else 0.0
+                max_y = max(ys) if ys else 0.0
+                for i in range(0, len(path) - 1, 2):
+                    if isinstance(path[i], (int, float)) and abs(float(path[i]) - max_x) < 1e-3:
+                        path[i] = round(float(path[i]) + delta_w_mil, 4)
+                    if isinstance(path[i + 1], (int, float)) and abs(float(path[i + 1]) - max_y) < 1e-3:
+                        path[i + 1] = round(float(path[i + 1]) + delta_h_mil, 4)
+                rec.body["path"] = path
+                rec.raw_line = None
+                hit = True
+                break
+
+        if hit:
+            pf.write_bytes(serialize_container_documents(docs).encode("utf-8"))
+            modified.append(pf)
+
+    if not modified:
+        raise KeyError("在工程 PCB 中未找到 BOARD_OUTLINE 记录")
+    return modified

@@ -36,6 +36,12 @@ class SchComponent(BaseModel):
     designator: str | None = None
     name: str | None = None
     value: str | None = None
+    lcsc_part: str | None = None
+    manufacturer: str | None = None
+    manufacturer_part: str | None = None
+    footprint_name: str | None = None
+    jlcpcb_part_class: str | None = None
+    description: str | None = None
     device_uuid: str | None = None
     symbol_uuid: str | None = None
     x: float = 0.0
@@ -189,3 +195,32 @@ class EcoDiffReport(BaseModel):
     board_outline_changed: bool = False
     lock_violations: list[LockViolation] = Field(default_factory=list)
     passed_regression: bool = True
+
+
+class BomAuditGroup(BaseModel):
+    """按立创料号/规格聚合的 BOM 物料组。"""
+
+    lcsc_part: str | None = None
+    manufacturer_part: str | None = None
+    value: str | None = None
+    footprint_name: str | None = None
+    jlcpcb_part_class: str = "Unknown"
+    designators: list[str] = Field(default_factory=list)
+    quantity: int = 0
+    extended_fee_rmb: float = 0.0
+    optimization_hint: str | None = None
+
+
+class BomAuditReport(BaseModel):
+    """立创 SMT 基础库/扩展库与 BOM 成本审计报告。"""
+
+    total_parts: int = 0
+    unique_parts: int = 0
+    basic_part_refs: int = 0
+    extended_part_refs: int = 0
+    unlinked_part_refs: int = 0
+    unique_basic_parts: int = 0
+    unique_extended_parts: int = 0
+    estimated_extended_fee_rmb: float = 0.0
+    groups: list[BomAuditGroup] = Field(default_factory=list)
+    suggestions: list[str] = Field(default_factory=list)

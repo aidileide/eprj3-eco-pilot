@@ -13,8 +13,10 @@ build/
 .env
 .env.*
 
-# 事务快照与运行日志
+# 事务快照、运行输出与工作台缓存
 .eco_snapshots/
+runs/
+.studio_work/
 *.log
 
 # 系统临时文件

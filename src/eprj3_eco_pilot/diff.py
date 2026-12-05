@@ -39,7 +39,15 @@ def compute_eco_diff(
         sa = after_sch.get(des)
         if sb and sa:
             sch_changes: dict[str, tuple[str | None, str | None]] = {}
-            for field in ("name", "value", "device_uuid", "symbol_uuid"):
+            for field in (
+                "name",
+                "value",
+                "lcsc_part",
+                "manufacturer_part",
+                "jlcpcb_part_class",
+                "device_uuid",
+                "symbol_uuid",
+            ):
                 vb = getattr(sb, field)
                 va = getattr(sa, field)
                 if vb != va:
@@ -132,6 +140,18 @@ def render_eco_diff_markdown(report: EcoDiffReport) -> str:
         "",
     ]
 
+    field_labels = {
+        "name": "显示名称 (Name)",
+        "value": "电气规格 (Value)",
+        "lcsc_part": "立创料号 (LCSC)",
+        "manufacturer_part": "厂家型号 (MFR Part)",
+        "jlcpcb_part_class": "立创库别 (Basic/Extended)",
+        "device_uuid": "设备 UUID",
+        "symbol_uuid": "符号 UUID",
+        "footprint": "PCB 封装",
+        "device_name": "器件名称",
+    }
+
     if report.modified_components:
         lines.extend(
             [
@@ -141,7 +161,8 @@ def render_eco_diff_markdown(report: EcoDiffReport) -> str:
         )
         for mc in report.modified_components:
             for field, (vb, va) in mc.changes.items():
-                lines.append(f"| `{mc.designator}` | {mc.scope} | `{field}` | `{vb}` | `{va}` |")
+                label = field_labels.get(field, f"`{field}`")
+                lines.append(f"| `{mc.designator}` | {mc.scope} | {label} | `{vb}` | `{va}` |")
     else:
         lines.append("_无器件属性变更。_")
 
