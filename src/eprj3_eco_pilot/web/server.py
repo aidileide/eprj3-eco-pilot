@@ -164,7 +164,7 @@ def create_app(
         doctor_info: dict[str, Any] | None = None
         if exe is not None:
             try:
-                doctor_info = LcedaCliBridge(executable=exe, timeout_sec=6.0).doctor()
+                doctor_info = LcedaCliBridge(executable=exe).doctor()
             except Exception as exc:
                 doctor_info = {"error": str(exc)}
         return {
@@ -406,7 +406,7 @@ def create_app(
     @app.post("/api/eda/activate")
     def api_eda_activate() -> dict[str, Any]:
         try:
-            bridge = LcedaCliBridge(timeout_sec=10.0)
+            bridge = LcedaCliBridge()
             res = bridge.activate()
             return {"ok": True, "result": res}
         except (FileNotFoundError, LcedaCliError) as exc:
