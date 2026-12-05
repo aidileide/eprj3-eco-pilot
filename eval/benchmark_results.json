@@ -1,7 +1,12 @@
 {
-  "generated_at": "2026-12-05 12:42:59",
-  "total_cases": 3,
+  "generated_at": "2026-12-05 13:26:04",
+  "total_cases": 4,
   "cases": [
+    {
+      "case_id": "case0-tapeout-rescue-autoheal",
+      "title": "Case 0 (旗舰): 投产前电路排雷 + SMT 基础库省钱自愈闭环",
+      "expected_status": "PASSED"
+    },
     {
       "case_id": "case1-breath555-charge-eco",
       "title": "Case 1: BREATH-555 恒流充电阻值受控 ECO + 桌面客户端实时闭环",
@@ -26,30 +31,49 @@
       "env_key": "-",
       "status": "EVALUATED",
       "reason": "全用例实测完成",
-      "passed_cases": 3,
-      "total_cases": 3,
+      "passed_cases": 4,
+      "total_cases": 4,
       "pass_rate": 1.0,
-      "avg_duration_ms": 9928,
+      "avg_duration_ms": 9155,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "case_details": [
+        {
+          "case_id": "case0-tapeout-rescue-autoheal",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 27,
+          "health_after": 100,
+          "smt_savings_rmb": 80.0,
+          "rollback_verified": false,
+          "duration_ms": 8140,
+          "format_lenient_passed": true,
+          "locked_count": 40
+        },
         {
           "case_id": "case1-breath555-charge-eco",
           "expected_status": "PASSED",
           "actual_status": "PASSED",
           "matched": true,
+          "health_before": 100,
+          "health_after": 100,
+          "smt_savings_rmb": 0.0,
           "rollback_verified": false,
-          "duration_ms": 7862,
+          "duration_ms": 7053,
           "format_lenient_passed": true,
-          "locked_count": 38
+          "locked_count": 40
         },
         {
           "case_id": "case2-breath555-unsafe-rollback",
           "expected_status": "ROLLED_BACK",
           "actual_status": "ROLLED_BACK",
           "matched": true,
+          "health_before": 100,
+          "health_after": 100,
+          "smt_savings_rmb": 0.0,
           "rollback_verified": true,
-          "duration_ms": 7575,
+          "duration_ms": 7458,
           "format_lenient_passed": true,
           "locked_count": 38
         },
@@ -58,8 +82,11 @@
           "expected_status": "PASSED",
           "actual_status": "PASSED",
           "matched": true,
+          "health_before": 95,
+          "health_after": 95,
+          "smt_savings_rmb": 0.0,
           "rollback_verified": false,
-          "duration_ms": 14349,
+          "duration_ms": 13971,
           "format_lenient_passed": true,
           "locked_count": 300
         }
@@ -73,7 +100,7 @@
       "status": "SKIPPED",
       "reason": "未设置环境变量 OPENAI_API_KEY",
       "passed_cases": 0,
-      "total_cases": 3,
+      "total_cases": 4,
       "avg_duration_ms": null,
       "case_details": []
     },
@@ -85,7 +112,7 @@
       "status": "SKIPPED",
       "reason": "未设置环境变量 ANTHROPIC_API_KEY",
       "passed_cases": 0,
-      "total_cases": 3,
+      "total_cases": 4,
       "avg_duration_ms": null,
       "case_details": []
     },
@@ -97,7 +124,7 @@
       "status": "SKIPPED",
       "reason": "未设置环境变量 GEMINI_API_KEY",
       "passed_cases": 0,
-      "total_cases": 3,
+      "total_cases": 4,
       "avg_duration_ms": null,
       "case_details": []
     },
@@ -109,7 +136,7 @@
       "status": "SKIPPED",
       "reason": "未设置环境变量 DEEPSEEK_API_KEY",
       "passed_cases": 0,
-      "total_cases": 3,
+      "total_cases": 4,
       "avg_duration_ms": null,
       "case_details": []
     },
@@ -121,7 +148,7 @@
       "status": "SKIPPED",
       "reason": "未设置环境变量 DASHSCOPE_API_KEY",
       "passed_cases": 0,
-      "total_cases": 3,
+      "total_cases": 4,
       "avg_duration_ms": null,
       "case_details": []
     },
@@ -133,7 +160,7 @@
       "status": "SKIPPED",
       "reason": "未设置环境变量 ZHIPUAI_API_KEY",
       "passed_cases": 0,
-      "total_cases": 3,
+      "total_cases": 4,
       "avg_duration_ms": null,
       "case_details": []
     },
@@ -145,7 +172,7 @@
       "status": "SKIPPED",
       "reason": "未设置环境变量 MOONSHOT_API_KEY",
       "passed_cases": 0,
-      "total_cases": 3,
+      "total_cases": 4,
       "avg_duration_ms": null,
       "case_details": []
     },
@@ -157,7 +184,7 @@
       "status": "SKIPPED",
       "reason": "未设置环境变量 ARK_API_KEY",
       "passed_cases": 0,
-      "total_cases": 3,
+      "total_cases": 4,
       "avg_duration_ms": null,
       "case_details": []
     },
@@ -169,7 +196,7 @@
       "status": "SKIPPED",
       "reason": "未设置环境变量 MINIMAX_API_KEY",
       "passed_cases": 0,
-      "total_cases": 3,
+      "total_cases": 4,
       "avg_duration_ms": null,
       "case_details": []
     },
@@ -181,7 +208,7 @@
       "status": "SKIPPED",
       "reason": "未设置环境变量 SPARK_API_KEY",
       "passed_cases": 0,
-      "total_cases": 3,
+      "total_cases": 4,
       "avg_duration_ms": null,
       "case_details": []
     },
@@ -193,7 +220,7 @@
       "status": "SKIPPED",
       "reason": "未设置环境变量 SILICONFLOW_API_KEY",
       "passed_cases": 0,
-      "total_cases": 3,
+      "total_cases": 4,
       "avg_duration_ms": null,
       "case_details": []
     },
@@ -205,7 +232,7 @@
       "status": "SKIPPED",
       "reason": "本地端点 http://127.0.0.1:11434/v1 未启动",
       "passed_cases": 0,
-      "total_cases": 3,
+      "total_cases": 4,
       "avg_duration_ms": null,
       "case_details": []
     }
