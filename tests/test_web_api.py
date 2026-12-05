@@ -1,4 +1,4 @@
-"""EPRJ3-ECO-Pilot Studio v2.3 FastAPI 路由、官方查看器归档与 SSE 实时推送集成测试。"""
+"""EPRJ3-ECO-Pilot Studio v2.4 FastAPI 路由、官方查看器归档与 SSE 实时推送集成测试。"""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def test_web_studio_v22_viewer_five_boards_and_local_inspect(tmp_path: Path) -> 
     res_health = client.get("/api/health")
     assert res_health.status_code == 200
     health_data = res_health.json()
-    assert health_data["version"] == "2.3.0"
+    assert health_data["version"] == "2.4.0"
     assert health_data["cases_count"] == 5
     assert health_data["viewer_available"] is True
     if health_data["lceda_available"]:
