@@ -177,8 +177,13 @@ class EcoPlannerAgent:
         bom_report: BomAuditReport,
         signoff_before: SignoffReport | None = None,
     ) -> EcoPlan:
-        """调用 UnifiedLLMClient（12 家 OpenAI-compatible 厂商之一）规划 JSON 动作方案。"""
-        client = UnifiedLLMClient(provider_id=request.provider, model=request.model)
+        """调用 UnifiedLLMClient（OpenAI-compatible 厂商或自定义兼容端点）规划 JSON 动作方案。"""
+        client = UnifiedLLMClient(
+            provider_id=request.provider,
+            model=request.model,
+            api_key=request.api_key,
+            base_url=request.base_url,
+        )
         affected_and_signoff = set(impact.affected_designators)
         if signoff_before is not None:
             for f in signoff_before.findings:

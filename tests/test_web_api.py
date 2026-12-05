@@ -36,21 +36,30 @@ def test_web_studio_overview_impact_and_cases(tmp_path: Path) -> None:
         "case3-4layer-294part-audit",
     ]
 
-    # 校验 Case 1 (40 器件 555) 板框 Y-up 换算结果
+    # 校验 Case 1 (40 器件 555) 板框 Y-up 换算与真实物理封装几何
     ov1 = client.get("/api/project/overview?case_id=case1-breath555-charge-eco").json()
     assert ov1["sch_parts_count"] == 40
     assert ov1["pcb_parts_count"] == 40
     assert ov1["bounds"]["y_min"] == 0.0
     assert ov1["bounds"]["y_max"] == 1260.0
     assert ov1["bounds"]["width"] == 2677.0
+    rd1 = ov1["render_data"]
+    assert len(rd1["footprints"]) >= 10
+    assert sum(len(fp["pads"]) for fp in rd1["footprints"].values()) > 50
+    assert any(s["text"] == "BREATH-555" for s in rd1["strings"])
+    assert len(rd1["tracks_detailed"].get("1", [])) >= 100
 
-    # 校验 Case 3 (294 器件 4 层板) 大板坐标及 BOM
+    # 校验 Case 3 (294 器件 4 层板) 大板坐标、BOM 与 4 层真实几何
     ov3 = client.get("/api/project/overview?case_id=case3-4layer-294part-audit").json()
     assert ov3["sch_parts_count"] == 294
     assert ov3["pcb_parts_count"] == 301
     assert ov3["bounds"]["y_min"] == -1950.0
     assert ov3["bounds"]["y_max"] == 0.0
     assert ov3["bom"]["extended_part_refs"] == 264
+    rd3 = ov3["render_data"]
+    assert len(rd3["footprints"]) >= 12
+    assert len(rd3["component_fp_uuids"]) >= 290
+    assert sum(len(v) for v in rd3["tracks_detailed"].values()) == 2475
 
     # 实时影响子图重计算接口
     imp = client.get("/api/project/impact?case_id=case3-4layer-294part-audit&targets=R1&hops=1").json()

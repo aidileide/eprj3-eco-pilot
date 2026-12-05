@@ -25,6 +25,7 @@ from eprj3_eco_pilot.llm_client import BUILTIN_PROVIDERS, UnifiedLLMClient
 from eprj3_eco_pilot.models import ProjectModel
 from eprj3_eco_pilot.parser import load_project
 from eprj3_eco_pilot.signoff import run_hardware_signoff
+from eprj3_eco_pilot.web.pcb_geometry import extract_pcb_render_data
 
 STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -40,6 +41,8 @@ class EcoRunPayload(BaseModel):
     hops: int = 1
     provider: str = "deterministic"
     model: str | None = None
+    custom_api_key: str | None = None
+    custom_base_url: str | None = None
     live_eda: bool = False
     keep_window_open: bool = True
     lock_board_outline: bool = True
@@ -121,12 +124,13 @@ def create_app(
     benchmark_json_path: Path | None = None,
 ) -> FastAPI:
     """构建配置完整的 EPRJ3-ECO-Pilot v2.0 Web Studio 应用。"""
-    app = FastAPI(title="EPRJ3-ECO-Pilot Studio v2.0", version="2.0.0")
+    app = FastAPI(title="EPRJ3-ECO-Pilot Studio v2.1", version="2.1.0")
     ex_dir = (examples_dir or (REPO_ROOT / "examples")).resolve()
     studio_work = (work_root or (REPO_ROOT / "runs" / "studio")).resolve()
     bench_path = (benchmark_json_path or (REPO_ROOT / "eval" / "benchmark_results.json")).resolve()
 
     project_cache: dict[str, ProjectModel] = {}
+    render_cache: dict[str, dict[str, Any]] = {}
 
     def _get_cases_map() -> dict[str, CaseSpec]:
         return {c.case_id: c for c in discover_cases(ex_dir)}
@@ -170,7 +174,7 @@ def create_app(
                 doctor_info = {"error": str(exc)}
         return {
             "ok": True,
-            "version": "2.0.0",
+            "version": "2.1.0",
             "lceda_available": exe is not None,
             "lceda_executable": str(exe) if exe else None,
             "lceda_doctor": doctor_info,
@@ -259,6 +263,9 @@ def create_app(
 
         vias = [[round(v.center_x, 2), round(v.center_y, 2), round(v.via_diameter, 2)] for v in proj.pcb_vias]
         bounds = _extract_board_bounds(proj)
+        cache_key = str(proj_path.resolve())
+        if cache_key not in render_cache:
+            render_cache[cache_key] = extract_pcb_render_data(proj)
 
         return {
             "project_name": proj.name,
@@ -273,6 +280,7 @@ def create_app(
             "tracks_by_layer": {str(k): v for k, v in sorted(tracks_by_layer.items())},
             "vias": vias,
             "bom": bom.model_dump(mode="json"),
+            "render_data": render_cache[cache_key],
         }
 
     @app.get("/api/project/impact")
@@ -345,6 +353,8 @@ def create_app(
             hops=payload.hops,
             provider=payload.provider,
             model=payload.model,
+            api_key=payload.custom_api_key,
+            base_url=payload.custom_base_url,
             lock_board_outline=payload.lock_board_outline,
             live_eda=payload.live_eda,
             keep_window_open=payload.keep_window_open,
