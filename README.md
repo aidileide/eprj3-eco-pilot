@@ -47,7 +47,7 @@ flowchart LR
 
 ## 三、五大独立官方真实板卡基准与实测战绩
 
-所有用例对应 **5 块完全不同的真实硬件电路板**，完整日志见 `runs/live_v22_verification/cases_summary.json`：
+所有用例对应 **5 块完全不同的真实硬件电路板**，已入库评测汇总见 [eval/benchmark_report.md](eval/benchmark_report.md) 与 [docs/ACCEPTANCE_CHECKLIST.md](docs/ACCEPTANCE_CHECKLIST.md)（本地执行 `uv run eco-pilot run-cases --live --out-dir runs/live_v22_verification` 可复现完整实机日志）：
 
 | 用例 ID | 真实板卡工程与来源 | 核心演示场景 | 实测结论 & 量化战绩 |
 | --- | --- | --- | --- |
@@ -66,8 +66,9 @@ flowchart LR
 Web Studio v2.2 融合 **`easyeda-viewer` v0.7.15 离线渲染引擎（支持多页原理图 + PCB 一键切图与位号双向高亮）**、**自研 HiDPI 物理仿真 Canvas PCB（矩形/多边形板框 + 正背面翻转 + 阻焊换色 + 实时坐标）** 与 **1-hop 拓扑子图**，采用冷静浅灰桌面 CAD 设计语言：
 
 ```powershell
-# 1. 进入独立工程目录并同步依赖（Python >= 3.11, 已实测 3.13）
-cd g:\pythoncharm\gemini\jlc-ai-eda-project\eprj3-eco-pilot
+# 1. 克隆仓库并同步依赖（Python >= 3.11, 已实测 3.13）
+git clone https://github.com/aidileide/eprj3-eco-pilot.git
+cd eprj3-eco-pilot
 uv sync --extra dev
 
 # 2. 对任意 .eprj3 工程运行 10 项排雷 + SMT 降本扫雷体检
