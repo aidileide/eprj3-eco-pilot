@@ -1,7 +1,7 @@
-# EPRJ3-ECO-Pilot v2.2
+# EPRJ3-ECO-Pilot v2.3
 
 > **#嘉立创EDA AI生态热身赛**（AI Agent 赛道）  
-> **嘉立创 `.eprj3` 投产前「排雷 + SMT 省钱 + 受控改版」全自动自愈 Agent 平台**
+> **嘉立创 `.eprj3` 投产前「电路排雷 + PCB DFM + SMT 省钱 + 交付包导出 + MCP/CI」全自动自愈平台**
 
 ---
 
@@ -12,7 +12,7 @@
 2. **嘉立创 SMT 贴片“隐性扩展库溢价”**：原理图随手放置扩展库阻容（如 `C77020` / `C14445` / `C60490` / `C1591`），每多 `1` 种料号就白交 **¥20 SMT 扩展换料费**，整板多花上百元，而立创其实就有同封装、同精度 `Basic Part` 可无损平替。
 3. **改版怕“改一处毁整板”**：一旦动用通用 AI 重生成工程，原有已对齐外壳的机械板框（`BOARD_OUTLINE`）、Type-C 开窗和既有走线极易被破坏。
 
-**EPRJ3-ECO-Pilot v2.2** 依托嘉立创 `.eprj3` 纯文本文件夹架构、`lceda-pro`（实测 `v4.1.123`）客户端 CLI 与官方开源 **`easyeda-viewer`（v0.7.15, Apache-2.0）** 双引擎视口，打造了 **「10 项投产排雷体检 + 立创基础库自动省钱 + 5 块不同官方真板基准 + 全板约束锁保护 + 4-Agent 原地自愈 + 实机客户端 DRC 闭环 + 字节级自动回滚 + 桌面级 CAD Web Studio v2.2」**：
+**EPRJ3-ECO-Pilot v2.3** 依托嘉立创 `.eprj3` 纯文本文件夹架构、`lceda-pro`（实测 `v4.1.123`）客户端 CLI 与官方开源 **`easyeda-viewer`（v0.7.15, Apache-2.0）** 双引擎视口，打造了 **「10 项电路排雷 + 5 项嘉立创 PCB DFM 物理体检 + 立创基础库降本自愈 + SMT BOM/CPL/HTML 投产交付包 + 标准 stdio MCP Server & Agent Skill + GitHub Actions 硬件 CI 门禁 + 桌面级 CAD Web Studio v2.3」**：
 
 ```mermaid
 flowchart LR
@@ -43,6 +43,17 @@ flowchart LR
 | `SIGNOFF-09` | 悬空与 BOM 绑库 | 单引脚悬空网、未绑定 `Supplier Part` 器件 | 精确定位网络与缺失料号器件 |
 | `SIGNOFF-10` | **SMT 扩展库平替** | 识别中英文「基础库 / Basic Part」与「扩展库 / Extended Part」阻容 | 同封装（0402/0603/0805）自动替换为实测 `Basic Part`，**每组直省 ¥20** |
 
+### 2.5 新增：嘉立创 PCB 物理 DFM（5 项）与 SMT 投产交付包导出 (`pcb_dfm.py`, `export_pack.py`)
+
+| 检查 / 产物 | 覆盖规则与输出标准 |
+| --- | --- |
+| **`DFM-01` 板框与免费打样** | 提取矩形与多边形板框边界（mm），精确判定是否满足嘉立创 `100 × 100 mm` 免费打样条件 |
+| **`DFM-02` 最小走线线宽** | 自动区分 2 层板 / 4 层板（含内电层 `POUR layer 15/16`）检查蚀刻极限与常规免费线宽线距 |
+| **`DFM-03` 过孔钻孔与孔环** | 实测过孔钻孔与 Annular Ring 孔环，提前拦截破盘/精密收费隐患 |
+| **`DFM-04` 板边装配安全距** | 检查非接插件/非开关类贴片器件中心距板边是否 `< 1.0 mm` |
+| **`DFM-05` 电源载流线宽** | 体检 `VBUS`/`5V`/`3V3`/`VCC`/`BAT_P` 等电源轨道最小线宽并输出加粗建议 |
+| **`export-pack` 交付包** | 一键导出嘉立创标准 **`jlcpcb_bom.csv`**、**`jlcpcb_cpl.csv`**（mm 坐标+Top/Bottom+角度）与离线 **`signoff_report.html`** |
+
 ---
 
 ## 三、五大独立官方真实板卡基准与实测战绩
@@ -61,9 +72,9 @@ flowchart LR
 
 ---
 
-## 四、Web Studio v2.2 双引擎工作台与快速开始
+## 四、Web Studio v2.3 双引擎工作台、MCP 接入与快速开始
 
-Web Studio v2.2 融合 **`easyeda-viewer` v0.7.15 离线渲染引擎（支持多页原理图 + PCB 一键切图与位号双向高亮）**、**自研 HiDPI 物理仿真 Canvas PCB（矩形/多边形板框 + 正背面翻转 + 阻焊换色 + 实时坐标）** 与 **1-hop 拓扑子图**，采用冷静浅灰桌面 CAD 设计语言：
+Web Studio v2.3 融合 **`easyeda-viewer` v0.7.15 离线渲染引擎（支持多页原理图 + PCB 一键切图与位号双向高亮）**、**自研 HiDPI 物理仿真 Canvas PCB（矩形/多边形板框 + 正背面翻转 + 顶部工程尺寸标注 + 阻焊换色）**、**5 项 PCB DFM 体检**、**BOM/CPL/HTML 一键导出** 与 **1-hop 拓扑子图**：
 
 ```powershell
 # 1. 克隆仓库并同步依赖（Python >= 3.11, 已实测 3.13）
@@ -71,21 +82,40 @@ git clone https://github.com/aidileide/eprj3-eco-pilot.git
 cd eprj3-eco-pilot
 uv sync --extra dev
 
-# 2. 对任意 .eprj3 工程运行 10 项排雷 + SMT 降本扫雷体检
+# 2. 对任意 .eprj3 工程运行 10 项逻辑排雷 + 5 项 PCB DFM + 导出交付包
 uv run eco-pilot signoff examples/case0-tapeout-rescue-autoheal/buggy_board
+uv run eco-pilot dfm examples/case4-4layer-294part-audit/board
+uv run eco-pilot export-pack examples/case1-ra6e2-mcu-devboard/board --out-dir runs/export_pack
 
-# 3. 串联运行全部 5 个官方真板工业级用例（--live 联动桌面端完成真机 DRC）
-uv run eco-pilot run-cases --live --out-dir runs/live_v22_verification
+# 3. GitHub Actions / PR 硬件质量门禁（含 CRITICAL 时以退出码 2 阻断合入）
+uv run eco-pilot ci-gate examples/case1-ra6e2-mcu-devboard/board --fail-on-critical
 
-# 4. 启动 Web Studio v2.2 可视化工作台（自动打开 http://127.0.0.1:8765）
+# 4. 启动 Web Studio v2.3 可视化工作台（自动打开 http://127.0.0.1:8765）
 uv run eco-pilot studio --port 8765
 
-# 5. 运行全部 20 项自动化单元测试与 Web API / SSE 集成测试
+# 5. 运行全部 26 项自动化单测、MCP、CI 门禁与 Web API / SSE 集成测试
 uv run pytest -v
 
 # 6. 运行 12 厂商多模型同一版本同样例横向评测脚本
 uv run python eval/run_benchmark.py --providers auto
 ```
+
+### 标准 MCP Server 与开源 Agent Skill 接入
+
+仓库内置零外部依赖的标准 JSON-RPC 2.0 `stdio` MCP Server（`eco-pilot mcp`，提供 `signoff_eprj3`、`inspect_eprj3_bom_cost`、`compute_eco_impact`、`run_safe_eco`、`export_jlcpcb_pack`、`doctor_lceda` 共 **6 个工具**）及规范 Agent Skill（[`skills/eprj3-eco-pilot/SKILL.md`](skills/eprj3-eco-pilot/SKILL.md)），可在 Claude Code / Codex / Trae / Antigravity / 嘉立创专用 Agent 中直接挂载：
+
+```json
+{
+  "mcpServers": {
+    "eprj3-eco-pilot": {
+      "command": "uv",
+      "args": ["run", "--project", "<your_path>/eprj3-eco-pilot", "eco-pilot", "mcp"]
+    }
+  }
+}
+```
+
+仓库已配置 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)，在无桌面客户端的 Ubuntu CI 中自动降级跳过 `format validate` 并执行全套 `pytest` + RA6E2 真板 `ci-gate` 质量门禁。
 
 ---
 
@@ -103,10 +133,13 @@ uv run python eval/run_benchmark.py --providers auto
 ```text
 eprj3-eco-pilot/
 ├── README.md                                        # 项目说明（#嘉立创EDA AI生态热身赛）
-├── pyproject.toml                                   # v2.2.0 配置与依赖
+├── LICENSE                                          # MIT 开源许可
+├── pyproject.toml                                   # v2.3.0 配置与依赖
+├── .github/workflows/ci.yml                         # GitHub Actions 无桌面降级 CI + 硬件门禁
+├── skills/eprj3-eco-pilot/SKILL.md                  # 跨 Agent 开源 Skill 说明
 ├── docs/
-│   ├── PROPOSAL_FORM.md                             # 官网【报名立项】表单直接复制申报版
-│   └── ACCEPTANCE_CHECKLIST.md                      # 量化目标验收表
+│   ├── PROPOSAL_FORM.md                             # 官网【报名立项】/【提交作品】两阶段指南
+│   └── ACCEPTANCE_CHECKLIST.md                      # 量化目标验收表 (v2.3)
 ├── scripts/
 │   └── fetch_h610_stress_board.py                   # 一键拉取官方 93 MB H610 电脑主板压测脚本
 ├── examples/
@@ -121,13 +154,16 @@ eprj3-eco-pilot/
 ├── src/eprj3_eco_pilot/
 │   ├── parser.py                                    # 多板主图筛选、仿真过滤与无损容器 round-trip 引擎
 │   ├── signoff.py                                   # 10 项投产电路排雷 + SMT 基础库降本自愈引擎
+│   ├── pcb_dfm.py                                   # 5 项嘉立创 PCB 物理 DFM 工艺体检引擎
+│   ├── export_pack.py                               # 嘉立创 SMT BOM/CPL CSV 与单文件 HTML 签核报告导出
+│   ├── mcp_server.py                                # 标准 JSON-RPC 2.0 over stdio MCP Server (6 工具)
 │   ├── graph.py                                     # 连通子图、物理约束锁与中英文库别 BOM 审计
-│   ├── agents/                                      # 4-Agent 协作引擎 (Topology/Planner/Executor/Auditor)
+│   ├── agents/                                      # 4-Agent 协作引擎（含无客户端优雅降级）
 │   └── web/
 │       ├── pcb_geometry.py                          # .epcb2 真实封装焊盘、钻孔/槽孔、丝印与层数几何提取
-│       ├── server.py                                # FastAPI v2.2（ZIP 归档、本机目录探测、SSE 推流）
+│       ├── server.py                                # FastAPI v2.3（DFM/导出/ZIP 归档/本机探测/SSE 推流）
 │       └── static/
-│           ├── index.html                           # 桌面级 CAD 双视口监控台 v2.2
+│           ├── index.html                           # 桌面级 CAD 双视口监控台 v2.3
 │           └── vendor/easyeda-viewer.html           # 官方 easyeda-viewer v0.7.15 (Apache-2.0)
-└── tests/                                           # 20 项完整自动化单测与 Web API / SSE 测试
+└── tests/                                           # 26 项完整自动化单测、DFM/MCP/CI 与 Web API 测试
 ```

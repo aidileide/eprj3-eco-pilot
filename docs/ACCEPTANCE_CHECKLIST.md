@@ -1,4 +1,4 @@
-# EPRJ3-ECO-Pilot v2.2 目标验收表
+# EPRJ3-ECO-Pilot v2.3 目标验收表
 
 > 所有验收项均基于本仓库最新实测结果（`2026-12-05`），命令可直接在仓库根目录一键复现；未配置外部 API Key 的厂商均实事求是标为待测。
 
@@ -12,5 +12,9 @@
 | **AC-06** | 官方 `format validate` 基线门禁 | 改动后禁止引入任何新增 `lenient` 或 `strict` 格式错误 | `uv run eco-pilot validate examples/case1-blink-baseline` | **已通过**（5 大官方/真实基准全部满足基线误差零新增） |
 | **AC-07** | 真实客户端 `--live` 闭环 | 联动可见桌面 `lceda-pro` 完成 `getByLcscIds`、`SCH_Drc`、`importChanges`、`PCB_Drc` | `uv run eco-pilot run-cases --live --out-dir runs/live_v22_verification` | **已通过**（Case0 实测全料号 `lceda_live` 通过，`SCH_Drc=0 / PCB_Drc=0`） |
 | **AC-08** | 5 块独立官方真板可运行套件 | 一键跑通 5 块不同硬件板并产出完整报告与汇总 JSON | `uv run pytest tests/test_multi_agent_eco.py` | **已通过**（`5/5` 全部命中预期状态并持久化 `eco_report.md`） |
-| **AC-09** | Web Studio v2.2 双引擎与 SSE | 同源官方 `easyeda-viewer` 原理图/PCB + HiDPI 仿真 PCB（正反面/多边形）+ 本机直开 + SSE | `uv run pytest tests/test_web_api.py` | **已通过**（全接口 `200 OK`、ZIP 打包、本机探测及 Case0 SSE `100/100`） |
+| **AC-09** | Web Studio v2.3 双引擎、DFM 与导出 | 同源官方查看器 + HiDPI 物理仿真 + DFM 工艺体检 + 一键导出 BOM/CPL/HTML + SSE | `uv run pytest tests/test_web_api.py tests/test_v23_dfm_export_mcp.py` | **已通过**（`26 passed` 含全部新端到端路由验证） |
 | **AC-10** | 12 厂商多模型评测底座 | 同一 5 用例基准评测脚本就绪，绝不伪造未配置密钥成绩 | `uv run python eval/run_benchmark.py --providers auto` | **已就绪**（`deterministic` `5/5 PASSED, avg 27274 ms`；12 家待配密钥复跑） |
+| **AC-11** | 嘉立创 PCB DFM 5 项物理工艺体检 | 精准判定 2L/4L 层数、`100×100mm` 免费打样、最小线宽/过孔孔环、板边距与电源载流线宽 | `uv run eco-pilot dfm examples/case4-4layer-294part-audit/board` | **已通过**（全部 5 块真板校准通过：Case0 `100/100`、Case4 `4L 95/100`） |
+| **AC-12** | 嘉立创 SMT 投产交付包导出 | 生成带 UTF-8-SIG 的 `jlcpcb_bom.csv`、`jlcpcb_cpl.csv` 与离线单文件 `signoff_report.html` | `uv run eco-pilot export-pack examples/case1-ra6e2-mcu-devboard/board` | **已通过**（35 颗 BOM 精确汇总、CPL mm 坐标与可打印 HTML 签核全过） |
+| **AC-13** | 标准 MCP Server 与 Agent Skill | 实现 JSON-RPC 2.0 `stdio` MCP Server（6 工具）及跨平台开源 `SKILL.md` | `uv run pytest tests/test_v23_dfm_export_mcp.py -k mcp` | **已通过**（`initialize` / `tools/list` / `tools/call` 全握手通过） |
+| **AC-14** | 无客户端降级与 GitHub Actions CI | 无 `lceda-pro` 时自动跳过 `format validate` 完成自愈与回滚，提供 `ci-gate` PR 门禁 | `uv run eco-pilot ci-gate examples/case1-ra6e2-mcu-devboard/board` | **已通过**（Case0 返回 exit `2` 阻断，Case1 返回 `0` 放行，已配置 `.github/workflows/ci.yml`） |
