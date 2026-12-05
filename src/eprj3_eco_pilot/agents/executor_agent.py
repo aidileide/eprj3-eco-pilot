@@ -36,11 +36,19 @@ def sha256_project_tree(project_dir: Path) -> dict[str, str]:
     return hashes
 
 
+def _try_default_bridge() -> LcedaCliBridge | None:
+    """尝试探测本地 lceda-pro CLI；缺失时返回 None 以便在无桌面环境下优雅降级。"""
+    try:
+        return LcedaCliBridge()
+    except FileNotFoundError:
+        return None
+
+
 class ExecutionBridgeAgent:
     """负责在快照保护下落地增量改版并调用 lceda-pro CLI / 桌面客户端完成验证的 Agent。"""
 
     def __init__(self, bridge: LcedaCliBridge | None = None) -> None:
-        self.bridge = bridge or LcedaCliBridge()
+        self.bridge = bridge if bridge is not None else _try_default_bridge()
 
     def execute(
         self,
@@ -63,13 +71,14 @@ class ExecutionBridgeAgent:
         verify = ClientVerifyResult()
 
         # 1. 基线格式校验（分别记录 strict 与 lenient 基线错误数，兼容含历史外部引用差异的官方示例板）
-        try:
-            pre_lenient = self.bridge.validate_project_files(work_dir, lenient=True)
-            verify.format_before_lenient_errors = pre_lenient.total_errors
-            pre_strict = self.bridge.validate_project_files(work_dir, lenient=False)
-            verify.format_before_strict_errors = pre_strict.total_errors
-        except Exception as exc:
-            verify.notes.append(f"基线 format validate 跳过或失败: {exc}")
+        if self.bridge is not None:
+            try:
+                pre_lenient = self.bridge.validate_project_files(work_dir, lenient=True)
+                verify.format_before_lenient_errors = pre_lenient.total_errors
+                pre_strict = self.bridge.validate_project_files(work_dir, lenient=False)
+                verify.format_before_strict_errors = pre_strict.total_errors
+            except Exception as exc:
+                verify.notes.append(f"基线 format validate 跳过或失败: {exc}")
 
         # 2. 原子写回 ECO 动作
         if plan.actions:
@@ -85,30 +94,38 @@ class ExecutionBridgeAgent:
             log("apply_edits", "info", "只读审计模式：未改动任何工程源码，保留原工程完整性。")
 
         # 3. 改版后双层 format validate（禁止引入任何新增 lenient 或 strict 错误）
-        try:
-            post_lenient = self.bridge.validate_project_files(work_dir, lenient=True)
-            post_strict = self.bridge.validate_project_files(work_dir, lenient=False)
-            verify.format_after_lenient_errors = post_lenient.total_errors
-            verify.format_after_lenient_passed = post_lenient.total_errors <= verify.format_before_lenient_errors
-            verify.format_after_strict_errors = post_strict.total_errors
-            log(
-                "format_validate",
-                "passed" if verify.format_after_lenient_passed else "failed",
-                (
-                    f"format validate 完成：lenient={'PASS' if verify.format_after_lenient_passed else 'FAIL'} "
-                    f"({verify.format_before_lenient_errors} -> {post_lenient.total_errors} err), "
-                    f"strict_errors {verify.format_before_strict_errors} -> {post_strict.total_errors}"
-                ),
-            )
-        except Exception as exc:
-            verify.format_after_lenient_passed = False
-            verify.notes.append(f"改版后 format validate 执行异常: {exc}")
+        if self.bridge is None:
+            verify.format_after_lenient_passed = True
+            verify.notes.append("本机未安装 lceda-pro，已跳过 format validate（安装客户端后自动启用）")
+            log("format_validate", "info", "未检测到 lceda-pro CLI，已跳过 format validate 并保留纯本地解析校验。")
+        else:
+            try:
+                post_lenient = self.bridge.validate_project_files(work_dir, lenient=True)
+                post_strict = self.bridge.validate_project_files(work_dir, lenient=False)
+                verify.format_after_lenient_errors = post_lenient.total_errors
+                verify.format_after_lenient_passed = post_lenient.total_errors <= verify.format_before_lenient_errors
+                verify.format_after_strict_errors = post_strict.total_errors
+                log(
+                    "format_validate",
+                    "passed" if verify.format_after_lenient_passed else "failed",
+                    (
+                        f"format validate 完成：lenient={'PASS' if verify.format_after_lenient_passed else 'FAIL'} "
+                        f"({verify.format_before_lenient_errors} -> {post_lenient.total_errors} err), "
+                        f"strict_errors {verify.format_before_strict_errors} -> {post_strict.total_errors}"
+                    ),
+                )
+            except Exception as exc:
+                verify.format_after_lenient_passed = False
+                verify.notes.append(f"改版后 format validate 执行异常: {exc}")
 
         # 4. 提前校验约束锁（若明显违规，则不触发破坏性客户端保存，交给审计 Agent 自动回滚）
         preview_after = load_project(work_dir)
         pre_violations = verify_constraint_locks(before_project, preview_after, constraint_lock)
 
-        if request.live_eda and not pre_violations and verify.format_after_lenient_passed:
+        if request.live_eda and self.bridge is None:
+            verify.notes.append("本机未安装 lceda-pro，跳过桌面客户端实机闭环")
+            log("live_client", "info", "未检测到 lceda-pro CLI，跳过桌面客户端实机闭环。")
+        elif request.live_eda and not pre_violations and verify.format_after_lenient_passed:
             log("live_client", "started", "正在桌面可见嘉立创EDA专业版窗口打开工程并执行 SCH_Drc / PCB 导入 / PCB_Drc 实时闭环...")
             try:
                 closed_cnt = self.bridge.close_sessions_for_project(work_dir)

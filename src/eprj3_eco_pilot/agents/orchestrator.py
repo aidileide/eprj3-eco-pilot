@@ -33,11 +33,19 @@ def _prepare_work_project(src_dir: Path, work_dir: Path | None) -> Path:
     return dst
 
 
+def _try_default_bridge() -> LcedaCliBridge | None:
+    """尝试自动探测并创建 lceda-pro 桥接器；未安装桌面端环境（如 CI）安全返回 None。"""
+    try:
+        return LcedaCliBridge()
+    except FileNotFoundError:
+        return None
+
+
 class EcoMultiAgentOrchestrator:
     """四阶段 Multi-Agent 硬件 ECO 编排器（Topology -> Planner -> Executor -> Auditor）。"""
 
     def __init__(self, bridge: LcedaCliBridge | None = None) -> None:
-        self.bridge = bridge or LcedaCliBridge()
+        self.bridge = bridge if bridge is not None else _try_default_bridge()
         self.topology_agent = TopologyImpactAgent()
         self.planner_agent = EcoPlannerAgent(bridge=self.bridge)
         self.executor_agent = ExecutionBridgeAgent(bridge=self.bridge)

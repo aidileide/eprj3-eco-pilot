@@ -28,8 +28,9 @@ from eprj3_eco_pilot.graph import (
 from eprj3_eco_pilot.llm_client import BUILTIN_PROVIDERS, UnifiedLLMClient
 from eprj3_eco_pilot.models import ProjectModel
 from eprj3_eco_pilot.parser import load_project
+from eprj3_eco_pilot.pcb_dfm import extract_board_bounds
 from eprj3_eco_pilot.signoff import run_hardware_signoff
-from eprj3_eco_pilot.web.pcb_geometry import _parse_poly_path, extract_pcb_render_data
+from eprj3_eco_pilot.web.pcb_geometry import extract_pcb_render_data
 
 STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
 VENDOR_VIEWER_HTML = Path(__file__).resolve().parent / "static" / "vendor" / "easyeda-viewer.html"
@@ -61,64 +62,8 @@ class EcoRunPayload(BaseModel):
 
 
 def _extract_board_bounds(project: ProjectModel) -> dict[str, Any]:
-    """根据 EasyEDA 矩形板框 ['R', x, y, w, h, rot, radius]（Y 轴向上且前两项为左上角）提取准确包围盒。"""
-    rects: list[dict[str, float]] = []
-    polygons: list[list[list[float]]] = []
-
-    for outline in project.board_outlines:
-        path = outline.path
-        if isinstance(path, list) and len(path) >= 5 and path[0] == "R":
-            rx = float(path[1])
-            ry = float(path[2])
-            w = float(path[3])
-            h = float(path[4])
-            radius = float(path[6]) if len(path) >= 7 else 0.0
-            rects.append(
-                {
-                    "x_min": rx,
-                    "x_max": rx + w,
-                    "y_min": ry - h,
-                    "y_max": ry,
-                    "width": w,
-                    "height": h,
-                    "radius": radius,
-                }
-            )
-        elif isinstance(path, list) and path:
-            lines, _ = _parse_poly_path(path)
-            for poly in lines:
-                if len(poly) >= 2:
-                    polygons.append(poly)
-
-    if rects:
-        x_min = min(r["x_min"] for r in rects)
-        x_max = max(r["x_max"] for r in rects)
-        y_min = min(r["y_min"] for r in rects)
-        y_max = max(r["y_max"] for r in rects)
-    elif polygons:
-        all_pts = [pt for poly in polygons for pt in poly]
-        x_min = min(p[0] for p in all_pts)
-        x_max = max(p[0] for p in all_pts)
-        y_min = min(p[1] for p in all_pts)
-        y_max = max(p[1] for p in all_pts)
-    elif project.pcb_components:
-        xs = [c.x for c in project.pcb_components]
-        ys = [c.y for c in project.pcb_components]
-        x_min, x_max = min(xs) - 150.0, max(xs) + 150.0
-        y_min, y_max = min(ys) - 150.0, max(ys) + 150.0
-    else:
-        x_min, x_max, y_min, y_max = 0.0, 2000.0, 0.0, 1200.0
-
-    return {
-        "x_min": round(x_min, 3),
-        "x_max": round(x_max, 3),
-        "y_min": round(y_min, 3),
-        "y_max": round(y_max, 3),
-        "width": round(x_max - x_min, 3),
-        "height": round(y_max - y_min, 3),
-        "rects": rects,
-        "polygons": polygons,
-    }
+    """委托公共板框边界计算逻辑以保持接口兼容。"""
+    return extract_board_bounds(project)
 
 
 def create_app(
