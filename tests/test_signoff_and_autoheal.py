@@ -1,4 +1,4 @@
-"""投产前 10 项电路排雷、基础库降本自愈与 Case 0 旗舰急救测试。"""
+"""投产前 10 项电路排雷、基础库降本自愈与 5 块官方真板零误报体检测试。"""
 
 from __future__ import annotations
 
@@ -13,16 +13,33 @@ from eprj3_eco_pilot.signoff import run_hardware_signoff
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CASE0_DIR = REPO_ROOT / "examples" / "case0-tapeout-rescue-autoheal" / "buggy_board"
-CLEAN_BREATH_DIR = REPO_ROOT / "examples" / "case1-breath555-charge-eco" / "baseline"
-FOUR_LAYER_DIR = REPO_ROOT / "examples" / "case3-4layer-294part-audit" / "board"
+CLEAN_BREATH_DIR = REPO_ROOT / "examples" / "_fixtures" / "breath555-clean"
+RA6E2_DIR = REPO_ROOT / "examples" / "case1-ra6e2-mcu-devboard" / "board"
+EPRJ3_EXAMPLE_DIR = REPO_ROOT / "examples" / "case2-official-eprj3-rollback" / "board"
+KICAD_MIGRATED_DIR = REPO_ROOT / "examples" / "case3-kicad-migrated-audit" / "board"
+FOUR_LAYER_DIR = REPO_ROOT / "examples" / "case4-4layer-294part-audit" / "board"
 
 
 def test_clean_boards_have_zero_critical_false_positives() -> None:
-    """校验无隐患的双面 555 板与 294 器件 4 层矩阵板不会触发任何 CRITICAL 误报。"""
+    """校验 555 标准板、官方 RA6E2、官方 eprj3-example、KiCad 迁移板与 4 层板均无虚假致命误报及错跨封装替换。"""
     rep_555 = run_hardware_signoff(load_project(CLEAN_BREATH_DIR))
     assert rep_555.critical_count == 0
     assert rep_555.health_score == 100
     assert rep_555.total_potential_savings_rmb == 0.0
+
+    rep_ra = run_hardware_signoff(load_project(RA6E2_DIR))
+    assert rep_ra.critical_count == 0
+    assert rep_ra.high_count == 0
+    assert len(rep_ra.cost_optimizations) == 4
+    assert rep_ra.total_potential_savings_rmb == 80.0
+
+    rep_ex = run_hardware_signoff(load_project(EPRJ3_EXAMPLE_DIR))
+    assert rep_ex.critical_count == 0
+    assert rep_ex.cost_optimizations == []  # 0201 封装绝不跨档推荐为 0603
+
+    rep_kc = run_hardware_signoff(load_project(KICAD_MIGRATED_DIR))
+    assert rep_kc.critical_count == 0
+    assert rep_kc.total_potential_savings_rmb == 0.0  # 未绑定料号不虚构省钱金额
 
     rep_4l = run_hardware_signoff(load_project(FOUR_LAYER_DIR))
     assert rep_4l.critical_count == 0

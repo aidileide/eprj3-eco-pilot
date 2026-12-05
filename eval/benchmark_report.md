@@ -1,12 +1,12 @@
 # EPRJ3-ECO-Pilot 多模型与基准回归评测报告
 
-- **生成时间**：2026-12-05 13:26:04
-- **基准用例数**：4 项工业级工程回归（Case 0 投产排雷自愈急救 / Case 1 40 器件 555 改版 / Case 2 越界回滚 / Case 3 294 器件 4 层板审计）
+- **生成时间**：2026-12-05 15:35:20
+- **基准用例数**：5 项工业级工程回归（Case 0 投产排雷自愈急救 / Case 1 40 器件 555 改版 / Case 2 越界回滚 / Case 3 294 器件 4 层板审计）
 - **评测原则**：严禁伪造未配置凭据厂商分数；仅实测本机可用引擎。
 
 | 引擎 ID | 厂商 / 类型 | 模型 | 状态 | 通过用例 | 平均耗时 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `deterministic` | 确定性硬件规则 + LCSC 实库基线 | `rule-engine-v1` | EVALUATED | 4/4 | 9155 ms | 全用例实测完成 |
+| `deterministic` | 确定性硬件规则 + LCSC 实库基线 | `rule-engine-v1` | EVALUATED | 5/5 | 27274 ms | 全用例实测完成 |
 | `openai` | OpenAI | `gpt-4o-mini` | SKIPPED | - | - | 未设置环境变量 OPENAI_API_KEY |
 | `anthropic-compat` | Anthropic (OpenAI 兼容网关) | `claude-3-5-sonnet-latest` | SKIPPED | - | - | 未设置环境变量 ANTHROPIC_API_KEY |
 | `gemini` | Google Gemini | `gemini-2.5-flash` | SKIPPED | - | - | 未设置环境变量 GEMINI_API_KEY |
@@ -26,7 +26,8 @@
 
 | 用例 ID | 预期状态 | 实测状态 | 健康分变化 | SMT 净省 | 回滚验证 | 锁定器件数 | 耗时 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `case0-tapeout-rescue-autoheal` | `PASSED` | `PASSED` | 27 -> 100 | ¥80 | - | 40 | 8140 ms |
-| `case1-breath555-charge-eco` | `PASSED` | `PASSED` | 100 -> 100 | - | - | 40 | 7053 ms |
-| `case2-breath555-unsafe-rollback` | `ROLLED_BACK` | `ROLLED_BACK` | 100 -> 100 | - | SHA-256 一致 | 38 | 7458 ms |
-| `case3-4layer-294part-audit` | `PASSED` | `PASSED` | 95 -> 95 | - | - | 300 | 13971 ms |
+| `case0-tapeout-rescue-autoheal` | `PASSED` | `PASSED` | 27 -> 100 | ¥80 | - | 40 | 10499 ms |
+| `case1-ra6e2-mcu-devboard` | `PASSED` | `PASSED` | 87 -> 100 | ¥80 | - | 35 | 47695 ms |
+| `case2-official-eprj3-rollback` | `ROLLED_BACK` | `ROLLED_BACK` | 100 -> 100 | - | SHA-256 一致 | 11 | 32751 ms |
+| `case3-kicad-migrated-audit` | `PASSED` | `PASSED` | 95 -> 95 | - | - | 4 | 26923 ms |
+| `case4-4layer-294part-audit` | `PASSED` | `PASSED` | 95 -> 95 | - | - | 300 | 18504 ms |

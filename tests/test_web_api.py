@@ -1,8 +1,10 @@
-"""EPRJ3-ECO-Pilot Studio FastAPI 路由与 SSE 实时推送集成测试。"""
+"""EPRJ3-ECO-Pilot Studio v2.2 FastAPI 路由、官方查看器归档与 SSE 实时推送集成测试。"""
 
 from __future__ import annotations
 
+import io
 import json
+import zipfile
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -10,8 +12,8 @@ from fastapi.testclient import TestClient
 from eprj3_eco_pilot.web import create_app
 
 
-def test_web_studio_overview_impact_and_cases(tmp_path: Path) -> None:
-    """验证 Studio 首页、健康检查、三大用例、2D PCB 坐标以及 4 层板子图切片接口。"""
+def test_web_studio_v22_viewer_five_boards_and_local_inspect(tmp_path: Path) -> None:
+    """验证 Studio v2.2 首页、官方查看器、ZIP 打包、本机工程加载以及 5 块独立真板接口。"""
     app = create_app(work_root=tmp_path / "studio_work")
     client = TestClient(app)
 
@@ -19,10 +21,16 @@ def test_web_studio_overview_impact_and_cases(tmp_path: Path) -> None:
     assert res_idx.status_code == 200
     assert "EPRJ3-ECO-Pilot Studio" in res_idx.text
 
+    res_vendor = client.get("/vendor/easyeda-viewer.html")
+    assert res_vendor.status_code == 200
+    assert "easyedaViewer" in res_vendor.text
+
     res_health = client.get("/api/health")
     assert res_health.status_code == 200
     health_data = res_health.json()
-    assert health_data["cases_count"] == 4
+    assert health_data["version"] == "2.2.0"
+    assert health_data["cases_count"] == 5
+    assert health_data["viewer_available"] is True
     if health_data["lceda_available"]:
         assert "error" not in (health_data.get("lceda_doctor") or {})
 
@@ -31,59 +39,72 @@ def test_web_studio_overview_impact_and_cases(tmp_path: Path) -> None:
     cases = res_cases.json()["cases"]
     assert [c["case_id"] for c in cases] == [
         "case0-tapeout-rescue-autoheal",
-        "case1-breath555-charge-eco",
-        "case2-breath555-unsafe-rollback",
-        "case3-4layer-294part-audit",
+        "case1-ra6e2-mcu-devboard",
+        "case2-official-eprj3-rollback",
+        "case3-kicad-migrated-audit",
+        "case4-4layer-294part-audit",
     ]
 
-    # 校验 Case 1 (40 器件 555) 板框 Y-up 换算与真实物理封装几何
-    ov1 = client.get("/api/project/overview?case_id=case1-breath555-charge-eco").json()
-    assert ov1["sch_parts_count"] == 40
-    assert ov1["pcb_parts_count"] == 40
-    assert ov1["bounds"]["y_min"] == 0.0
-    assert ov1["bounds"]["y_max"] == 1260.0
-    assert ov1["bounds"]["width"] == 2677.0
+    # 校验 Case 1 (官方 RA6E2 开发板) 几何与归档 ZIP
+    ov1 = client.get("/api/project/overview?case_id=case1-ra6e2-mcu-devboard").json()
+    assert ov1["sch_parts_count"] == 35
+    assert ov1["pcb_parts_count"] == 35
+    assert ov1["tracks_count"] == 485
+    assert ov1["primary_pcb_file"] == "pcb/PCB1.epcb2"
     rd1 = ov1["render_data"]
-    assert len(rd1["footprints"]) >= 10
-    assert sum(len(fp["pads"]) for fp in rd1["footprints"].values()) > 50
-    assert any(s["text"] == "BREATH-555" for s in rd1["strings"])
-    assert len(rd1["tracks_detailed"].get("1", [])) >= 100
+    assert len(rd1["footprints"]) >= 12
+    assert len(rd1["tracks_detailed"].get("1", [])) + len(rd1["tracks_detailed"].get("2", [])) == 485
 
-    # 校验 Case 3 (294 器件 4 层板) 大板坐标、BOM 与 4 层真实几何
-    ov3 = client.get("/api/project/overview?case_id=case3-4layer-294part-audit").json()
-    assert ov3["sch_parts_count"] == 294
-    assert ov3["pcb_parts_count"] == 301
-    assert ov3["bounds"]["y_min"] == -1950.0
-    assert ov3["bounds"]["y_max"] == 0.0
-    assert ov3["bom"]["extended_part_refs"] == 264
-    rd3 = ov3["render_data"]
-    assert len(rd3["footprints"]) >= 12
-    assert len(rd3["component_fp_uuids"]) >= 290
-    assert sum(len(v) for v in rd3["tracks_detailed"].values()) == 2475
+    res_zip = client.get("/api/project/archive.zip?case_id=case1-ra6e2-mcu-devboard")
+    assert res_zip.status_code == 200
+    assert res_zip.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(res_zip.content)) as zf:
+        znames = zf.namelist()
+        assert any(n.endswith("RA6E2.eprj3") for n in znames)
+        assert any(n.endswith("PCB1.epcb2") for n in znames)
 
-    # 实时影响子图重计算接口
-    imp = client.get("/api/project/impact?case_id=case3-4layer-294part-audit&targets=R1&hops=1").json()
+    # 校验 Case 4 (294 器件 4 层板) 大板坐标、BOM 与 4 层真实几何
+    ov4 = client.get("/api/project/overview?case_id=case4-4layer-294part-audit").json()
+    assert ov4["sch_parts_count"] == 294
+    assert ov4["pcb_parts_count"] == 301
+    assert ov4["bounds"]["y_min"] == -1950.0
+    assert ov4["bounds"]["y_max"] == 0.0
+    assert ov4["layers_count"] == 4
+    assert ov4["bom"]["extended_part_refs"] == 264
+    assert sum(len(v) for v in ov4["render_data"]["tracks_detailed"].values()) == 2475
+
+    # 实时影响子图重计算接口与本机任意目录加载接口
+    imp = client.get("/api/project/impact?case_id=case4-4layer-294part-audit&targets=R1&hops=1").json()
     assert imp["impact"]["affected_designators"] == ["J1", "R1"]
     assert len(imp["constraint_lock"]["locked_designators"]) == 300
 
-    # 12 厂商与评测数据接口
+    clean_555 = Path(__file__).resolve().parents[1] / "examples" / "_fixtures" / "breath555-clean"
+    loc = client.post("/api/project/inspect-local", json={"project_dir": str(clean_555)})
+    assert loc.status_code == 200
+    assert loc.json()["sch_parts"] == 40
+    assert loc.json()["health_score"] == 100
+
+    bad_loc = client.post("/api/project/inspect-local", json={"project_dir": str(tmp_path / "missing_dir")})
+    assert bad_loc.status_code == 404
+
+    # 多模型厂商清单与评测数据接口
     prov = client.get("/api/providers").json()
     assert len(prov["providers"]) >= 12
     assert client.get("/api/benchmark").status_code == 200
 
 
 def test_web_studio_eco_run_and_sse_stream(tmp_path: Path) -> None:
-    """验证同步 /api/eco/run 回滚保护与 /api/eco/stream SSE 事件推流。"""
+    """验证同步 /api/eco/run 官方板回滚保护与 /api/eco/stream Case 0 自愈 SSE 事件流。"""
     app = create_app(work_root=tmp_path / "studio_work")
     client = TestClient(app)
 
-    # 1) Case 2 同步接口应触发锁拦截并返回 ROLLED_BACK
+    # 1) Case 2 (官方 eprj3-example) 同步接口应触发锁拦截并返回 ROLLED_BACK
     res_rb = client.post(
         "/api/eco/run",
         json={
-            "case_id": "case2-breath555-unsafe-rollback",
-            "instruction": "危险测试指令：强行向右移动 J1 +45 mil 并缩窄板框宽度 -120 mil",
-            "target_designators": ["J1"],
+            "case_id": "case2-official-eprj3-rollback",
+            "instruction": "危险测试指令：强行向右移动 L1 +45 mil 并缩窄板框宽度 -120 mil",
+            "target_designators": ["L1"],
             "hops": 1,
             "provider": "deterministic",
             "live_eda": False,
@@ -94,7 +115,7 @@ def test_web_studio_eco_run_and_sse_stream(tmp_path: Path) -> None:
     assert rb_data["status"] == "ROLLED_BACK"
     assert rb_data["rollback_verified"] is True
 
-    # 2) Case 0 SSE 实时流接口应完整输出 agent_event 与自愈后 100/100 result，且 /api/project/signoff 返回 3 致命雷
+    # 2) Case 0 SSE 实时流接口应完整输出 agent_event 与自愈后 100/100 result
     so0 = client.get("/api/project/signoff?case_id=case0-tapeout-rescue-autoheal").json()
     assert so0["health_score"] == 27
     assert so0["critical_count"] == 3
