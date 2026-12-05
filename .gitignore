@@ -12,6 +12,7 @@ build/
 # 环境变量与密钥
 .env
 .env.*
+!.env.example
 
 # 事务快照、运行输出与工作台缓存
 .eco_snapshots/

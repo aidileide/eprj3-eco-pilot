@@ -1,14 +1,20 @@
-"""统一多模型适配层：基于 OpenAI-compatible 协议支持 12 家主流模型厂商横向评测。"""
+"""统一多模型适配层：支持 12 家官方厂商、单中转站多模型路由、.env 加载、Tool-Calling 与 AI 语义审图。"""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import time
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import httpx
 from pydantic import BaseModel, Field
+
+_THINK_TAG_RE = re.compile(r"<think>[\s\S]*?</think>", re.I)
+_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.I)
 
 
 class ProviderSpec(BaseModel):
@@ -30,7 +36,7 @@ BUILTIN_PROVIDERS: tuple[ProviderSpec, ...] = (
         base_url="https://api.openai.com/v1",
         env_key="OPENAI_API_KEY",
         default_model="gpt-4o-mini",
-        notes="官方 Chat Completions 接口",
+        notes="官方 Chat Completions 或中转站 GPT 模型",
     ),
     ProviderSpec(
         id="anthropic-compat",
@@ -38,7 +44,7 @@ BUILTIN_PROVIDERS: tuple[ProviderSpec, ...] = (
         base_url="https://api.anthropic.com/v1",
         env_key="ANTHROPIC_API_KEY",
         default_model="claude-3-5-sonnet-latest",
-        notes="支持官方兼容层或 ANTHROPIC_BASE_URL 代理",
+        notes="官方兼容层或中转站 Claude 模型",
     ),
     ProviderSpec(
         id="gemini",
@@ -126,6 +132,112 @@ BUILTIN_PROVIDERS: tuple[ProviderSpec, ...] = (
 PROVIDERS_BY_ID: dict[str, ProviderSpec] = {p.id: p for p in BUILTIN_PROVIDERS}
 
 
+def load_dotenv_if_present(dotenv_path: Path | None = None) -> Path | None:
+    """加载仓库根目录 .env 文件到进程环境（不覆盖已有环境变量，不依赖第三方包）。"""
+    candidates: list[Path] = []
+    if dotenv_path is not None:
+        candidates.append(Path(dotenv_path))
+    else:
+        candidates.append(Path.cwd() / ".env")
+        candidates.append(Path(__file__).resolve().parents[2] / ".env")
+
+    target = next((p for p in candidates if p.is_file()), None)
+    if target is None:
+        return None
+
+    for raw_line in target.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        key, sep, val = line.partition("=")
+        if not sep:
+            continue
+        k = key.strip()
+        v = val.strip()
+        if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
+            v = v[1:-1]
+        if k:
+            os.environ.setdefault(k, v)
+    return target
+
+
+def _normalize_message_content(raw_content: Any) -> str:
+    """将字符串或内容块列表统一归一为纯文本字符串。"""
+    if isinstance(raw_content, str):
+        return raw_content
+    if isinstance(raw_content, list):
+        parts: list[str] = []
+        for item in raw_content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        return "\n".join(parts)
+    return str(raw_content or "")
+
+
+def extract_json_object(text: str) -> dict[str, Any]:
+    """容错提取模型回复中的 JSON 对象（自动剥离 <think> 思维链与 Markdown 围栏）。"""
+    cleaned = _THINK_TAG_RE.sub("", text or "").strip()
+
+    for m in _FENCE_RE.finditer(cleaned):
+        candidate = m.group(1).strip()
+        if candidate.startswith("{"):
+            try:
+                parsed = json.loads(candidate)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
+
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+
+    # 通过感知字符串转义的括号匹配提取最外层 JSON 对象
+    n = len(cleaned)
+    idx = 0
+    while idx < n:
+        start = cleaned.find("{", idx)
+        if start == -1:
+            break
+        depth = 0
+        in_str = False
+        escaped = False
+        for pos in range(start, n):
+            ch = cleaned[pos]
+            if in_str:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_str = False
+            else:
+                if ch == '"':
+                    in_str = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        snippet = cleaned[start : pos + 1]
+                        try:
+                            obj = json.loads(snippet)
+                            if isinstance(obj, dict):
+                                return obj
+                        except json.JSONDecodeError:
+                            break
+        idx = start + 1
+
+    raise ValueError(f"无法从模型回复提取合法 JSON 对象: {cleaned[:200]}")
+
+
 class ProviderRunRecord(BaseModel):
     """记录单次多模型执行或评测的完整可复现元数据。"""
 
@@ -141,7 +253,7 @@ class ProviderRunRecord(BaseModel):
 
 
 class UnifiedLLMClient:
-    """统一 OpenAI-compatible 推理客户端，支持跨厂商零代码切换与评测记录。"""
+    """统一 OpenAI-compatible 推理客户端，支持跨厂商、中转站自动映射、Tool-Calling 与语义审图。"""
 
     def __init__(
         self,
@@ -151,16 +263,47 @@ class UnifiedLLMClient:
         base_url: str | None = None,
         timeout_sec: float = 60.0,
     ) -> None:
+        load_dotenv_if_present()
         if provider_id not in PROVIDERS_BY_ID:
             valid = ", ".join(PROVIDERS_BY_ID.keys())
             raise ValueError(f"未知厂商 ID '{provider_id}'，可选值: {valid}")
         self.spec = PROVIDERS_BY_ID[provider_id]
-        self.model = model or self.spec.default_model
-        self.base_url = (base_url or os.environ.get(f"{provider_id.upper()}_BASE_URL") or self.spec.base_url).rstrip(
-            "/"
-        )
-        self.api_key = api_key if api_key is not None else os.environ.get(self.spec.env_key, "")
         self.timeout_sec = timeout_sec
+        self.uses_relay = False
+
+        env_prefixes = [provider_id.upper().replace("-", "_")]
+        if provider_id == "anthropic-compat":
+            env_prefixes.insert(0, "ANTHROPIC")
+
+        env_model = next((os.environ.get(f"{pfx}_MODEL", "").strip() for pfx in env_prefixes if os.environ.get(f"{pfx}_MODEL", "").strip()), "")
+        self.model = (model or "").strip() or env_model or self.spec.default_model
+
+        env_url = next((os.environ.get(f"{pfx}_BASE_URL", "").strip() for pfx in env_prefixes if os.environ.get(f"{pfx}_BASE_URL", "").strip()), "")
+        env_key = os.environ.get(self.spec.env_key, "").strip()
+        if not env_key and provider_id == "anthropic-compat":
+            env_key = os.environ.get("ANTHROPIC_COMPAT_API_KEY", "").strip()
+
+        resolved_url = (base_url or "").strip() or env_url
+        resolved_key = api_key if api_key is not None else env_key
+
+        # 单中转站多厂商映射：若该厂商未配独立密钥且配置了 RELAY_BASE_URL + RELAY_API_KEY，自动接管路由
+        relay_url = os.environ.get("RELAY_BASE_URL", "").strip()
+        relay_key = os.environ.get("RELAY_API_KEY", "").strip()
+        if api_key is None and not resolved_key and relay_url and relay_key:
+            relay_raw = os.environ.get("RELAY_PROVIDERS", "").strip()
+            relay_targets = (
+                {x.strip().lower() for x in relay_raw.split(",") if x.strip()}
+                if relay_raw
+                else {"openai", "anthropic-compat"}
+            )
+            if provider_id in relay_targets:
+                resolved_key = relay_key
+                if not resolved_url:
+                    resolved_url = relay_url
+                self.uses_relay = True
+
+        self.base_url = (resolved_url or self.spec.base_url).rstrip("/")
+        self.api_key = resolved_key
 
     def is_configured(self) -> bool:
         """检查当前厂商是否具备可调用的凭据（本地 Ollama 无需密钥）。"""
@@ -168,42 +311,61 @@ class UnifiedLLMClient:
             return True
         return bool(self.api_key.strip())
 
-    def chat_json(
-        self,
-        messages: list[dict[str, str]],
-        response_schema: dict[str, Any] | None = None,
-        temperature: float = 0.1,
-    ) -> tuple[dict[str, Any], ProviderRunRecord]:
-        """发送对话请求并解析严格 JSON 响应，同时返回性能与通过记录。"""
-        if not self.is_configured():
-            raise RuntimeError(f"厂商 {self.spec.vendor} 未配置环境变量 {self.spec.env_key}")
-
+    def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+    def _should_use_response_format(self) -> bool:
+        """Claude 系与 Anthropic 兼容中转通常不接受 OpenAI response_format，自动跳过避免 400。"""
+        if self.spec.id == "anthropic-compat":
+            return False
+        if "claude" in self.model.lower():
+            return False
+        return True
+
+    def _post_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with httpx.Client(timeout=self.timeout_sec) as client:
+            resp = client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=payload)
+            if resp.status_code in (400, 422) and "response_format" in payload:
+                fallback = {k: v for k, v in payload.items() if k != "response_format"}
+                resp = client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=fallback)
+            resp.raise_for_status()
+            return resp.json()
+
+    def chat_json(
+        self,
+        messages: list[dict[str, Any]],
+        response_schema: dict[str, Any] | None = None,
+        temperature: float = 0.1,
+    ) -> tuple[dict[str, Any], ProviderRunRecord]:
+        """发送对话请求并稳健提取 JSON 对象，同时返回 Token 与耗时记录。"""
+        if not self.is_configured():
+            raise RuntimeError(f"厂商 {self.spec.vendor} 未配置环境变量 {self.spec.env_key} 或中转站 RELAY_API_KEY")
 
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "temperature": temperature,
-            "response_format": {"type": "json_object"},
         }
-        if response_schema is not None:
-            payload["response_format"] = {
-                "type": "json_schema",
-                "json_schema": {"name": "eco_plan", "schema": response_schema},
-            }
+        if self._should_use_response_format():
+            if response_schema is not None:
+                payload["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {"name": "eco_plan", "schema": response_schema},
+                }
+            else:
+                payload["response_format"] = {"type": "json_object"}
 
         t0 = time.perf_counter()
-        with httpx.Client(timeout=self.timeout_sec) as client:
-            resp = client.post(f"{self.base_url}/chat/completions", headers=headers, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+        data = self._post_chat(payload)
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
 
-        content = data["choices"][0]["message"]["content"]
+        msg_obj = (data.get("choices") or [{}])[0].get("message") or {}
+        content = _normalize_message_content(msg_obj.get("content"))
         usage = data.get("usage") or {}
-        parsed = json.loads(content)
+        parsed = extract_json_object(content)
         record = ProviderRunRecord(
             provider_id=self.spec.id,
             vendor=self.spec.vendor,
@@ -216,17 +378,209 @@ class UnifiedLLMClient:
         )
         return parsed, record
 
+    def chat_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        tool_executor: Callable[[str, dict[str, Any]], str],
+        max_rounds: int = 5,
+        temperature: float = 0.1,
+    ) -> tuple[dict[str, Any], ProviderRunRecord, list[dict[str, Any]]]:
+        """支持 OpenAI Tool-Calling 多轮自主调用，不支持工具调用的中转端点自动退回 chat_json。"""
+        if not self.is_configured():
+            raise RuntimeError(f"厂商 {self.spec.vendor} 未配置环境变量 {self.spec.env_key} 或中转站 RELAY_API_KEY")
+
+        conv: list[dict[str, Any]] = [dict(m) for m in messages]
+        tool_trace: list[dict[str, Any]] = []
+        total_prompt = 0
+        total_completion = 0
+        t0 = time.perf_counter()
+
+        with httpx.Client(timeout=self.timeout_sec) as client:
+            for round_idx in range(1, max_rounds + 1):
+                payload: dict[str, Any] = {
+                    "model": self.model,
+                    "messages": conv,
+                    "temperature": temperature,
+                    "tools": tools,
+                    "tool_choice": "auto",
+                }
+                resp = client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=payload)
+                if resp.status_code in (400, 422):
+                    # 部分中转站模型暂未开放 Function Calling，降级回单轮 JSON 规划
+                    parsed, fallback_rec = self.chat_json(conv, temperature=temperature)
+                    fallback_rec.prompt_tokens += total_prompt
+                    fallback_rec.completion_tokens += total_completion
+                    fallback_rec.duration_ms = int((time.perf_counter() - t0) * 1000)
+                    return parsed, fallback_rec, tool_trace
+
+                resp.raise_for_status()
+                data = resp.json()
+                usage = data.get("usage") or {}
+                total_prompt += int(usage.get("prompt_tokens", 0))
+                total_completion += int(usage.get("completion_tokens", 0))
+
+                msg = (data.get("choices") or [{}])[0].get("message") or {}
+                tool_calls = msg.get("tool_calls") or []
+                content_str = _normalize_message_content(msg.get("content"))
+
+                assistant_msg: dict[str, Any] = {"role": "assistant", "content": content_str}
+                if tool_calls:
+                    assistant_msg["tool_calls"] = tool_calls
+                conv.append(assistant_msg)
+
+                if tool_calls and round_idx < max_rounds:
+                    for idx, tc in enumerate(tool_calls):
+                        fn = tc.get("function") or {}
+                        fn_name = str(fn.get("name") or "")
+                        raw_args = fn.get("arguments")
+                        if isinstance(raw_args, dict):
+                            args_dict = raw_args
+                        else:
+                            try:
+                                args_dict = json.loads(str(raw_args or "{}"))
+                                if not isinstance(args_dict, dict):
+                                    args_dict = {}
+                            except Exception:
+                                try:
+                                    args_dict = extract_json_object(str(raw_args or "{}"))
+                                except Exception:
+                                    args_dict = {}
+
+                        result_text = tool_executor(fn_name, args_dict)
+                        tool_trace.append(
+                            {
+                                "round": round_idx,
+                                "tool": fn_name,
+                                "arguments": args_dict,
+                                "result_preview": result_text[:280],
+                            }
+                        )
+                        conv.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": str(tc.get("id") or f"call_{round_idx}_{idx}"),
+                                "content": result_text,
+                            }
+                        )
+                    continue
+
+                if content_str.strip():
+                    try:
+                        parsed = extract_json_object(content_str)
+                        rec = ProviderRunRecord(
+                            provider_id=self.spec.id,
+                            vendor=self.spec.vendor,
+                            model=self.model,
+                            duration_ms=int((time.perf_counter() - t0) * 1000),
+                            prompt_tokens=total_prompt,
+                            completion_tokens=total_completion,
+                            passed=True,
+                            raw_content=content_str,
+                        )
+                        return parsed, rec, tool_trace
+                    except ValueError:
+                        pass
+                break
+
+        conv.append({"role": "user", "content": "请基于以上工具查询结果，立即仅输出最终严格的 JSON 对象（不要额外解释）。"})
+        parsed, final_rec = self.chat_json(conv, temperature=temperature)
+        final_rec.prompt_tokens += total_prompt
+        final_rec.completion_tokens += total_completion
+        final_rec.duration_ms = int((time.perf_counter() - t0) * 1000)
+        return parsed, final_rec, tool_trace
+
+    def probe_connection(self) -> dict[str, Any]:
+        """发送低开销最小探测请求，检查 API Key、中转站或本地 Ollama 连通性。"""
+        if not self.is_configured():
+            return {
+                "ok": False,
+                "provider_id": self.spec.id,
+                "vendor": self.spec.vendor,
+                "model": self.model,
+                "base_url": self.base_url,
+                "uses_relay": self.uses_relay,
+                "duration_ms": 0,
+                "detail": f"未配置凭据（环境变量 {self.spec.env_key} 或 RELAY_API_KEY）",
+            }
+        t0 = time.perf_counter()
+        try:
+            payload = {
+                "model": self.model,
+                "messages": [{"role": "user", "content": "Reply with OK only."}],
+                "max_tokens": 24,
+                "temperature": 0,
+            }
+            with httpx.Client(timeout=min(self.timeout_sec, 20.0)) as client:
+                resp = client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+            ms = int((time.perf_counter() - t0) * 1000)
+            returned_model = str(data.get("model") or self.model)
+            msg = _normalize_message_content((data.get("choices") or [{}])[0].get("message", {}).get("content"))
+            return {
+                "ok": True,
+                "provider_id": self.spec.id,
+                "vendor": self.spec.vendor,
+                "model": self.model,
+                "returned_model": returned_model,
+                "base_url": self.base_url,
+                "uses_relay": self.uses_relay,
+                "duration_ms": ms,
+                "detail": f"连通成功 ({returned_model}, {ms}ms): {msg.strip()[:40]}",
+            }
+        except Exception as exc:
+            ms = int((time.perf_counter() - t0) * 1000)
+            return {
+                "ok": False,
+                "provider_id": self.spec.id,
+                "vendor": self.spec.vendor,
+                "model": self.model,
+                "base_url": self.base_url,
+                "uses_relay": self.uses_relay,
+                "duration_ms": ms,
+                "detail": f"连接失败 ({ms}ms): {exc}",
+            }
+
+    def semantic_circuit_review(self, circuit_context: dict[str, Any]) -> tuple[dict[str, Any], ProviderRunRecord]:
+        """化身资深硬件评审官，针对规则盲区做电路语义、电源热功耗、接口与布局深层审图。"""
+        system_prompt = (
+            "你是一位有 15 年硬件量产经验的首席硬件评审工程师。静态规则已完成初步 10 项逻辑与 5 项 PCB DFM 检查，"
+            "请站在工程语义角度补充规则引擎覆盖不到的深度审图（如电源架构与 LDO 压差发热、充电/定时器件数值合理性、接口 ESD/去耦、跨板布局隐患等）。\n"
+            "请严格输出 JSON 对象，必须包含以下字段：\n"
+            '  "summary": 一句话总评,\n'
+            '  "overall_confidence": "high" | "medium" | "low",\n'
+            '  "architecture_notes": ["对供电/核心芯片/接口架构的分析建议", ...],\n'
+            '  "semantic_findings": [{"severity": "HIGH"|"MEDIUM"|"INFO", "area": "供电/接口/时钟/工艺", "title": "标题", "detail": "详述与电气依据", "designators": ["U1"], "suggestion": "可执行整改建议"}]\n'
+            "严禁捏造工程里不存在的位号或网络名。"
+        )
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": json.dumps(circuit_context, ensure_ascii=False)},
+        ]
+        raw, rec = self.chat_json(messages, temperature=0.15)
+        review = {
+            "summary": str(raw.get("summary") or "已完成电路语义深度评审"),
+            "overall_confidence": str(raw.get("overall_confidence") or "medium"),
+            "architecture_notes": [str(x) for x in (raw.get("architecture_notes") or [])],
+            "semantic_findings": [
+                item for item in (raw.get("semantic_findings") or []) if isinstance(item, dict)
+            ],
+        }
+        return review, rec
+
     def plan_eco_change(
         self,
         project_summary: dict[str, Any],
         user_request: str,
     ) -> tuple[dict[str, Any], ProviderRunRecord]:
-        """根据工程拓扑摘要与用户自然语言指令规划受控 ECO 变更步骤。"""
+        """单轮 JSON ECO 规划兼容入口。"""
         system_prompt = (
             "你是精通嘉立创 .eprj3 硬件工程的增量改版 (ECO) 规划专家。"
             "请根据给定工程器件/网络摘要和用户改版需求，输出严格 JSON 对象，包含字段："
             "target_designators (字符串数组)、hops (整数，默认0或1)、"
-            "locked_designators (建议锁定的器件位号数组)、actions (增量操作清单)、risk_notes (风险提示数组)。"
+            "summary (中文简述)、reasoning_summary (推导依据)、"
+            "actions (增量操作清单)、risk_notes (风险提示数组)。"
         )
         messages = [
             {"role": "system", "content": system_prompt},
