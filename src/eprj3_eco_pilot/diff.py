@@ -11,6 +11,7 @@ from eprj3_eco_pilot.models import (
     EcoDiffReport,
     PcbPoseMove,
     ProjectModel,
+    TrackWidthChange,
 )
 
 
@@ -88,6 +89,23 @@ def compute_eco_diff(
                     )
                 )
 
+    before_tracks_by_id = {t.record_id: t for t in before.pcb_tracks if t.record_id}
+    widened_by_net: dict[str, list[tuple[float, float]]] = {}
+    for ta in after.pcb_tracks:
+        tb = before_tracks_by_id.get(ta.record_id)
+        if tb is not None and abs(ta.width - tb.width) > 1e-4:
+            widened_by_net.setdefault(ta.net_name or tb.net_name, []).append((tb.width, ta.width))
+
+    widened_net_tracks = [
+        TrackWidthChange(
+            net_name=net,
+            segments_widened=len(pairs),
+            min_width_before_mil=round(min(p[0] for p in pairs), 3),
+            min_width_after_mil=round(min(p[1] for p in pairs), 3),
+        )
+        for net, pairs in sorted(widened_by_net.items())
+    ]
+
     before_nets = set(before.nets)
     after_nets = set(after.nets)
     added_nets = sorted(after_nets - before_nets)
@@ -115,6 +133,7 @@ def compute_eco_diff(
         removed_components=removed_components,
         modified_components=modified_components,
         moved_pcb_components=moved_pcb_components,
+        widened_net_tracks=widened_net_tracks,
         added_nets=added_nets,
         removed_nets=removed_nets,
         board_outline_changed=board_outline_changed,
@@ -181,6 +200,21 @@ def render_eco_diff_markdown(report: EcoDiffReport) -> str:
             )
     else:
         lines.append("_全部 PCB 器件保持 0.00 mil 原位锁定。_")
+
+    if report.widened_net_tracks:
+        lines.extend(
+            [
+                "",
+                "## 二（附）、PCB 铜皮走线线宽 DFM 优化",
+                "",
+                "| 网络名 | 调整线段数 | 原最小线宽 (mil) | 现最小线宽 (mil) |",
+                "| --- | --- | --- | --- |",
+            ]
+        )
+        for tw in report.widened_net_tracks:
+            lines.append(
+                f"| `{tw.net_name}` | {tw.segments_widened} | `{tw.min_width_before_mil}` | **`{tw.min_width_after_mil}`** |"
+            )
 
     lines.extend(["", "## 三、物理约束锁校验结果", ""])
     if report.lock_violations:

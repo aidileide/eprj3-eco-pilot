@@ -19,6 +19,7 @@ from eprj3_eco_pilot.diff import compute_eco_diff, render_eco_diff_markdown
 from eprj3_eco_pilot.graph import audit_bom_and_supply_chain
 from eprj3_eco_pilot.models import BomAuditReport, ConstraintLock, ImpactAnalysis, ProjectModel
 from eprj3_eco_pilot.parser import load_project
+from eprj3_eco_pilot.pcb_dfm import run_pcb_dfm_audit, verify_track_widening_clearance
 from eprj3_eco_pilot.signoff import (
     SignoffReport,
     parse_capacitance_farads,
@@ -232,6 +233,8 @@ class HardwareAuditorAgent:
         after_project = load_project(work_dir)
         bom_after = audit_bom_and_supply_chain(after_project)
         signoff_after = run_hardware_signoff(after_project)
+        dfm_before = run_pcb_dfm_audit(before_project)
+        dfm_after = run_pcb_dfm_audit(after_project)
         eco_diff = compute_eco_diff(before_project, after_project, lock=constraint_lock)
 
         audits: list[ElectricalAuditItem] = []
@@ -287,6 +290,20 @@ class HardwareAuditorAgent:
                     check="开放语义电路规格达标核验",
                     passed=sem_ok,
                     detail=sem_detail,
+                )
+            )
+
+        has_widen = bool(eco_diff.widened_net_tracks) or any(
+            a.action_type == "widen_pcb_net_tracks" for a in plan.actions
+        )
+        if has_widen:
+            clr_ok, clr_detail = verify_track_widening_clearance(before_project, after_project)
+            dfm_ok = clr_ok and (dfm_after.dfm_score >= dfm_before.dfm_score)
+            audits.append(
+                ElectricalAuditItem(
+                    check="PCB 铜皮加粗净距与 DFM 复验",
+                    passed=dfm_ok,
+                    detail=f"DFM 工艺分 {dfm_before.dfm_score} -> {dfm_after.dfm_score}/100；{clr_detail}",
                 )
             )
 
@@ -405,6 +422,8 @@ class HardwareAuditorAgent:
             bom_after=bom_after,
             signoff_before=signoff_before,
             signoff_after=signoff_after,
+            dfm_before=dfm_before,
+            dfm_after=dfm_after,
             constraint_lock=constraint_lock,
             plan=plan,
             client_verify=verify,

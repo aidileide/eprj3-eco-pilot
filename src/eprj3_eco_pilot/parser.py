@@ -812,3 +812,47 @@ def resize_board_outline(
     if not modified:
         raise KeyError("在工程 PCB 中未找到 BOARD_OUTLINE 记录")
     return modified
+
+
+def widen_pcb_net_tracks(
+    project_dir: Path,
+    net_name: str,
+    target_width_mil: float,
+) -> int:
+    """在主 `.epcb2` 中将指定网络所有窄于 `target_width_mil` 的未锁定铜皮线段原子加粗至目标线宽。"""
+    target_net = net_name.strip().upper()
+    if not target_net:
+        raise ValueError("网络名不可为空")
+    if target_width_mil <= 0.0:
+        raise ValueError(f"目标线宽必须大于 0 mil，当前={target_width_mil}")
+
+    root = project_dir.resolve()
+    _, pcb_files = _select_primary_board_files(root)
+    widened_count = 0
+
+    for pf in pcb_files:
+        docs = parse_container_file(pf)
+        main_doc = _find_main_document(docs, "PCB")
+        if main_doc is None:
+            continue
+
+        file_hit = False
+        for rec in main_doc.records:
+            if rec.type != "LINE" or rec.body_is_empty:
+                continue
+            if bool(rec.body.get("locked", False)):
+                continue
+            cur_net = str(rec.body.get("netName") or "").strip().upper()
+            if cur_net != target_net:
+                continue
+            cur_w = float(rec.body.get("width") or 0.0)
+            if 0.0 < cur_w < target_width_mil - 1e-4:
+                rec.body["width"] = round(float(target_width_mil), 3)
+                rec.raw_line = None
+                widened_count += 1
+                file_hit = True
+
+        if file_hit:
+            pf.write_bytes(serialize_container_documents(docs).encode("utf-8"))
+
+    return widened_count

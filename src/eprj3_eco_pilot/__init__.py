@@ -41,10 +41,11 @@ from eprj3_eco_pilot.parser import (
     parse_container_file,
     serialize_container_documents,
     update_component_attr_in_sch,
+    widen_pcb_net_tracks,
 )
 from eprj3_eco_pilot.snapshot import EcoTransactionError, SnapshotManager, eco_transaction
 
-__version__ = "2.5.0"
+__version__ = "2.6.0"
 
 __all__ = [
     "__version__",
@@ -84,4 +85,5 @@ __all__ = [
     "serialize_container_documents",
     "update_component_attr_in_sch",
     "verify_constraint_locks",
+    "widen_pcb_net_tracks",
 ]

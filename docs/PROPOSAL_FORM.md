@@ -1,4 +1,4 @@
-# 嘉立创EDA「AI驱动硬件开发工具生态热身赛」两阶段报名与作品提交指南（v2.5 终稿对齐版）
+# 嘉立创EDA「AI驱动硬件开发工具生态热身赛」两阶段报名与作品提交指南（v2.6 终稿对齐版）
 
 > 本文件严格对齐官方活动页（<https://oshwhub.com/activities/ai-hardware-tool-ecosystem>）表单源码校验规则编写。当前参赛需先后经历**「报名立项」**与**「提交作品」**两个表单阶段（截止时间均为 **`2027-02-12`**）。
 
@@ -62,16 +62,16 @@
 ### 可直接复制填入【提交作品】表单的「目标完成情况简述」草稿
 
 ```markdown
-一、立项目标 100% 达成并超额升级至 v2.5
-1. 深度接入 .eprj3 与 lceda-pro CLI：无损解析多板/多页/CRLF 编码工程（自动过滤 Simulation* 与空副本），联动本机嘉立创EDA专业版（v4.1.123）完成实时物料核验（getByLcscIds）、双层 format validate 门禁及 SCH_Drc / importChanges / PCB_Drc 闭环。
-2. 真 AI Agent 自主探索与硬件护栏双脑协同：首轮剥离标准答案，驱动大模型通过 5 项硬件工具（查器件引脚、追信号网表、检索核验 Basic Part 等）自主规划；HardwareAuditorAgent 严格把关 0.001 mil 物理约束锁、立创真料号在库核验与焊盘封装零错配（拦截 0402/0603 错换与幻觉料号），异常自动触发全目录 SHA-256 字节级回滚与自主反思纠错。
+一、立项目标 100% 达成并全面进化至 v2.6
+1. 深度接入 .eprj3、lceda-pro CLI 与立创全库：无损解析多板/多页/CRLF 工程，构建「桌面端实时库 + 52 项标准 E24 库 + 立创商城公开 API 全库核验」三级防误杀验证链，联动桌面嘉立创EDA专业版（v4.1.123）跑通双层 format validate 与 SCH_Drc / importChanges / PCB_Drc 闭环。
+2. 真 AI Agent 自主探索 + 版图级 DFM 加粗闭环：首轮剥离标准答案，驱动大模型多轮调用 5 大硬件工具查引脚网表与算芯片公式；新增受控 PCB 细电源线自动加粗动作与本地二维欧氏铜皮净距 DRC 校验（官方 RA6E2 板 +5V 加粗 21 段至 12 mil、净距 9.40 mil，DFM 分从 95 升至 100/100；超限短路或错封装/假料号立即触发全目录 SHA-256 100% 字节级回滚与反思重试）。
 3. 6 大标准用例实证（5 块独立真板 + 1 项跨网表公式计算挑战）：
    - Case 0 (BREATH-555)：健康分 27->100，消除 3 项致命逻辑雷，省 SMT 费 ¥80，实机 SCH_Drc=0 / PCB_Drc=0；
-   - Case 1 (官方立创·地奇星 RA6E2)：平替 4 组 0402 扩展库阻容，健康分 87->100，实省 ¥80，35/35 零漂移；
+   - Case 1 (官方立创·地奇星 RA6E2)：平替 4 组 0402 扩展库阻容（省 ¥80）并支持 +5V 铜皮加粗至 DFM 100 分，35/35 零漂移；
    - Case 2 (官方 eprj3-example)：拦截 L1 +45 mil 与缩框 -120 mil，全工程 8 文件 SHA-256 100% 字节级复原；
-   - Case 3 (官方 KiCad 迁移工程) & Case 4 (官方 294 器件 4 层矩阵胸牌)：多板隔离审计、5 项嘉立创 PCB DFM 工艺体检与供应链盘点全通；
+   - Case 3 (官方 KiCad 迁移工程) & Case 4 (官方 294 器件 4 层矩阵胸牌)：多板隔离审计、5 项 PCB DFM 体检与供应链盘点全通；
    - Case 5 (真 Agent 专属开放语义改版)：仅给芯片 U1/U3 锚点，纯规则引擎止步于 RULE_LIMIT (5/6)，而 4 家外部大模型均自主调用 6~7 次工具追出 PROG/RAMP 网络上的 R3/C5，按 TP4056 与 TLC555 公式精准换为 0603 4.7kΩ (C23162, ~255mA) 与 10uF (C19702, ~1.39s)，达成 6/6 满分。
-4. 生态开放与一键复现：内置 Web Studio v2.5 双视口工作台、BOM/CPL/HTML 投产包导出、8 工具标准 stdio MCP Server（免 API 挂载至 DeepSeek Harness / Claude Code / Antigravity）及 38 项自动化测试与 GitHub Actions CI。
+4. 生态开放与一键复现：内置 Web Studio v2.6（双视口基线对比、点击网络高亮铜皮、交互式 AI 电路顾问问答、内嵌 ECO 变更单 HTML 报告导出）、9 工具标准 stdio MCP Server（免 API 挂载至 DeepSeek Harness / Claude Code / Antigravity）及 41 项自动化测试与 GitHub Actions CI。
 
 二、已实测通过的 4 家外部大模型厂商（附 eval/benchmark_report.md 可复现记录）
 1. DeepSeek (deepseek-chat)：6/6 PASSED，自主工具调用 15 次，平均耗时 39.9s

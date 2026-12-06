@@ -18,7 +18,7 @@ from eprj3_eco_pilot.graph import audit_bom_and_supply_chain, compute_impact_sub
 from eprj3_eco_pilot.llm_client import ProviderRunRecord, UnifiedLLMClient, extract_json_object, load_dotenv_if_present
 from eprj3_eco_pilot.mcp_server import handle_jsonrpc_message
 from eprj3_eco_pilot.parser import load_project
-from eprj3_eco_pilot.signoff import VERIFIED_BASIC_PARTS, run_hardware_signoff
+from eprj3_eco_pilot.signoff import ALL_VERIFIED_PARTS, VERIFIED_BASIC_PARTS, run_hardware_signoff
 from eprj3_eco_pilot.web import create_app
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -92,8 +92,9 @@ def test_planner_exposes_all_28_basic_parts_and_tool_calling(monkeypatch: pytest
         r_miss = json.loads(tool_executor("search_verified_basic_parts", {"footprint": "0402", "kind": "R", "value_hint": "999M"}))
         r_lkp = json.loads(tool_executor("lookup_lcsc_part", {"lcsc_ids": ["C25744", "C99999999"]}))
         assert "C60490" in r1 and "C1525" in r2
-        assert r_all["count"] == len(VERIFIED_BASIC_PARTS) == 28
-        assert {"C1525", "C52923", "C1554", "C25744"}.issubset({item["lcsc_part"] for item in r_all["parts"]})
+        assert r_all["count"] == len(ALL_VERIFIED_PARTS) == 52
+        assert len(VERIFIED_BASIC_PARTS) == 28
+        assert {"C1525", "C52923", "C1554", "C25744", "C25819", "C4190"}.issubset({item["lcsc_part"] for item in r_all["parts"]})
         assert r_miss["exact_match"] is False and all(p["footprint"] == "0402" and p["kind"] == "R" for p in r_miss["parts"])
         assert r_lkp["verifications"][0]["found"] is True and r_lkp["verifications"][1]["found"] is False
 
@@ -304,7 +305,7 @@ def test_web_v24_llm_test_ai_review_and_mcp_config(monkeypatch: pytest.MonkeyPat
     )
 
     client = TestClient(create_app(work_root=tmp_path / "studio"))
-    assert client.get("/api/health").json()["version"] == "2.5.0"
+    assert client.get("/api/health").json()["version"] == "2.6.0"
 
     mcp_res = client.get("/api/mcp/config")
     assert mcp_res.status_code == 200
@@ -661,3 +662,153 @@ def test_case5_open_semantic_eco_multi_step_tool_reasoning(
     assert len(res.constraint_lock.locked_designators) == 40
     assert len(res.eco_diff.moved_pcb_components) == 0
     assert len(res.plan.tool_calls_trace) == 4
+
+
+def test_v26_ra6e2_power_track_widen_dfm_100_and_overwiden_clearance_rollback(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """验证 RA6E2 +5V 电源线安全加粗至 12mil 使 DFM 升至 100 分，而超限加粗(32mil 短路风险)被二维铜皮净距拦截并 SHA-256 回滚。"""
+    import eprj3_eco_pilot.agents.orchestrator as orch_mod
+    import eprj3_eco_pilot.agents.executor_agent as exec_mod
+
+    monkeypatch.setattr(orch_mod, "_try_default_bridge", lambda: None)
+    monkeypatch.setattr(exec_mod, "_try_default_bridge", lambda: None)
+    orch = EcoMultiAgentOrchestrator()
+
+    # 1) 安全加粗 +5V -> 12 mil：21 段铜皮加粗、净距 9.40 mil >= 5.0 mil，DFM 分从 95 跃升至 100/100
+    res_ok = orch.run(
+        EcoRequest(
+            project_dir=CASE1_RA6E2_DIR,
+            instruction="将偏细电源网络 +5V 的 PCB 铜皮走线安全加粗至 12 mil，严禁改动器件布局",
+            target_designators=["U1"],
+            provider="deterministic",
+            live_eda=False,
+            work_dir=tmp_path / "widen_ok",
+        )
+    )
+    assert res_ok.status == "PASSED"
+    assert res_ok.rollback_triggered is False
+    assert res_ok.dfm_before is not None and res_ok.dfm_before.dfm_score == 95
+    assert res_ok.dfm_after is not None and res_ok.dfm_after.dfm_score == 100
+    assert len(res_ok.eco_diff.widened_net_tracks) == 1
+    assert res_ok.eco_diff.widened_net_tracks[0].segments_widened == 21
+    assert res_ok.eco_diff.widened_net_tracks[0].min_width_after_mil == 12.0
+
+    # 2) 危险加粗 +5V -> 32 mil（导致距异网边缘净距跌破 5.0 mil 短路红线）：自动拦截并 SHA-256 100% 字节级复原
+    res_bad = orch.run(
+        EcoRequest(
+            project_dir=CASE1_RA6E2_DIR,
+            instruction="危险加粗测试：将 +5V 走线强行加粗至 32 mil",
+            target_designators=["U1"],
+            provider="deterministic",
+            live_eda=False,
+            work_dir=tmp_path / "widen_bad",
+        )
+    )
+    assert res_bad.status == "ROLLED_BACK"
+    assert res_bad.rollback_triggered is True
+    assert res_bad.rollback_verified is True
+    assert res_bad.sha256_before == res_bad.sha256_after
+
+
+def test_v26_three_tier_lcsc_public_api_prevents_false_rejection(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """验证三级 LCSC 核验器通过公开 API 放行不在本地 52 项字典内的真实立创器件（防误杀），同时拦截假料号。"""
+    import eprj3_eco_pilot.agents.planner_agent as plan_mod
+    import eprj3_eco_pilot.agents.orchestrator as orch_mod
+    import eprj3_eco_pilot.agents.executor_agent as exec_mod
+
+    monkeypatch.setattr(orch_mod, "_try_default_bridge", lambda: None)
+    monkeypatch.setattr(exec_mod, "_try_default_bridge", lambda: None)
+    monkeypatch.setattr(
+        plan_mod,
+        "fetch_lcsc_public_part",
+        lambda cid, timeout_sec=3.5: (
+            {
+                "found": True,
+                "name": "0603WAF6802T5E",
+                "manufacturer_part": "0603WAF6802T5E",
+                "footprint_name": "0603",
+                "value": "68kΩ",
+                "jlcpcb_class": "Extended Part",
+                "has_3d_model": True,
+            }
+            if cid == "C23231"
+            else {"found": False}
+        ),
+    )
+
+    orch = EcoMultiAgentOrchestrator()
+    clean_555 = REPO_ROOT / "examples" / "_fixtures" / "breath555-clean"
+    res = orch.run(
+        EcoRequest(
+            project_dir=clean_555,
+            instruction="将 R8 更换为 68kΩ 电阻 C23231，严禁改动 PCB 布局",
+            target_designators=["R8"],
+            explicit_actions=[
+                EcoAction(
+                    action_type="update_sch_attrs",
+                    designator="R8",
+                    updates={"Value": "68kΩ", "Name": "68kΩ", "Supplier Part": "C23231"},
+                )
+            ],
+            provider="deterministic",
+            live_eda=False,
+            work_dir=tmp_path / "pub_ok",
+        )
+    )
+    assert res.status == "PASSED"
+    assert res.plan.lcsc_verifications[0].source == "lcsc_public_api"
+    assert res.plan.lcsc_verifications[0].found is True
+
+
+def test_v26_interactive_circuit_ask_and_enriched_html_report(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """验证 /api/project/ask 交互式电路顾问及导出 report.html 完整内嵌 AI 工程变更单与铜皮加粗记录。"""
+    import eprj3_eco_pilot.agents.orchestrator as orch_mod
+    import eprj3_eco_pilot.agents.executor_agent as exec_mod
+
+    monkeypatch.setattr(orch_mod, "_try_default_bridge", lambda: None)
+    monkeypatch.setattr(exec_mod, "_try_default_bridge", lambda: None)
+
+    client = TestClient(create_app(work_root=tmp_path / "studio_v26"))
+
+    # 1) 交互式电路顾问查询 RA6E2 的 +5V 线宽与 U1 连接
+    ask_res = client.post(
+        "/api/project/ask",
+        json={
+            "case_id": "case1-ra6e2-mcu-devboard",
+            "question": "请检查 +5V 网络最小线宽以及 U1 连接",
+            "provider": "deterministic",
+        },
+    )
+    assert ask_res.status_code == 200
+    ask_json = ask_res.json()
+    assert "+5V" in ask_json["answer"] and "8.00 mil" in ask_json["answer"]
+    assert ask_json["suggested_eco_instruction"] != ""
+
+    # 2) 运行一次 +5V 走线加粗改版后导出 report.html，校验 ECO Diff 与加粗明细已嵌入报告
+    eco_res = client.post(
+        "/api/eco/run",
+        json={
+            "case_id": "case1-ra6e2-mcu-devboard",
+            "instruction": "将 +5V 电源走线安全加粗至 12 mil",
+            "target_designators": ["U1"],
+            "provider": "deterministic",
+            "live_eda": False,
+        },
+    )
+    assert eco_res.status_code == 200
+    eco_data = eco_res.json()
+    assert eco_data["status"] == "PASSED"
+
+    rep_res = client.get(f"/api/project/export/report.html?project_dir={eco_data['work_project_dir']}")
+    assert rep_res.status_code == 200
+    assert "AI 工程变更单 (ECO Diff)" in rep_res.text
+    assert "加粗 21 段铜皮" in rep_res.text
+    assert "v2.6.0" in rep_res.text

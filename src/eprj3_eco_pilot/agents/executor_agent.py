@@ -15,6 +15,7 @@ from eprj3_eco_pilot.parser import (
     move_pcb_component,
     resize_board_outline,
     update_component_attrs_in_sch,
+    widen_pcb_net_tracks,
 )
 from eprj3_eco_pilot.snapshot import SnapshotManager
 
@@ -87,6 +88,8 @@ class ExecutionBridgeAgent:
                 try:
                     if act.action_type == "update_sch_attrs" and act.designator and act.updates:
                         update_component_attrs_in_sch(work_dir, act.designator, act.updates)
+                    elif act.action_type == "widen_pcb_net_tracks" and act.net_name and act.target_width_mil > 0:
+                        widen_pcb_net_tracks(work_dir, act.net_name, act.target_width_mil)
                     elif act.action_type == "move_pcb_component" and act.designator:
                         move_pcb_component(work_dir, act.designator, act.dx_mil, act.dy_mil, act.d_angle)
                     elif act.action_type == "resize_board_outline":

@@ -26,7 +26,7 @@ from eprj3_eco_pilot.signoff import run_hardware_signoff
 
 app = typer.Typer(
     name="eco-pilot",
-    help="EPRJ3-ECO-Pilot v2.5：面向嘉立创 .eprj3 与 lceda-pro CLI 的真 AI Agent 排雷、跨网表改版、PCB DFM、SMT 省钱与 MCP 平台",
+    help="EPRJ3-ECO-Pilot v2.6：面向嘉立创 .eprj3 与 lceda-pro CLI 的真 AI Agent 排雷、跨网表改版、PCB 线宽 DFM 闭环、电路问答与 MCP 平台",
     no_args_is_help=True,
 )
 console = Console()
@@ -596,6 +596,28 @@ def llm_test(
     else:
         console.print(f"[red][FAIL][/red] {res['provider_id']} ({res['model']}) -> {res['detail']}")
         raise typer.Exit(code=1)
+
+
+@app.command()
+def ask(
+    project_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="目标 .eprj3 工程目录"),
+    question: str = typer.Option(..., "--question", "-q", help="针对当前硬件工程的自然语言问题"),
+    provider: str = typer.Option("deterministic", "--provider", "-p", help="推理引擎：deterministic 或 13 家厂商 ID"),
+    model: Optional[str] = typer.Option(None, "--model", "-m", help="可选覆盖默认模型名"),
+) -> None:
+    """只读交互式电路顾问：查询原理图网表、走线宽度与立创物料库回答工程问题（零文件修改）。"""
+    from eprj3_eco_pilot.agents.planner_agent import answer_circuit_question
+
+    proj = load_project(project_dir)
+    ans = answer_circuit_question(proj, question=question, provider=provider, model=model)
+    console.print(
+        Panel(
+            ans["answer"],
+            title=f"硬件电路顾问 ({ans['provider_id']} / {ans['model']} · 工具调用 {len(ans.get('tool_calls_trace') or [])} 次)",
+        )
+    )
+    if ans.get("suggested_eco_instruction"):
+        console.print(f"[cyan]推荐受控 ECO 指令：[/cyan]{ans['suggested_eco_instruction']}")
 
 
 if __name__ == "__main__":

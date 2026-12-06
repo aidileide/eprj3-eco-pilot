@@ -130,8 +130,10 @@ def generate_signoff_html_report(
     project: ProjectModel,
     signoff: SignoffReport | None = None,
     dfm: PcbDfmSummary | None = None,
+    eco_result: dict[str, Any] | None = None,
+    ai_review: dict[str, Any] | None = None,
 ) -> str:
-    """生成零外部 CDN 依赖、可直接归档或浏览器打印 PDF 的单文件签核报告。"""
+    """生成零外部 CDN 依赖、可直接归档或浏览器打印 PDF 的单文件签核与 ECO 变更报告。"""
     so = signoff or run_hardware_signoff(project)
     dfm_rep = dfm or run_pcb_dfm_audit(project)
     bom = audit_bom_and_supply_chain(project)
@@ -172,6 +174,53 @@ def generate_signoff_html_report(
         for g in bom.groups
     )
 
+    eco_html = ""
+    if isinstance(eco_result, dict):
+        plan_obj = eco_result.get("plan") or {}
+        diff_obj = eco_result.get("eco_diff") or {}
+        mods = diff_obj.get("modified_components") or []
+        widens = diff_obj.get("widened_net_tracks") or []
+        reasoning = str(plan_obj.get("reasoning_summary") or plan_obj.get("summary") or "")
+        mod_rows = "".join(
+            f"<tr><td><code>{html.escape(str(m.get('designator', '')))}</code></td>"
+            f"<td>{html.escape('; '.join(f'{k}: {v[0]} → {v[1]}' for k, v in (m.get('changes') or {}).items()))}</td></tr>"
+            for m in mods
+        )
+        widen_rows = "".join(
+            f"<tr><td><code>{html.escape(str(w.get('net_name', '')))}</code></td>"
+            f"<td>加粗 {int(w.get('segments_widened', 0))} 段铜皮：{w.get('min_width_before_mil')} → {w.get('min_width_after_mil')} mil</td></tr>"
+            for w in widens
+        )
+        eco_html = (
+            f"<h2>零、AI 工程变更单 (ECO Diff) · 引擎 <code>{html.escape(str(plan_obj.get('model') or eco_result.get('provider') or 'rule-engine'))}</code></h2>"
+            + (f"<p>{html.escape(reasoning)}</p>" if reasoning else "")
+            + (
+                f"<table><thead><tr><th style='width:140px'>变更对象</th><th>变更明细</th></tr></thead><tbody>{mod_rows}{widen_rows}</tbody></table>"
+                if (mod_rows or widen_rows)
+                else '<p class="muted">本次运行未产生属性或铜皮变更。</p>'
+            )
+        )
+
+    eff_rev = ai_review or (eco_result.get("ai_review") if isinstance(eco_result, dict) else None)
+    ai_rev_html = ""
+    if isinstance(eff_rev, dict) and (eff_rev.get("summary") or eff_rev.get("semantic_findings")):
+        sf_rows = "".join(
+            f"<tr><td><code>{html.escape(str(sf.get('severity', 'INFO')))}</code></td>"
+            f"<td>{html.escape(str(sf.get('title', '')))}</td>"
+            f"<td>{html.escape(str(sf.get('detail', '')))}</td>"
+            f"<td>{html.escape(str(sf.get('suggestion', '-')))}</td></tr>"
+            for sf in (eff_rev.get("semantic_findings") or [])
+        )
+        ai_rev_html = (
+            f"<h2>附、方向 9 AI 深度电路语义评审（<code>{html.escape(str(eff_rev.get('model', 'LLM')))}</code>）</h2>"
+            f"<p>{html.escape(str(eff_rev.get('summary', '')))}</p>"
+            + (
+                f"<table><thead><tr><th style='width:80px'>级别</th><th style='width:200px'>审查点</th><th>分析说明</th><th>改进建议</th></tr></thead><tbody>{sf_rows}</tbody></table>"
+                if sf_rows
+                else ""
+            )
+        )
+
     free_tag = "符合 100×100 mm 免费打样" if dfm_rep.free_prototype_eligible else "超出免费打样尺寸"
     return f"""<!doctype html>
 <html lang="zh-CN">
@@ -210,7 +259,7 @@ def generate_signoff_html_report(
       <h1>投产前电路排雷与嘉立创 DFM 签核报告</h1>
       <div class="muted">工程名称：<strong>{html.escape(project.name)}</strong> · {dfm_rep.layers_count} 层板 · {dfm_rep.board_width_mm:.2f} × {dfm_rep.board_height_mm:.2f} mm（{free_tag}）</div>
     </div>
-    <div class="meta">生成时间：{html.escape(now_str)}<br/>EPRJ3-ECO-Pilot v2.3.0</div>
+    <div class="meta">生成时间：{html.escape(now_str)}<br/>EPRJ3-ECO-Pilot v2.6.0</div>
   </header>
 
   <div class="kpis">
@@ -219,6 +268,9 @@ def generate_signoff_html_report(
     <div class="kpi"><div class="kpi-label">SMT 扩展换料费 / 可省</div><div class="kpi-val">¥{bom.estimated_extended_fee_rmb:.0f} / 省 ¥{so.total_potential_savings_rmb:.0f}</div></div>
     <div class="kpi"><div class="kpi-label">器件与布线规模</div><div class="kpi-val">{bom.total_parts} 颗 / {len(project.pcb_tracks)} 线</div></div>
   </div>
+
+  {eco_html}
+  {ai_rev_html}
 
   <h2>一、10 项投产前电路逻辑排雷与供应链体检</h2>
   <table>

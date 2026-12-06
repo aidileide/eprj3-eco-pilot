@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from eprj3_eco_pilot.agents import EcoMultiAgentOrchestrator, EcoRequest
+from eprj3_eco_pilot.agents.planner_agent import answer_circuit_question
 from eprj3_eco_pilot.cases import discover_cases
 from eprj3_eco_pilot.cli_bridge import LcedaCliBridge, find_lceda_executable
 from eprj3_eco_pilot.export_pack import export_production_pack
@@ -21,7 +22,7 @@ from eprj3_eco_pilot.pcb_dfm import run_pcb_dfm_audit
 from eprj3_eco_pilot.signoff import run_hardware_signoff
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "eprj3-eco-pilot", "version": "2.5.0"}
+SERVER_INFO = {"name": "eprj3-eco-pilot", "version": "2.6.0"}
 
 
 def build_mcp_config_dict(repo_root: Path | None = None) -> dict[str, Any]:
@@ -169,6 +170,19 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "properties": {},
         },
     },
+    {
+        "name": "ask_eprj3_question",
+        "description": "只读交互式电路顾问：针对 .eprj3 工程提问（如计算振荡周期、核查线宽载流、分析过压风险），返回定量解答与涉事位号/网络。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_dir": {"type": "string", "description": "目标 .eprj3 工程文件夹路径"},
+                "question": {"type": "string", "description": "自然语言硬件工程问题"},
+                "provider": {"type": "string", "default": "deterministic", "description": "推理引擎 ID，默认 deterministic，可传 deepseek 等"},
+            },
+            "required": ["project_dir", "question"],
+        },
+    },
 ]
 
 
@@ -229,6 +243,8 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             "rollback_verified": res.rollback_verified,
             "health_before": res.signoff_before.health_score if res.signoff_before else None,
             "health_after": res.signoff_after.health_score if res.signoff_after else None,
+            "dfm_before": res.dfm_before.dfm_score if res.dfm_before else None,
+            "dfm_after": res.dfm_after.dfm_score if res.dfm_after else None,
             "smt_fee_before_rmb": res.bom_before.estimated_extended_fee_rmb,
             "smt_fee_after_rmb": res.bom_after.estimated_extended_fee_rmb if res.bom_after else None,
             "locked_designators_count": len(res.constraint_lock.locked_designators),
@@ -236,6 +252,7 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             "tool_calls_trace": res.plan.tool_calls_trace,
             "actions": [a.model_dump(mode="json") for a in res.plan.actions],
             "modified_components": [m.model_dump(mode="json") for m in res.eco_diff.modified_components],
+            "widened_net_tracks": [w.model_dump(mode="json") for w in res.eco_diff.widened_net_tracks],
             "electrical_audits": [a.model_dump(mode="json") for a in res.electrical_audits],
             "ai_review": res.ai_review,
         }
@@ -341,6 +358,14 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 for c in cases
             ],
         }
+
+    if name == "ask_eprj3_question":
+        proj = load_project(Path(arguments["project_dir"]))
+        return answer_circuit_question(
+            proj,
+            question=str(arguments["question"]),
+            provider=str(arguments.get("provider", "deterministic")),
+        )
 
     raise ValueError(f"未知 MCP 工具: {name}")
 

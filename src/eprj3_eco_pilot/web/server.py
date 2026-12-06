@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from eprj3_eco_pilot.agents import EcoMultiAgentOrchestrator, EcoRequest
 from eprj3_eco_pilot.agents.orchestrator import build_semantic_review_context
+from eprj3_eco_pilot.agents.planner_agent import answer_circuit_question
 from eprj3_eco_pilot.agents.schemas import EcoAction
 from eprj3_eco_pilot.cases import CaseSpec, discover_cases
 from eprj3_eco_pilot.cli_bridge import LcedaCliBridge, LcedaCliError, find_lceda_executable
@@ -89,6 +90,19 @@ class AiReviewPayload(BaseModel):
     custom_base_url: str | None = None
 
 
+class AskCircuitPayload(BaseModel):
+    """触发只读交互式硬件电路顾问问答的请求载荷。"""
+
+    case_id: str | None = None
+    project_dir: str | None = None
+    question: str
+    history: list[dict[str, str]] = []
+    provider: str = "deterministic"
+    model: str | None = None
+    custom_api_key: str | None = None
+    custom_base_url: str | None = None
+
+
 def _extract_board_bounds(project: ProjectModel) -> dict[str, Any]:
     """委托公共板框边界计算逻辑以保持接口兼容。"""
     return extract_board_bounds(project)
@@ -105,14 +119,16 @@ def create_app(
     work_root: Path | None = None,
     benchmark_json_path: Path | None = None,
 ) -> FastAPI:
-    """构建配置完整的 EPRJ3-ECO-Pilot v2.5 Web Studio 应用。"""
-    app = FastAPI(title="EPRJ3-ECO-Pilot Studio v2.5", version="2.5.0")
+    """构建配置完整的 EPRJ3-ECO-Pilot v2.6 Web Studio 应用。"""
+    app = FastAPI(title="EPRJ3-ECO-Pilot Studio v2.6", version="2.6.0")
     ex_dir = (examples_dir or (REPO_ROOT / "examples")).resolve()
     studio_work = (work_root or (REPO_ROOT / "runs" / "studio")).resolve()
     bench_path = (benchmark_json_path or (REPO_ROOT / "eval" / "benchmark_results.json")).resolve()
 
     project_cache: dict[str, tuple[tuple[int, int], ProjectModel]] = {}
     render_cache: dict[str, dict[str, Any]] = {}
+    last_eco_by_dir: dict[str, dict[str, Any]] = {}
+    last_review_by_dir: dict[str, dict[str, Any]] = {}
 
     def _get_cases_map() -> dict[str, CaseSpec]:
         return {c.case_id: c for c in discover_cases(ex_dir)}
@@ -180,7 +196,7 @@ def create_app(
                 doctor_info = {"error": str(exc)}
         return {
             "ok": True,
-            "version": "2.5.0",
+            "version": "2.6.0",
             "lceda_available": exe is not None,
             "lceda_executable": str(exe) if exe else None,
             "lceda_doctor": doctor_info,
@@ -348,8 +364,11 @@ def create_app(
         proj_path = _resolve_project_dir(case_id, project_dir)
         proj = _load_cached(proj_path)
         stem = _safe_download_stem(proj.name)
+        dir_key = str(proj_path.resolve())
+        eco_res = last_eco_by_dir.get(dir_key)
+        ai_rev = last_review_by_dir.get(dir_key)
         return Response(
-            content=generate_signoff_html_report(proj).encode("utf-8"),
+            content=generate_signoff_html_report(proj, eco_result=eco_res, ai_review=ai_rev).encode("utf-8"),
             media_type="text/html; charset=utf-8",
             headers={
                 "Content-Disposition": f'attachment; filename="{stem}_signoff_report.html"',
@@ -542,7 +561,12 @@ def create_app(
         req = _build_eco_request(payload)
         orch = EcoMultiAgentOrchestrator()
         res = orch.run(req)
-        return res.model_dump(mode="json")
+        dumped = res.model_dump(mode="json")
+        work_p = getattr(res, "work_project_dir", None)
+        if work_p is not None:
+            last_eco_by_dir[str(Path(work_p).resolve())] = dumped
+        last_eco_by_dir[str(req.project_dir.resolve())] = dumped
+        return dumped
 
     @app.post("/api/eco/stream")
     def api_eco_stream(payload: EcoRunPayload) -> StreamingResponse:
@@ -556,7 +580,12 @@ def create_app(
                     req,
                     on_event=lambda evt: q.put(("agent_event", evt.model_dump(mode="json"))),
                 )
-                q.put(("result", res.model_dump(mode="json")))
+                dumped = res.model_dump(mode="json")
+                work_p = getattr(res, "work_project_dir", None)
+                if work_p is not None:
+                    last_eco_by_dir[str(Path(work_p).resolve())] = dumped
+                last_eco_by_dir[str(req.project_dir.resolve())] = dumped
+                q.put(("result", dumped))
             except Exception as exc:
                 q.put(("error", {"message": str(exc)}))
             finally:
@@ -625,17 +654,36 @@ def create_app(
             review, rec = client.semantic_circuit_review(ctx)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"AI 深度电路审图失败: {exc}") from exc
+        ai_out = {
+            **review,
+            "provider_id": rec.provider_id,
+            "model": rec.model,
+            "duration_ms": rec.duration_ms,
+            "prompt_tokens": rec.prompt_tokens,
+            "completion_tokens": rec.completion_tokens,
+        }
+        last_review_by_dir[str(proj_path.resolve())] = ai_out
         return {
-            "ai_review": {
-                **review,
-                "provider_id": rec.provider_id,
-                "model": rec.model,
-                "duration_ms": rec.duration_ms,
-                "prompt_tokens": rec.prompt_tokens,
-                "completion_tokens": rec.completion_tokens,
-            },
+            "ai_review": ai_out,
             "llm_record": rec.model_dump(mode="json"),
         }
+
+    @app.post("/api/project/ask")
+    def api_project_ask(payload: AskCircuitPayload) -> dict[str, Any]:
+        proj_path = _resolve_project_dir(payload.case_id, payload.project_dir)
+        proj = _load_cached(proj_path)
+        try:
+            return answer_circuit_question(
+                proj,
+                question=payload.question,
+                history=payload.history,
+                provider=payload.provider,
+                model=payload.model,
+                api_key=payload.custom_api_key,
+                base_url=payload.custom_base_url,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"电路顾问问答失败: {exc}") from exc
 
     @app.get("/api/mcp/config")
     def api_mcp_config() -> dict[str, Any]:

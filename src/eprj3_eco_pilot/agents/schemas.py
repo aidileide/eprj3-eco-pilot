@@ -15,6 +15,7 @@ from eprj3_eco_pilot.models import (
     EcoDiffReport,
     ImpactAnalysis,
 )
+from eprj3_eco_pilot.pcb_dfm import PcbDfmSummary
 from eprj3_eco_pilot.signoff import SignoffReport
 
 
@@ -37,9 +38,11 @@ class AgentEvent(BaseModel):
 class EcoAction(BaseModel):
     """可执行原子级硬件变更动作。"""
 
-    action_type: Literal["update_sch_attrs", "move_pcb_component", "resize_board_outline"]
+    action_type: Literal["update_sch_attrs", "widen_pcb_net_tracks", "move_pcb_component", "resize_board_outline"]
     designator: str | None = None
     updates: dict[str, str] = Field(default_factory=dict)
+    net_name: str | None = None
+    target_width_mil: float = 0.0
     dx_mil: float = 0.0
     dy_mil: float = 0.0
     d_angle: float = 0.0
@@ -84,7 +87,7 @@ class LcscVerification(BaseModel):
     value: str = ""
     jlcpcb_class: str = "Unknown"
     has_3d_model: bool = False
-    source: Literal["lceda_live", "verified_catalog"] = "verified_catalog"
+    source: Literal["lceda_live", "verified_catalog", "lcsc_public_api", "offline_unverified"] = "verified_catalog"
 
 
 class EcoPlan(BaseModel):
@@ -145,6 +148,8 @@ class AgentRunResult(BaseModel):
     bom_after: BomAuditReport | None = None
     signoff_before: SignoffReport | None = None
     signoff_after: SignoffReport | None = None
+    dfm_before: PcbDfmSummary | None = None
+    dfm_after: PcbDfmSummary | None = None
     constraint_lock: ConstraintLock
     plan: EcoPlan
     client_verify: ClientVerifyResult

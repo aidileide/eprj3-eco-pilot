@@ -181,6 +181,15 @@ class PcbPoseMove(BaseModel):
     after_layer: int
 
 
+class TrackWidthChange(BaseModel):
+    """PCB 指定网络铜皮走线加粗变更摘要。"""
+
+    net_name: str
+    segments_widened: int
+    min_width_before_mil: float
+    min_width_after_mil: float
+
+
 class EcoDiffReport(BaseModel):
     """三端硬件增量改版（ECO）Diff 与约束回归验收报告。"""
 
@@ -190,6 +199,7 @@ class EcoDiffReport(BaseModel):
     removed_components: list[str] = Field(default_factory=list)
     modified_components: list[ComponentChange] = Field(default_factory=list)
     moved_pcb_components: list[PcbPoseMove] = Field(default_factory=list)
+    widened_net_tracks: list[TrackWidthChange] = Field(default_factory=list)
     added_nets: list[str] = Field(default_factory=list)
     removed_nets: list[str] = Field(default_factory=list)
     board_outline_changed: bool = False

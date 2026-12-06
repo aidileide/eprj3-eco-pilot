@@ -330,6 +330,36 @@ VERIFIED_BASIC_PARTS: tuple[dict[str, Any], ...] = (
     },
 )
 
+# 经立创商城官方公开接口实测核验的补充 E24 标准阻容清单（供 Agent 选型探索与防误杀核验，共组成 52 项标准离线库）
+EXTENDED_E24_BASIC_PARTS: tuple[dict[str, Any], ...] = (
+    {"kind": "R", "footprint": "0603", "value": "0Ω", "ohms": 0.0, "lcsc_part": "C21189", "manufacturer_part": "0603WAF0000T5E", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 0Ω 0603", "has_3d_model": True},
+    {"kind": "R", "footprint": "0603", "value": "220Ω", "ohms": 220.0, "lcsc_part": "C22962", "manufacturer_part": "0603WAF2200T5E", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 220Ω ±1% 0603", "has_3d_model": True},
+    {"kind": "R", "footprint": "0603", "value": "510Ω", "ohms": 510.0, "lcsc_part": "C23193", "manufacturer_part": "0603WAF5100T5E", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 510Ω ±1% 0603", "has_3d_model": True},
+    {"kind": "R", "footprint": "0603", "value": "2.2kΩ", "ohms": 2200.0, "lcsc_part": "C4190", "manufacturer_part": "0603WAF2201T5E", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 2.2kΩ ±1% 0603", "has_3d_model": True},
+    {"kind": "R", "footprint": "0603", "value": "20kΩ", "ohms": 20000.0, "lcsc_part": "C4184", "manufacturer_part": "0603WAF2002T5E", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 20kΩ ±1% 0603", "has_3d_model": True},
+    {"kind": "R", "footprint": "0603", "value": "22kΩ", "ohms": 22000.0, "lcsc_part": "C31850", "manufacturer_part": "0603WAF2202T5E", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 22kΩ ±1% 0603", "has_3d_model": True},
+    {"kind": "R", "footprint": "0603", "value": "33kΩ", "ohms": 33000.0, "lcsc_part": "C4216", "manufacturer_part": "0603WAF3302T5E", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 33kΩ ±1% 0603", "has_3d_model": True},
+    {"kind": "R", "footprint": "0603", "value": "47kΩ", "ohms": 47000.0, "lcsc_part": "C25819", "manufacturer_part": "0603WAF4702T5E", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 47kΩ ±1% 0603", "has_3d_model": True},
+    {"kind": "R", "footprint": "0402", "value": "0Ω", "ohms": 0.0, "lcsc_part": "C17168", "manufacturer_part": "0402WGF0000TCE", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 0Ω 0402", "has_3d_model": True},
+    {"kind": "R", "footprint": "0402", "value": "100Ω", "ohms": 100.0, "lcsc_part": "C25076", "manufacturer_part": "0402WGF1000TCE", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 100Ω ±1% 0402", "has_3d_model": True},
+    {"kind": "R", "footprint": "0402", "value": "330Ω", "ohms": 330.0, "lcsc_part": "C25104", "manufacturer_part": "0402WGF3300TCE", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 330Ω ±1% 0402", "has_3d_model": True},
+    {"kind": "R", "footprint": "0402", "value": "1kΩ", "ohms": 1000.0, "lcsc_part": "C11702", "manufacturer_part": "0402WGF1001TCE", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 1kΩ ±1% 0402", "has_3d_model": True},
+    {"kind": "R", "footprint": "0402", "value": "47kΩ", "ohms": 47000.0, "lcsc_part": "C25792", "manufacturer_part": "0402WGF4702TCE", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 47kΩ ±1% 0402", "has_3d_model": True},
+    {"kind": "R", "footprint": "0402", "value": "100kΩ", "ohms": 100000.0, "lcsc_part": "C25741", "manufacturer_part": "0402WGF1003TCE", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 100kΩ ±1% 0402", "has_3d_model": True},
+    {"kind": "R", "footprint": "0805", "value": "100Ω", "ohms": 100.0, "lcsc_part": "C17408", "manufacturer_part": "0805W8F1000T5E", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 100Ω ±1% 0805", "has_3d_model": True},
+    {"kind": "R", "footprint": "0805", "value": "1kΩ", "ohms": 1000.0, "lcsc_part": "C17513", "manufacturer_part": "0805W8F1001T5E", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 1kΩ ±1% 0805", "has_3d_model": True},
+    {"kind": "R", "footprint": "0805", "value": "4.7kΩ", "ohms": 4700.0, "lcsc_part": "C17673", "manufacturer_part": "0805W8F4701T5E", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 4.7kΩ ±1% 0805", "has_3d_model": True},
+    {"kind": "R", "footprint": "0805", "value": "10kΩ", "ohms": 10000.0, "lcsc_part": "C17414", "manufacturer_part": "0805W8F1002T5E", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 10kΩ ±1% 0805", "has_3d_model": True},
+    {"kind": "C", "footprint": "0402", "value": "10nF", "farads": 10e-9, "lcsc_part": "C15195", "manufacturer_part": "CL05B103KB5NNNC", "jlcpcb_class": "Basic Part", "lcsc_part_name": "贴片电容 10nF 50V 0402", "has_3d_model": True},
+    {"kind": "C", "footprint": "0402", "value": "10uF", "farads": 10e-6, "lcsc_part": "C15525", "manufacturer_part": "CL05A106MQ5NUNC", "jlcpcb_class": "Basic Part", "lcsc_part_name": "贴片电容 10uF 6.3V 0402", "has_3d_model": True},
+    {"kind": "C", "footprint": "0603", "value": "20pF", "farads": 20e-12, "lcsc_part": "C1648", "manufacturer_part": "CL10C200JB8NNNC", "jlcpcb_class": "Basic Part", "lcsc_part_name": "贴片电容 20pF 50V 0603", "has_3d_model": True},
+    {"kind": "C", "footprint": "0603", "value": "22pF", "farads": 22e-12, "lcsc_part": "C1653", "manufacturer_part": "CL10C220JB8NNNC", "jlcpcb_class": "Basic Part", "lcsc_part_name": "贴片电容 22pF 50V 0603", "has_3d_model": True},
+    {"kind": "C", "footprint": "0805", "value": "100nF", "farads": 100e-9, "lcsc_part": "C49678", "manufacturer_part": "CC0805KRX7R9BB104", "jlcpcb_class": "Basic Part", "lcsc_part_name": "贴片电容 100nF 50V 0805", "has_3d_model": True},
+    {"kind": "C", "footprint": "0805", "value": "10uF", "farads": 10e-6, "lcsc_part": "C15850", "manufacturer_part": "CL21A106KAYNNNE", "jlcpcb_class": "Basic Part", "lcsc_part_name": "贴片电容 10uF 25V 0805", "has_3d_model": True},
+)
+
+ALL_VERIFIED_PARTS: tuple[dict[str, Any], ...] = (*VERIFIED_BASIC_PARTS, *EXTENDED_E24_BASIC_PARTS)
+
 
 class SignoffFixAction(BaseModel):
     """对应于单颗器件的原子级原理图自愈/省钱替换操作（与 EcoAction 字段对齐）。"""

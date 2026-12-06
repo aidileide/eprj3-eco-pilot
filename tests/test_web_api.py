@@ -28,7 +28,7 @@ def test_web_studio_v22_viewer_five_boards_and_local_inspect(tmp_path: Path) -> 
     res_health = client.get("/api/health")
     assert res_health.status_code == 200
     health_data = res_health.json()
-    assert health_data["version"] == "2.5.0"
+    assert health_data["version"] == "2.6.0"
     assert health_data["cases_count"] == 6
     assert health_data["viewer_available"] is True
     if health_data["lceda_available"]:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Literal
 
@@ -398,4 +399,98 @@ def run_pcb_dfm_audit(project: ProjectModel) -> PcbDfmSummary:
         medium_count=med,
         pass_count=passed,
         findings=findings,
+    )
+
+
+def _point_to_segment_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
+    vx, vy = x2 - x1, y2 - y1
+    l2 = vx * vx + vy * vy
+    if l2 < 1e-9:
+        return math.hypot(px - x1, py - y1)
+    t = max(0.0, min(1.0, ((px - x1) * vx + (py - y1) * vy) / l2))
+    return math.hypot(px - (x1 + t * vx), py - (y1 + t * vy))
+
+
+def _segment_to_segment_dist(
+    ax: float, ay: float, bx: float, by: float, cx: float, cy: float, dx: float, dy: float
+) -> float:
+    def _ccw(x1: float, y1: float, x2: float, y2: float, x3: float, y3: float) -> bool:
+        return (y3 - y1) * (x2 - x1) > (y2 - y1) * (x3 - x1)
+
+    if (_ccw(ax, ay, cx, cy, dx, dy) != _ccw(bx, by, cx, cy, dx, dy)) and (
+        _ccw(ax, ay, bx, by, cx, cy) != _ccw(ax, ay, bx, by, dx, dy)
+    ):
+        return 0.0
+    return min(
+        _point_to_segment_dist(ax, ay, cx, cy, dx, dy),
+        _point_to_segment_dist(bx, by, cx, cy, dx, dy),
+        _point_to_segment_dist(cx, cy, ax, ay, bx, by),
+        _point_to_segment_dist(dx, dy, ax, ay, bx, by),
+    )
+
+
+def verify_track_widening_clearance(
+    before: ProjectModel,
+    after: ProjectModel,
+    min_clearance_mil: float | None = None,
+    max_safe_width_mil: float = 35.0,
+) -> tuple[bool, str]:
+    """对所有被加粗的 PCB 铜皮线段做同层异网走线与过孔二维欧氏边缘净距 DRC 校验。"""
+    before_by_id = {t.record_id: t for t in before.pcb_tracks if t.record_id}
+    modified_tracks = [
+        t
+        for t in after.pcb_tracks
+        if t.record_id in before_by_id and abs(t.width - before_by_id[t.record_id].width) > 1e-4
+    ]
+    if not modified_tracks:
+        return True, "无铜皮走线加粗变更"
+
+    layers_cnt = _infer_copper_layers_count(after)
+    req_clr = min_clearance_mil if min_clearance_mil is not None else (3.5 if layers_cnt >= 4 else 5.0)
+
+    for mt in modified_tracks:
+        if mt.width > max_safe_width_mil:
+            return (
+                False,
+                f"网络 {mt.net_name} 目标线宽 {mt.width:.2f} mil 超出单线自动加粗安全上限 ({max_safe_width_mil:.1f} mil)",
+            )
+
+    min_edge_gap = float("inf")
+    worst_pair = ("", "")
+    for mt in modified_tracks:
+        m_net = mt.net_name.strip().upper()
+        for ot in after.pcb_tracks:
+            if ot.layer_id != mt.layer_id or not ot.net_name:
+                continue
+            if ot.net_name.strip().upper() == m_net:
+                continue
+            center_d = _segment_to_segment_dist(
+                mt.start_x, mt.start_y, mt.end_x, mt.end_y,
+                ot.start_x, ot.start_y, ot.end_x, ot.end_y,
+            )
+            gap = center_d - (mt.width + ot.width) / 2.0
+            if gap < min_edge_gap:
+                min_edge_gap = gap
+                worst_pair = (mt.net_name, ot.net_name)
+
+        for v in after.pcb_vias:
+            if not v.net_name or v.net_name.strip().upper() == m_net:
+                continue
+            center_d = _point_to_segment_dist(v.center_x, v.center_y, mt.start_x, mt.start_y, mt.end_x, mt.end_y)
+            gap = center_d - (mt.width + v.via_diameter) / 2.0
+            if gap < min_edge_gap:
+                min_edge_gap = gap
+                worst_pair = (mt.net_name, f"VIA:{v.net_name}")
+
+    if min_edge_gap == float("inf"):
+        return True, f"已校验 {len(modified_tracks)} 段加粗铜皮（无相邻异网冲突）"
+
+    if min_edge_gap < req_clr:
+        return (
+            False,
+            f"铜皮间距违例（短路/精密风险）：{worst_pair[0]} 加粗后距异网 {worst_pair[1]} 最小边缘净距仅 {min_edge_gap:.2f} mil（低于安全红线 {req_clr:.1f} mil）",
+        )
+    return (
+        True,
+        f"已通过二维铜皮净距校验：共加粗 {len(modified_tracks)} 段，距异网最小边缘净距 {min_edge_gap:.2f} mil（>= {req_clr:.1f} mil 安全红线）。",
     )
