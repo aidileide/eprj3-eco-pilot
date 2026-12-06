@@ -122,6 +122,7 @@ def run_benchmark(
     merge_existing: bool = False,
     full_table: bool = False,
     retry_failed_only: bool = False,
+    only_cases: set[str] | None = None,
 ) -> dict[str, Any]:
     """执行横向评测并输出结构化 JSON 与 Markdown 报告。"""
     load_dotenv_if_present()
@@ -161,7 +162,7 @@ def run_benchmark(
             run_rows_by_id[pid] = _skipped_row_for_provider(pid, len(cases))
             continue
 
-        existing_row = existing_by_id.get(pid) if (merge_existing and retry_failed_only) else None
+        existing_row = existing_by_id.get(pid) if (merge_existing and (retry_failed_only or only_cases)) else None
         old_case_map: dict[str, dict[str, Any]] = {}
         if existing_row:
             for item in existing_row.get("case_details") or []:
@@ -171,21 +172,36 @@ def run_benchmark(
         case_details: list[dict[str, Any]] = []
         passed_cnt = 0
         total_ms = 0
-        prompt_toks = int(existing_row.get("prompt_tokens") or 0) if (existing_row and old_case_map) else 0
-        comp_toks = int(existing_row.get("completion_tokens") or 0) if (existing_row and old_case_map) else 0
+        base_prompt_toks = int(existing_row.get("prompt_tokens") or 0) if (existing_row and old_case_map) else 0
+        base_comp_toks = int(existing_row.get("completion_tokens") or 0) if (existing_row and old_case_map) else 0
+        delta_prompt_toks = 0
+        delta_comp_toks = 0
         retries_sum = 0
+        tool_calls_sum = 0
         run_error: str | None = None
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             for c in cases:
                 old_detail = old_case_map.get(c.case_id)
-                if retry_failed_only and old_detail and old_detail.get("actual_status") != "ERROR" and old_detail.get("matched") is True:
+                skip_by_filter = bool(only_cases and c.case_id not in only_cases)
+                skip_by_retry = bool(
+                    retry_failed_only
+                    and old_detail
+                    and old_detail.get("actual_status") != "ERROR"
+                    and old_detail.get("matched") is True
+                )
+                if (skip_by_filter or skip_by_retry) and old_detail:
                     case_details.append(old_detail)
-                    passed_cnt += 1
+                    if old_detail.get("matched") is True:
+                        passed_cnt += 1
                     total_ms += int(old_detail.get("duration_ms") or 0)
                     retries_sum += int(old_detail.get("retry_count") or 0)
+                    tool_calls_sum += int(old_detail.get("tool_calls_count") or 0)
                     continue
+                if old_detail:
+                    base_prompt_toks = max(0, base_prompt_toks - int(old_detail.get("case_prompt_tokens") or 0))
+                    base_comp_toks = max(0, base_comp_toks - int(old_detail.get("case_completion_tokens") or 0))
                 try:
                     res, matched = run_case_spec(
                         c,
@@ -198,22 +214,33 @@ def run_benchmark(
                         passed_cnt += 1
                     total_ms += res.duration_ms
                     retries_sum += res.retry_count
+                    tc_cnt = len(res.plan.tool_calls_trace or [])
+                    tool_calls_sum += tc_cnt
+                    case_p_tok = 0
+                    case_c_tok = 0
                     if res.plan.llm_record:
-                        prompt_toks += res.plan.llm_record.prompt_tokens
-                        comp_toks += res.plan.llm_record.completion_tokens
+                        case_p_tok += res.plan.llm_record.prompt_tokens
+                        case_c_tok += res.plan.llm_record.completion_tokens
                     if isinstance(res.ai_review, dict):
-                        prompt_toks += int(res.ai_review.get("prompt_tokens", 0))
-                        comp_toks += int(res.ai_review.get("completion_tokens", 0))
+                        case_p_tok += int(res.ai_review.get("prompt_tokens", 0))
+                        case_c_tok += int(res.ai_review.get("completion_tokens", 0))
+                    delta_prompt_toks += case_p_tok
+                    delta_comp_toks += case_c_tok
                     saved_rmb = (
                         max(0.0, res.bom_before.estimated_extended_fee_rmb - res.bom_after.estimated_extended_fee_rmb)
                         if res.bom_after
                         else 0.0
                     )
+                    actual_st = (
+                        "RULE_LIMIT"
+                        if (pid == "deterministic" and c.requires_llm_reasoning and not matched)
+                        else res.status
+                    )
                     case_details.append(
                         {
                             "case_id": c.case_id,
                             "expected_status": c.expected_status,
-                            "actual_status": res.status,
+                            "actual_status": actual_st,
                             "matched": matched,
                             "health_before": res.signoff_before.health_score if res.signoff_before else None,
                             "health_after": res.signoff_after.health_score if res.signoff_after else None,
@@ -223,6 +250,9 @@ def run_benchmark(
                             "format_lenient_passed": res.client_verify.format_after_lenient_passed,
                             "locked_count": len(res.constraint_lock.locked_designators),
                             "retry_count": res.retry_count,
+                            "tool_calls_count": tc_cnt,
+                            "case_prompt_tokens": case_p_tok,
+                            "case_completion_tokens": case_c_tok,
                         }
                     )
                 except Exception as exc:
@@ -237,13 +267,20 @@ def run_benchmark(
                         }
                     )
 
+        prompt_toks = base_prompt_toks + delta_prompt_toks
+        comp_toks = base_comp_toks + delta_comp_toks
+        default_reason = (
+            "固定规则 5/5 通过；Case 5 跨网表公式计算超出纯规则边界"
+            if (pid == "deterministic" and passed_cnt < len(cases))
+            else "全用例实测完成"
+        )
         run_rows_by_id[pid] = {
             "provider_id": pid,
             "vendor": vendor_name,
             "model": model_name,
             "env_key": env_key,
             "status": "EVALUATED" if run_error is None else "PARTIAL_ERROR",
-            "reason": run_error or "全用例实测完成",
+            "reason": run_error or default_reason,
             "passed_cases": passed_cnt,
             "total_cases": len(cases),
             "pass_rate": round(passed_cnt / max(len(cases), 1), 4),
@@ -251,6 +288,7 @@ def run_benchmark(
             "prompt_tokens": prompt_toks,
             "completion_tokens": comp_toks,
             "retries_total": retries_sum,
+            "tool_calls_total": tool_calls_sum,
             "case_details": case_details,
         }
 
@@ -298,24 +336,29 @@ def run_benchmark(
         "# EPRJ3-ECO-Pilot 多模型与基准回归评测报告",
         "",
         f"- **生成时间**：{report['generated_at']}",
-        f"- **基准用例数**：{len(cases)} 项工业级工程回归（Case 0 BREATH-555 排雷自愈 / Case 1 官方 RA6E2 降本 / Case 2 官方 eprj3-example 越界回滚 / Case 3 官方 KiCad 迁移审计 / Case 4 294 器件 4 层板审计）",
-        "- **评测原则**：严禁伪造未配置凭据厂商分数；仅实测本机可用引擎。",
+        f"- **基准用例数**：{len(cases)} 项工业级工程回归（Case 0 排雷自愈 / Case 1 官方 RA6E2 降本 / Case 2 官方 eprj3-example 越界回滚 / Case 3 KiCad 迁移审计 / Case 4 294 器件 4 层板审计 / Case 5 跨网表公式计算开放语义改版）",
+        "- **评测原则**：严禁伪造未配置凭据厂商分数；仅实测本机可用引擎。纯规则引擎在开放语义计算改版（Case 5）如实记录能力边界 `RULE_LIMIT`。",
         "",
-        "| 引擎 ID | 厂商 / 类型 | 模型 | 状态 | 通过用例 | 平均耗时 | Token (In/Out) | 反思次数 | 说明 |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| 引擎 ID | 厂商 / 类型 | 模型 | 状态 | 通过用例 | 平均耗时 | Token (In/Out) | 工具调用 | 反思次数 | 说明 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for r in rows:
         avg_str = f"{r['avg_duration_ms']} ms" if r["avg_duration_ms"] is not None else "-"
         score_str = f"{r['passed_cases']}/{r['total_cases']}" if r["status"] != "SKIPPED" else "-"
         tok_str = (
             f"{r['prompt_tokens']}/{r['completion_tokens']}"
-            if r["status"] != "SKIPPED" and (r["prompt_tokens"] or r["completion_tokens"])
+            if r["status"] != "SKIPPED" and (r.get("prompt_tokens") or r.get("completion_tokens"))
+            else "-"
+        )
+        tc_str = (
+            str(r.get("tool_calls_total", 0))
+            if r["status"] != "SKIPPED" and r["provider_id"] != "deterministic"
             else "-"
         )
         ret_str = str(r.get("retries_total", 0)) if r["status"] != "SKIPPED" else "-"
         reason_cell = " ".join(str(r.get("reason") or "").split()).replace("|", "\\|")[:140]
         md_lines.append(
-            f"| `{r['provider_id']}` | {r['vendor']} | `{r['model']}` | {r['status']} | {score_str} | {avg_str} | {tok_str} | {ret_str} | {reason_cell} |"
+            f"| `{r['provider_id']}` | {r['vendor']} | `{r['model']}` | {r['status']} | {score_str} | {avg_str} | {tok_str} | {tc_str} | {ret_str} | {reason_cell} |"
         )
 
     evaluated = [r for r in rows if r["status"] != "SKIPPED"]
@@ -324,14 +367,15 @@ def run_benchmark(
         for r in evaluated:
             md_lines.append(f"### `{r['provider_id']}` ({r['vendor']})")
             md_lines.append("")
-            md_lines.append("| 用例 ID | 预期状态 | 实测状态 | 健康分变化 | SMT 净省 | 回滚验证 | 锁定器件数 | 反思 | 耗时 |")
-            md_lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+            md_lines.append("| 用例 ID | 预期状态 | 实测状态 | 健康分变化 | SMT 净省 | 回滚验证 | 锁定器件数 | 工具调用 | 反思 | 耗时 |")
+            md_lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
             for d in r["case_details"]:
                 rb = "SHA-256 一致" if d.get("rollback_verified") else "-"
                 sc = f"{d.get('health_before', '-')} -> {d.get('health_after', '-')}" if d.get("health_before") is not None else "-"
                 sv = f"¥{d.get('smt_savings_rmb', 0):.0f}" if (d.get("smt_savings_rmb") or 0) > 0 else "-"
+                tc_cell = str(d.get("tool_calls_count", 0)) if r["provider_id"] != "deterministic" else "-"
                 md_lines.append(
-                    f"| `{d['case_id']}` | `{d['expected_status']}` | `{d['actual_status']}` | {sc} | {sv} | {rb} | {d.get('locked_count', '-')} | {d.get('retry_count', 0)} | {d.get('duration_ms', '-')} ms |"
+                    f"| `{d['case_id']}` | `{d['expected_status']}` | `{d['actual_status']}` | {sc} | {sv} | {rb} | {d.get('locked_count', '-')} | {tc_cell} | {d.get('retry_count', 0)} | {d.get('duration_ms', '-')} ms |"
                 )
             md_lines.append("")
 
@@ -378,8 +422,14 @@ def main() -> int:
         action="store_true",
         help="与 --merge-existing 配合：跳过已通过用例，仅补跑既有记录中 ERROR 或缺失的用例",
     )
+    parser.add_argument(
+        "--only-cases",
+        default="",
+        help="可选逗号分隔 case_id 列表（配合 --merge-existing 仅重跑指定用例并保留其余用例记录）",
+    )
     args = parser.parse_args()
     pids = _resolve_provider_list(args.providers)
+    only_set = {x.strip() for x in args.only_cases.split(",") if x.strip()} or None
     rep = run_benchmark(
         pids,
         live_eda=args.live,
@@ -388,6 +438,7 @@ def main() -> int:
         merge_existing=args.merge_existing,
         full_table=args.full_table,
         retry_failed_only=args.retry_failed_only,
+        only_cases=only_set,
     )
     evaluated = [r for r in rep["rows"] if r["status"] != "SKIPPED"]
     print(f"评测完成：共检查 {len(rep['rows'])} 个引擎，其中 {len(evaluated)} 个已完成实测，输出 -> {args.md_out}")

@@ -28,8 +28,8 @@ def test_web_studio_v22_viewer_five_boards_and_local_inspect(tmp_path: Path) -> 
     res_health = client.get("/api/health")
     assert res_health.status_code == 200
     health_data = res_health.json()
-    assert health_data["version"] == "2.4.0"
-    assert health_data["cases_count"] == 5
+    assert health_data["version"] == "2.5.0"
+    assert health_data["cases_count"] == 6
     assert health_data["viewer_available"] is True
     if health_data["lceda_available"]:
         assert "error" not in (health_data.get("lceda_doctor") or {})
@@ -43,6 +43,7 @@ def test_web_studio_v22_viewer_five_boards_and_local_inspect(tmp_path: Path) -> 
         "case2-official-eprj3-rollback",
         "case3-kicad-migrated-audit",
         "case4-4layer-294part-audit",
+        "case5-agent-semantic-eco",
     ]
 
     # 校验 Case 1 (官方 RA6E2 开发板) 几何与归档 ZIP
@@ -89,7 +90,8 @@ def test_web_studio_v22_viewer_five_boards_and_local_inspect(tmp_path: Path) -> 
 
     # 多模型厂商清单与评测数据接口
     prov = client.get("/api/providers").json()
-    assert len(prov["providers"]) >= 12
+    assert len(prov["providers"]) == 13
+    assert all("default_base_url" in p and "has_env_url" in p for p in prov["providers"])
     assert client.get("/api/benchmark").status_code == 200
 
 

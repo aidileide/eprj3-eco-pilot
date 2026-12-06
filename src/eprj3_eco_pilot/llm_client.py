@@ -504,8 +504,9 @@ class UnifiedLLMClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         tool_executor: Callable[[str, dict[str, Any]], str],
-        max_rounds: int = 5,
+        max_rounds: int = 6,
         temperature: float = 0.1,
+        fallback_context_builder: Callable[[], str] | None = None,
     ) -> tuple[dict[str, Any], ProviderRunRecord, list[dict[str, Any]]]:
         """支持 OpenAI Tool-Calling 多轮自主调用，不支持工具调用的中转端点自动退回 chat_json。"""
         if not self.is_configured():
@@ -529,8 +530,13 @@ class UnifiedLLMClient:
                 self._apply_provider_payload_defaults(payload)
                 resp = self._post_with_retry(client, payload)
                 if resp.status_code in (400, 422):
-                    # 部分中转站模型暂未开放 Function Calling，降级回单轮 JSON 规划
-                    parsed, fallback_rec = self.chat_json(conv, temperature=temperature)
+                    # 部分中转站模型暂未开放 Function Calling，补充必要只读上下文后降级回单轮 JSON 规划
+                    fallback_conv = list(conv)
+                    if fallback_context_builder is not None and round_idx == 1:
+                        extra_ctx = fallback_context_builder()
+                        if extra_ctx:
+                            fallback_conv.append({"role": "user", "content": extra_ctx})
+                    parsed, fallback_rec = self.chat_json(fallback_conv, temperature=temperature)
                     fallback_rec.prompt_tokens += total_prompt
                     fallback_rec.completion_tokens += total_completion
                     fallback_rec.duration_ms = int((time.perf_counter() - t0) * 1000)

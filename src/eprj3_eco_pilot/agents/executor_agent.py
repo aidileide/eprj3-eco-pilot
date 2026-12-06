@@ -80,16 +80,20 @@ class ExecutionBridgeAgent:
             except Exception as exc:
                 verify.notes.append(f"基线 format validate 跳过或失败: {exc}")
 
-        # 2. 原子写回 ECO 动作
+        # 2. 原子写回 ECO 动作（若存在大模型幻觉的未知位号，记录异常并交由 Auditor 统一拦截回滚与反思）
         if plan.actions:
             log("apply_edits", "started", f"正在对工作副本应用 {len(plan.actions)} 项原子增量变更...")
             for act in plan.actions:
-                if act.action_type == "update_sch_attrs" and act.designator and act.updates:
-                    update_component_attrs_in_sch(work_dir, act.designator, act.updates)
-                elif act.action_type == "move_pcb_component" and act.designator:
-                    move_pcb_component(work_dir, act.designator, act.dx_mil, act.dy_mil, act.d_angle)
-                elif act.action_type == "resize_board_outline":
-                    resize_board_outline(work_dir, act.delta_w_mil, act.delta_h_mil)
+                try:
+                    if act.action_type == "update_sch_attrs" and act.designator and act.updates:
+                        update_component_attrs_in_sch(work_dir, act.designator, act.updates)
+                    elif act.action_type == "move_pcb_component" and act.designator:
+                        move_pcb_component(work_dir, act.designator, act.dx_mil, act.dy_mil, act.d_angle)
+                    elif act.action_type == "resize_board_outline":
+                        resize_board_outline(work_dir, act.delta_w_mil, act.delta_h_mil)
+                except KeyError as exc:
+                    verify.notes.append(f"跳过不存在的目标位号变更: {exc}")
+                    log("apply_edits", "failed", f"目标位号不存在，等待审计器回滚与反思: {exc}")
         else:
             log("apply_edits", "info", "只读审计模式：未改动任何工程源码，保留原工程完整性。")
 

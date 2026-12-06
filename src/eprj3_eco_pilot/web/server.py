@@ -105,13 +105,13 @@ def create_app(
     work_root: Path | None = None,
     benchmark_json_path: Path | None = None,
 ) -> FastAPI:
-    """构建配置完整的 EPRJ3-ECO-Pilot v2.4 Web Studio 应用。"""
-    app = FastAPI(title="EPRJ3-ECO-Pilot Studio v2.4", version="2.4.0")
+    """构建配置完整的 EPRJ3-ECO-Pilot v2.5 Web Studio 应用。"""
+    app = FastAPI(title="EPRJ3-ECO-Pilot Studio v2.5", version="2.5.0")
     ex_dir = (examples_dir or (REPO_ROOT / "examples")).resolve()
     studio_work = (work_root or (REPO_ROOT / "runs" / "studio")).resolve()
     bench_path = (benchmark_json_path or (REPO_ROOT / "eval" / "benchmark_results.json")).resolve()
 
-    project_cache: dict[str, ProjectModel] = {}
+    project_cache: dict[str, tuple[tuple[int, int], ProjectModel]] = {}
     render_cache: dict[str, dict[str, Any]] = {}
 
     def _get_cases_map() -> dict[str, CaseSpec]:
@@ -138,11 +138,24 @@ def create_app(
             raise HTTPException(status_code=404, detail="未传 case_id/project_dir 且 examples 目录为空")
         return first.project_dir
 
+    def _dir_signature(proj_dir: Path) -> tuple[int, int]:
+        files = (
+            list(proj_dir.rglob("*.eprj3"))
+            + list(proj_dir.rglob("*.esch2"))
+            + list(proj_dir.rglob("*.epcb2"))
+            + list(proj_dir.rglob("*.epan2"))
+        )
+        max_ns = max((f.stat().st_mtime_ns for f in files), default=0)
+        return (len(files), max_ns)
+
     def _load_cached(proj_dir: Path) -> ProjectModel:
         key = str(proj_dir.resolve())
-        if key not in project_cache:
-            project_cache[key] = load_project(proj_dir)
-        return project_cache[key]
+        sig = _dir_signature(proj_dir)
+        cached = project_cache.get(key)
+        if cached is None or cached[0] != sig:
+            project_cache[key] = (sig, load_project(proj_dir))
+            render_cache.pop(key, None)
+        return project_cache[key][1]
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
@@ -167,7 +180,7 @@ def create_app(
                 doctor_info = {"error": str(exc)}
         return {
             "ok": True,
-            "version": "2.4.0",
+            "version": "2.5.0",
             "lceda_available": exe is not None,
             "lceda_executable": str(exe) if exe else None,
             "lceda_doctor": doctor_info,
@@ -494,14 +507,14 @@ def create_app(
     def _build_eco_request(payload: EcoRunPayload) -> EcoRequest:
         proj_path = _resolve_project_dir(payload.case_id, payload.project_dir)
         explicit_actions: list[EcoAction] = []
+        semantic_checks: dict[str, Any] = {}
         if payload.case_id and not payload.project_dir:
             spec = _get_cases_map().get(payload.case_id)
-            if (
-                spec is not None
-                and spec.explicit_actions
-                and payload.instruction.strip() == spec.instruction.strip()
-            ):
-                explicit_actions = [EcoAction.model_validate(a) for a in spec.explicit_actions]
+            if spec is not None and payload.instruction.strip() == spec.instruction.strip():
+                if spec.explicit_actions:
+                    explicit_actions = [EcoAction.model_validate(a) for a in spec.explicit_actions]
+                if spec.semantic_checks:
+                    semantic_checks = dict(spec.semantic_checks)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         run_tag = payload.case_id or proj_path.name
         work_dir = studio_work / f"{run_tag}_{stamp}" / "work"
@@ -516,6 +529,7 @@ def create_app(
             api_key=payload.custom_api_key,
             base_url=payload.custom_base_url,
             explicit_actions=explicit_actions,
+            semantic_checks=semantic_checks,
             lock_board_outline=payload.lock_board_outline,
             live_eda=payload.live_eda,
             keep_window_open=payload.keep_window_open,
@@ -575,6 +589,8 @@ def create_app(
                     "vendor": spec.vendor,
                     "default_model": spec.default_model,
                     "effective_model": client.model,
+                    "default_base_url": spec.base_url,
+                    "has_env_url": client.base_url != spec.base_url.rstrip("/"),
                     "env_key": spec.env_key,
                     "requires_api_key": spec.requires_api_key,
                     "configured": client.is_configured(),

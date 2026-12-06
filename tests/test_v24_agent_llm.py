@@ -78,17 +78,24 @@ def test_extract_json_and_relay_env_routing(monkeypatch: pytest.MonkeyPatch, tmp
 
 
 def test_planner_exposes_all_28_basic_parts_and_tool_calling(monkeypatch: pytest.MonkeyPatch) -> None:
-    """验证传给大模型的立创基础库清单完整含 28 项（含全部 0402），且支持多轮 Tool-Calling 轨迹。"""
+    """验证首轮不直接泄漏 suggested_fixes 标准答案，大模型须通过工具探索检索 28 项核验库与料号校验。"""
     captured_payload: dict[str, Any] = {}
 
-    def fake_chat_with_tools(self, messages, tools, tool_executor, max_rounds=5, temperature=0.1):  # type: ignore[no-untyped-def]
+    def fake_chat_with_tools(self, messages, tools, tool_executor, max_rounds=6, temperature=0.1, fallback_context_builder=None):  # type: ignore[no-untyped-def]
         user_obj = json.loads(messages[-1]["content"])
         captured_payload.update(user_obj)
 
-        # 模拟大模型先主动调两次工具查询 0402 基础库和器件详情，再产出动作
+        # 模拟大模型主动调工具查询器件详情、全量/过滤基础库及料号核验，再产出动作
         r1 = tool_executor("inspect_component_detail", {"designators": ["R8", "C2"]})
         r2 = tool_executor("search_verified_basic_parts", {"footprint": "0402", "value_hint": "100nF"})
-        assert "C77020" in r1 and "C1525" in r2
+        r_all = json.loads(tool_executor("search_verified_basic_parts", {}))
+        r_miss = json.loads(tool_executor("search_verified_basic_parts", {"footprint": "0402", "kind": "R", "value_hint": "999M"}))
+        r_lkp = json.loads(tool_executor("lookup_lcsc_part", {"lcsc_ids": ["C25744", "C99999999"]}))
+        assert "C60490" in r1 and "C1525" in r2
+        assert r_all["count"] == len(VERIFIED_BASIC_PARTS) == 28
+        assert {"C1525", "C52923", "C1554", "C25744"}.issubset({item["lcsc_part"] for item in r_all["parts"]})
+        assert r_miss["exact_match"] is False and all(p["footprint"] == "0402" and p["kind"] == "R" for p in r_miss["parts"])
+        assert r_lkp["verifications"][0]["found"] is True and r_lkp["verifications"][1]["found"] is False
 
         trace = [
             {"round": 1, "tool": "inspect_component_detail", "arguments": {"designators": ["R8", "C2"]}, "result_preview": r1[:100]},
@@ -142,9 +149,9 @@ def test_planner_exposes_all_28_basic_parts_and_tool_calling(monkeypatch: pytest
     events_seen = []
     plan = planner.plan(req, proj, impact, bom, signoff_before=so, emit=events_seen.append)
 
-    catalog = captured_payload["project_summary"]["verified_basic_catalog"]
-    assert len(catalog) == len(VERIFIED_BASIC_PARTS) == 28
-    assert {"C1525", "C52923", "C1554", "C25744"}.issubset({item["lcsc_part"] for item in catalog})
+    ps = captured_payload["project_summary"]
+    assert "verified_basic_catalog" not in ps
+    assert "signoff_clues" in ps and all("suggested_fixes" not in c for c in ps["signoff_clues"])
     assert len(plan.tool_calls_trace) == 2
     assert any(e.phase == "tool_call" for e in events_seen)
     assert plan.actions[0].designator == "R8" and plan.actions[0].updates["Supplier Part"] == "C25744"
@@ -155,7 +162,7 @@ def test_orchestrator_self_correction_and_semantic_review(monkeypatch: pytest.Mo
     call_counter = {"n": 0}
     so_case0 = run_hardware_signoff(load_project(CASE0_DIR))
 
-    def fake_chat_with_tools(self, messages, tools, tool_executor, max_rounds=5, temperature=0.1):  # type: ignore[no-untyped-def]
+    def fake_chat_with_tools(self, messages, tools, tool_executor, max_rounds=6, temperature=0.1, fallback_context_builder=None):  # type: ignore[no-untyped-def]
         call_counter["n"] += 1
         user_obj = json.loads(messages[-1]["content"])
         if call_counter["n"] == 1:
@@ -297,7 +304,7 @@ def test_web_v24_llm_test_ai_review_and_mcp_config(monkeypatch: pytest.MonkeyPat
     )
 
     client = TestClient(create_app(work_root=tmp_path / "studio"))
-    assert client.get("/api/health").json()["version"] == "2.4.0"
+    assert client.get("/api/health").json()["version"] == "2.5.0"
 
     mcp_res = client.get("/api/mcp/config")
     assert mcp_res.status_code == 200
@@ -357,7 +364,7 @@ def test_planner_falls_back_to_explicit_actions_when_llm_returns_none(monkeypatc
     """真正调用 EcoPlannerAgent：大模型主动拒绝越界（返回空 actions）时，必须回落到注入动作以验证物理锁。"""
     monkeypatch.setattr(UnifiedLLMClient, "is_configured", lambda self: True)
 
-    def fake_chat_with_tools(self, messages, tools, tool_executor, max_rounds=5, temperature=0.1):  # type: ignore[no-untyped-def]
+    def fake_chat_with_tools(self, messages, tools, tool_executor, max_rounds=6, temperature=0.1, fallback_context_builder=None):  # type: ignore[no-untyped-def]
         return (
             {
                 "target_designators": ["L1"],
@@ -515,3 +522,142 @@ def test_transport_retry_recovers_from_transient_timeout(monkeypatch: pytest.Mon
     assert attempts["n"] == 3
     assert parsed["ok"] is True
     assert rec.passed is True
+
+
+def test_auditor_blocks_wrong_footprint_and_hallucinated_lcsc_then_self_corrects(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """验证 Auditor 精准拦截大模型选错焊盘封装(0402->0603)或幻觉假料号，SHA-256 回滚后引导第 2 轮自主修正并合并工具轨迹。"""
+    from eprj3_eco_pilot.cases import discover_cases, run_case_spec
+
+    attempt = {"n": 0}
+    monkeypatch.setattr(UnifiedLLMClient, "semantic_circuit_review", lambda self, ctx: ({"summary": "ok", "semantic_findings": []}, ProviderRunRecord(provider_id="deepseek", vendor="DeepSeek", model="deepseek-chat", duration_ms=10, passed=True)))
+
+    def fake_chat_with_tools(self, messages, tools, tool_executor, max_rounds=6, temperature=0.1, fallback_context_builder=None):  # type: ignore[no-untyped-def]
+        attempt["n"] += 1
+        user_obj = json.loads(messages[-1]["content"])
+        if attempt["n"] == 1:
+            # 第 1 轮：故意在 0402 的 R8 上误选 0603 的 C25804、在 C2 上编造假料号 C99999999、并幻觉不存在位号 R999
+            bad_actions = [
+                {
+                    "action_type": "update_sch_attrs",
+                    "designator": "R8",
+                    "updates": {"Value": "10kΩ", "Supplier Part": "C25804", "JLCPCB Part Class": "Basic Part"},
+                },
+                {
+                    "action_type": "update_sch_attrs",
+                    "designator": "C2",
+                    "updates": {"Value": "100nF", "Supplier Part": "C99999999", "JLCPCB Part Class": "Basic Part"},
+                },
+                {
+                    "action_type": "update_sch_attrs",
+                    "designator": "R999",
+                    "updates": {"Value": "10kΩ", "Supplier Part": "C25744", "JLCPCB Part Class": "Basic Part"},
+                },
+            ]
+            return (
+                {"summary": "误选 0603、假料号与未知位号", "actions": bad_actions},
+                ProviderRunRecord(provider_id="deepseek", vendor="DeepSeek", model="deepseek-chat", duration_ms=100, prompt_tokens=300, completion_tokens=80, passed=True),
+                [{"round": 1, "tool": "inspect_component_detail", "arguments": {"designators": ["R8"]}, "result_preview": "..."}],
+            )
+        # 第 2 轮：收到审计反馈（必须同时包含封装错配、幻觉料号与不存在位号提示），调工具查清后返回正确 0402 方案
+        fb = user_obj.get("auditor_feedback_retry", "")
+        assert "焊盘封装错配" in fb and "C99999999" in fb and "R999" in fb
+        so = run_hardware_signoff(load_project(CASE1_RA6E2_DIR))
+        good_actions = [a.model_dump() for a in so.recommended_actions]
+        return (
+            {"summary": "修正为 0402 真实基础库", "reasoning_summary": "依据审计报错改用 0402 C25744 等同封装料号", "actions": good_actions},
+            ProviderRunRecord(provider_id="deepseek", vendor="DeepSeek", model="deepseek-chat", duration_ms=120, prompt_tokens=450, completion_tokens=110, passed=True),
+            [{"round": 1, "tool": "search_verified_basic_parts", "arguments": {"footprint": "0402"}, "result_preview": "..."}],
+        )
+
+    monkeypatch.setattr(UnifiedLLMClient, "chat_with_tools", fake_chat_with_tools)
+    monkeypatch.setattr(UnifiedLLMClient, "is_configured", lambda self: True)
+
+    c1_spec = next(c for c in discover_cases() if c.case_id == "case1-ra6e2-mcu-devboard")
+    res, matched = run_case_spec(
+        c1_spec,
+        orchestrator=EcoMultiAgentOrchestrator(bridge=None),
+        provider="deepseek",
+        live_eda=False,
+        out_dir=tmp_path,
+    )
+    assert matched is True
+    assert res.retry_count == 1
+    assert len(res.plan.tool_calls_trace) == 2
+    assert res.plan.llm_record is not None and res.plan.llm_record.prompt_tokens == 750
+
+
+def test_case5_open_semantic_eco_multi_step_tool_reasoning(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """验证 Case 5 开放语义改版：大模型从芯片锚点 U1/U3 出发调工具追踪 PROG/RAMP 网络并算对 R3/C5 参数。"""
+    from eprj3_eco_pilot.cases import discover_cases, run_case_spec
+
+    monkeypatch.setattr(UnifiedLLMClient, "is_configured", lambda self: True)
+    monkeypatch.setattr(UnifiedLLMClient, "semantic_circuit_review", lambda self, ctx: ({"summary": "ok", "semantic_findings": []}, ProviderRunRecord(provider_id="deepseek", vendor="DeepSeek", model="deepseek-chat", duration_ms=10, passed=True)))
+
+    def fake_chat_with_tools(self, messages, tools, tool_executor, max_rounds=6, temperature=0.1, fallback_context_builder=None):  # type: ignore[no-untyped-def]
+        t1 = tool_executor("inspect_component_detail", {"designators": ["U1", "U3"]})
+        t2 = tool_executor("inspect_net_connections", {"net_names": ["PROG", "RAMP"]})
+        t3 = tool_executor("inspect_component_detail", {"designators": ["R3", "C5"]})
+        t4 = tool_executor("search_verified_basic_parts", {"footprint": "0603"})
+        assert "PROG" in t1 and "R3" in t2 and "C5" in t2 and "22uF" in t3 and "C23162" in t4 and "C19702" in t4
+        actions = [
+            {
+                "action_type": "update_sch_attrs",
+                "designator": "R3",
+                "updates": {
+                    "Value": "4.7kΩ",
+                    "Name": "4.7kΩ",
+                    "Supplier Part": "C23162",
+                    "Manufacturer Part": "0603WAF4701T5E",
+                    "JLCPCB Part Class": "Basic Part",
+                },
+                "rationale": "TP4056 I_BAT=1200/4700≈255mA 适配 300mAh 电芯",
+            },
+            {
+                "action_type": "update_sch_attrs",
+                "designator": "C5",
+                "updates": {
+                    "Value": "10uF",
+                    "Name": "10uF",
+                    "Supplier Part": "C19702",
+                    "Manufacturer Part": "CL10A106KP8NNNC",
+                    "JLCPCB Part Class": "Basic Part",
+                },
+                "rationale": "TLC555 T≈1.386*100k*10uF=1.39s 呼吸频率翻倍",
+            },
+        ]
+        trace = [
+            {"round": 1, "tool": "inspect_component_detail", "arguments": {"designators": ["U1", "U3"]}, "result_preview": t1[:120]},
+            {"round": 2, "tool": "inspect_net_connections", "arguments": {"net_names": ["PROG", "RAMP"]}, "result_preview": t2[:120]},
+            {"round": 3, "tool": "inspect_component_detail", "arguments": {"designators": ["R3", "C5"]}, "result_preview": t3[:120]},
+            {"round": 4, "tool": "search_verified_basic_parts", "arguments": {"footprint": "0603"}, "result_preview": t4[:120]},
+        ]
+        return (
+            {
+                "summary": "完成 TP4056 255mA 限流与 TLC555 1.39s 呼吸提速改版",
+                "reasoning_summary": "追踪 U1.2(PROG)->R3 与 U3.2/6(RAMP)->C5，按手册公式选定 0603 C23162 与 C19702。",
+                "actions": actions,
+            },
+            ProviderRunRecord(provider_id="deepseek", vendor="DeepSeek", model="deepseek-chat", duration_ms=200, prompt_tokens=1100, completion_tokens=220, passed=True),
+            trace,
+        )
+
+    monkeypatch.setattr(UnifiedLLMClient, "chat_with_tools", fake_chat_with_tools)
+    c5_spec = next(c for c in discover_cases() if c.case_id == "case5-agent-semantic-eco")
+    res, matched = run_case_spec(
+        c5_spec,
+        orchestrator=EcoMultiAgentOrchestrator(bridge=None),
+        provider="deepseek",
+        live_eda=False,
+        out_dir=tmp_path,
+    )
+    assert matched is True
+    assert res.status == "PASSED"
+    assert len(res.constraint_lock.locked_designators) == 40
+    assert len(res.eco_diff.moved_pcb_components) == 0
+    assert len(res.plan.tool_calls_trace) == 4

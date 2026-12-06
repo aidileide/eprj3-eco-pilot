@@ -1,36 +1,41 @@
 ---
 name: eprj3-eco-pilot
-description: 嘉立创 .eprj3 投产前「真 AI Agent 电路排雷 + 方向 9 深度语义审图 + PCB DFM + SMT 基础库省钱 + 受控 ECO 改版 + 交付包导出」开源硬件 Agent Skill，支持 DeepSeek Harness / Claude Code / Antigravity MCP 与 CLI 接入。
+description: 嘉立创 .eprj3 投产前「真 AI Agent 电路排雷 + 跨网表公式计算语义改版 + 方向 9 深度审图 + PCB DFM + SMT 基础库省钱 + 交付包导出」开源硬件 Agent Skill，支持 DeepSeek Harness / Claude Code / Antigravity 8-Tool MCP 与 CLI 接入。
 ---
 
-# EPRJ3-ECO-Pilot Agent Skill (v2.4)
+# EPRJ3-ECO-Pilot Agent Skill (v2.5)
 
-当你需要在 **DeepSeek Harness (DSH)**、Hermes、Claude Code、Codex、Trae、Google Antigravity 或嘉立创专用 Agent 中分析、排雷、省钱优化、受控修改或导出嘉立创 `.eprj3` 硬件工程时，调用本技能——**宿主自带订阅模型即可充当大脑，无需用户额外再买 API Key**。
+当你需要在 **DeepSeek Harness (DSH)**、Hermes、Claude Code、Codex、Trae、Google Antigravity 或嘉立创专用 Agent 中分析、排雷、省钱优化、跨网表语义改版或导出嘉立创 `.eprj3` 硬件工程时，调用本技能——**宿主自带订阅模型即可充当大脑，无需用户额外再买 API Key**。
 
 ## 方式一：标准 MCP Server（推荐持久化挂载到 Harness）
 
-先在本仓库目录运行 `eco-pilot mcp-config` 一键获取本机精确路径配置；典型 `mcpServers` 写法如下：
+先在本仓库目录运行 `eco-pilot mcp-config` 一键获取本机精确路径配置（默认自动注入 `PYTHONUTF8=1` 兼容中文 Windows）；典型 `mcpServers` 写法如下：
 
 ```json
 {
   "mcpServers": {
     "eprj3-eco-pilot": {
       "command": "<repo_path>/.venv/Scripts/python.exe",
-      "args": ["-m", "eprj3_eco_pilot.cli", "mcp"]
+      "args": ["-m", "eprj3_eco_pilot.cli", "mcp"],
+      "env": {
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8"
+      }
     }
   }
 }
 ```
 *(Linux / macOS 使用 `<repo_path>/.venv/bin/python` 或 `uv run --project <repo_path> eco-pilot mcp`)*
 
-暴露的 **7 个 MCP 工具**：
-1. `signoff_eprj3(project_dir)`：10 项电路逻辑排雷（Type-C CC 5.1kΩ、TP4056 PROG、BAT_N 隔离等）+ 5 项 PCB 物理 DFM 检查。
-2. `inspect_eprj3_bom_cost(project_dir)`：BOM 审计（兼容中英文「基础库/扩展库」）并定位无损 0402/0603/0805 Basic Part 平替方案。
-3. `compute_eco_impact(project_dir, anchors, hops)`：剥离电源轨计算受控影响子图与 `0.001 mil` 约束锁。
-4. `inspect_net_topology(project_dir, designators, nets)`：提取指定器件或网络的引脚级焊盘拓扑，辅助 Harness 内大模型开展方向 9 跨器件语义与安全裕量推理。
-5. `run_safe_eco(project_dir, instruction, anchors, live_eda, provider, work_dir)`：执行 4-Agent 自愈或增量改版（支持自主反思重试），越界或格式退化立即触发 `SHA-256` 字节级自动回滚。
-6. `export_jlcpcb_pack(project_dir, out_dir)`：导出嘉立创标准 `jlcpcb_bom.csv`、`jlcpcb_cpl.csv` 与离线签核 `signoff_report.html`。
-7. `doctor_lceda()`：检查本机 `lceda-pro` CLI 与桌面客户端实时 Bridge 状态。
+暴露的 **8 个 MCP 工具**：
+1. `list_benchmark_cases()`：列出仓库内置的 6 套真实硬件工程与开放语义改版挑战路径、目标与推荐指令。
+2. `signoff_eprj3(project_dir)`：10 项电路逻辑排雷（Type-C CC 5.1kΩ、TP4056 PROG、BAT_N 隔离等）+ 5 项 PCB 物理 DFM 检查。
+3. `inspect_eprj3_bom_cost(project_dir)`：BOM 审计（兼容中英文「基础库/扩展库」）并定位无损 0402/0603/0805 Basic Part 平替方案。
+4. `compute_eco_impact(project_dir, anchors, hops)`：剥离电源轨计算受控影响子图与 `0.001 mil` 约束锁。
+5. `inspect_net_topology(project_dir, designators, nets)`：提取指定器件或网络的引脚级焊盘拓扑，辅助 Harness 内大模型开展跨网表公式计算与方向 9 安全裕量推理。
+6. `run_safe_eco(project_dir, instruction, anchors?, live_eda?, provider?, work_dir?)`：执行 4-Agent 自愈或增量改版（支持假料号/错封装拦截与自主反思重试），越界或格式退化立即触发 `SHA-256` 字节级回滚。
+7. `export_jlcpcb_pack(project_dir, out_dir)`：导出嘉立创标准 `jlcpcb_bom.csv`、`jlcpcb_cpl.csv` 与离线签核 `signoff_report.html`。
+8. `doctor_lceda()`：检查本机 `lceda-pro` CLI 与桌面客户端实时 Bridge 状态。
 
 ## 方式二：直接调用 CLI 工作流
 

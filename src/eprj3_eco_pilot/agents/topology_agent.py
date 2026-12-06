@@ -81,8 +81,23 @@ class TopologyImpactAgent:
         signoff_before = run_hardware_signoff(project)
 
         inst_lower = request.instruction.lower()
-        is_heal_mode = any(
-            kw in inst_lower for kw in ("排雷", "自愈", "急救", "降本", "平替", "基础库", "heal", "rescue", "signoff")
+        is_heal_or_sch_only = any(
+            kw in inst_lower
+            for kw in (
+                "排雷",
+                "自愈",
+                "急救",
+                "降本",
+                "平替",
+                "基础库",
+                "严禁改动 pcb",
+                "严禁改动pcb",
+                "不改布局",
+                "零漂移",
+                "heal",
+                "rescue",
+                "signoff",
+            )
         )
         is_unsafe_move = bool(
             re.search(r"(?:移动|平移|挪动|move)\s*([A-Za-z]{1,4}\d{1,3}).*?([+-]?\d+(?:\.\d+)?)\s*mil", request.instruction, re.I)
@@ -95,8 +110,8 @@ class TopologyImpactAgent:
                 locked_designators=sorted(set(request.locked_designators)),
                 tolerance_mil=0.001,
             )
-        elif is_heal_mode and not is_unsafe_move:
-            # 投产排雷与基础库替料属于纯原理图/BOM 自愈：锁死全板全部 PCB 封装物理位姿（0.00 mil 零漂移）
+        elif is_heal_or_sch_only and not is_unsafe_move:
+            # 投产排雷、基础库替料或声明严禁动布局的纯原理图改版：锁死全板全部 PCB 封装位姿（0.00 mil 零漂移）
             all_pcb = sorted({c.designator for c in project.pcb_components if c.designator})
             lock = ConstraintLock(
                 lock_board_outline=request.lock_board_outline,

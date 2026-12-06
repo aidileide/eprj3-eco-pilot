@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from eprj3_eco_pilot.agents import EcoMultiAgentOrchestrator, EcoRequest
+from eprj3_eco_pilot.cases import discover_cases
 from eprj3_eco_pilot.cli_bridge import LcedaCliBridge, find_lceda_executable
 from eprj3_eco_pilot.export_pack import export_production_pack
 from eprj3_eco_pilot.graph import (
@@ -20,7 +21,7 @@ from eprj3_eco_pilot.pcb_dfm import run_pcb_dfm_audit
 from eprj3_eco_pilot.signoff import run_hardware_signoff
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "eprj3-eco-pilot", "version": "2.4.0"}
+SERVER_INFO = {"name": "eprj3-eco-pilot", "version": "2.5.0"}
 
 
 def build_mcp_config_dict(repo_root: Path | None = None) -> dict[str, Any]:
@@ -28,12 +29,14 @@ def build_mcp_config_dict(repo_root: Path | None = None) -> dict[str, Any]:
     root = (repo_root or Path(__file__).resolve().parents[2]).resolve()
     win_py = root / ".venv" / "Scripts" / "python.exe"
     nix_py = root / ".venv" / "bin" / "python"
+    utf8_env = {"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     if win_py.is_file():
         return {
             "mcpServers": {
                 "eprj3-eco-pilot": {
                     "command": str(win_py),
                     "args": ["-m", "eprj3_eco_pilot.cli", "mcp"],
+                    "env": utf8_env,
                 }
             }
         }
@@ -43,6 +46,7 @@ def build_mcp_config_dict(repo_root: Path | None = None) -> dict[str, Any]:
                 "eprj3-eco-pilot": {
                     "command": str(nix_py),
                     "args": ["-m", "eprj3_eco_pilot.cli", "mcp"],
+                    "env": utf8_env,
                 }
             }
         }
@@ -51,6 +55,7 @@ def build_mcp_config_dict(repo_root: Path | None = None) -> dict[str, Any]:
             "eprj3-eco-pilot": {
                 "command": "uv",
                 "args": ["run", "--project", str(root), "eco-pilot", "mcp"],
+                "env": utf8_env,
             }
         }
     }
@@ -106,13 +111,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "anchors": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "锚点位号列表",
+                    "description": "可选锚点位号列表（留空则自动从指令推断）",
                 },
                 "live_eda": {"type": "boolean", "default": False, "description": "是否联动桌面嘉立创EDA客户端跑 SCH/PCB DRC"},
-                "provider": {"type": "string", "default": "deterministic", "description": "规划引擎 ID，默认 deterministic"},
+                "provider": {"type": "string", "default": "deterministic", "description": "规划引擎 ID，默认 deterministic，也可传 deepseek 等"},
                 "work_dir": {"type": "string", "description": "可选隔离工作副本目录路径"},
             },
-            "required": ["project_dir", "instruction", "anchors"],
+            "required": ["project_dir", "instruction"],
         },
     },
     {
@@ -154,6 +159,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
             },
             "required": ["project_dir"],
+        },
+    },
+    {
+        "name": "list_benchmark_cases",
+        "description": "列出仓库内置的全部官方/真实 .eprj3 硬件基准测试板路径、痛点场景与推荐改版指令。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
         },
     },
 ]
@@ -198,13 +211,34 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         req = EcoRequest(
             project_dir=Path(arguments["project_dir"]),
             instruction=str(arguments["instruction"]),
-            target_designators=[str(x) for x in arguments.get("anchors", [])],
+            target_designators=[str(x) for x in (arguments.get("anchors") or [])],
             live_eda=bool(arguments.get("live_eda", False)),
             provider=str(arguments.get("provider", "deterministic")),
             work_dir=Path(arguments["work_dir"]) if arguments.get("work_dir") else None,
         )
         res = EcoMultiAgentOrchestrator().run(req)
-        return res.model_dump(mode="json")
+        return {
+            "status": res.status,
+            "success": res.success,
+            "provider": res.provider,
+            "model": res.plan.model,
+            "work_project_dir": str(res.work_project_dir),
+            "duration_ms": res.duration_ms,
+            "retry_count": res.retry_count,
+            "rollback_triggered": res.rollback_triggered,
+            "rollback_verified": res.rollback_verified,
+            "health_before": res.signoff_before.health_score if res.signoff_before else None,
+            "health_after": res.signoff_after.health_score if res.signoff_after else None,
+            "smt_fee_before_rmb": res.bom_before.estimated_extended_fee_rmb,
+            "smt_fee_after_rmb": res.bom_after.estimated_extended_fee_rmb if res.bom_after else None,
+            "locked_designators_count": len(res.constraint_lock.locked_designators),
+            "reasoning_summary": res.plan.reasoning_summary,
+            "tool_calls_trace": res.plan.tool_calls_trace,
+            "actions": [a.model_dump(mode="json") for a in res.plan.actions],
+            "modified_components": [m.model_dump(mode="json") for m in res.eco_diff.modified_components],
+            "electrical_audits": [a.model_dump(mode="json") for a in res.electrical_audits],
+            "ai_review": res.ai_review,
+        }
 
     if name == "export_jlcpcb_pack":
         proj = load_project(Path(arguments["project_dir"]))
@@ -289,6 +323,25 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             "nets": selected_nets,
         }
 
+    if name == "list_benchmark_cases":
+        cases = discover_cases()
+        return {
+            "total_cases": len(cases),
+            "cases": [
+                {
+                    "case_id": c.case_id,
+                    "title": c.title,
+                    "board_name": c.board_name,
+                    "project_dir": str(c.project_dir),
+                    "target_designators": c.target_designators,
+                    "requires_llm_reasoning": c.requires_llm_reasoning,
+                    "expected_status": c.expected_status,
+                    "instruction": c.instruction,
+                }
+                for c in cases
+            ],
+        }
+
     raise ValueError(f"未知 MCP 工具: {name}")
 
 
@@ -352,7 +405,11 @@ def handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def run_stdio_server() -> None:
-    """运行标准输入输出的 MCP JSON-RPC 2.0 服务端。"""
+    """运行标准输入输出的 MCP JSON-RPC 2.0 服务端（强制 UTF-8 兼容中文 Windows）。"""
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     for raw_line in sys.stdin:
         line = raw_line.strip()
         if not line:

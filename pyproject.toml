@@ -1,7 +1,7 @@
 [project]
 name = "eprj3-eco-pilot"
-version = "2.4.0"
-description = "面向嘉立创 .eprj3 与 lceda-pro CLI 的真 AI Agent 电路排雷、方向 9 语义审图、PCB DFM、SMT 降本与 MCP 平台"
+version = "2.5.0"
+description = "面向嘉立创 .eprj3 与 lceda-pro CLI 的真 AI Agent 电路排雷、跨网表语义改版、PCB DFM、SMT 降本与 MCP 平台"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }

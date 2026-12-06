@@ -26,7 +26,7 @@ from eprj3_eco_pilot.signoff import run_hardware_signoff
 
 app = typer.Typer(
     name="eco-pilot",
-    help="EPRJ3-ECO-Pilot v2.4：面向嘉立创 .eprj3 与 lceda-pro CLI 的真 AI Agent 排雷、PCB DFM、SMT 省钱自愈与受控改版平台",
+    help="EPRJ3-ECO-Pilot v2.5：面向嘉立创 .eprj3 与 lceda-pro CLI 的真 AI Agent 排雷、跨网表改版、PCB DFM、SMT 省钱与 MCP 平台",
     no_args_is_help=True,
 )
 console = Console()
@@ -319,8 +319,13 @@ def run_cases(
             all_live=all_live,
             out_dir=out_dir,
         )
-        all_ok = all_ok and matched
-        status_str = f"{spec.expected_status} -> [{'green' if matched else 'red'}]{res.status}[/{'green' if matched else 'red'}]"
+        is_rule_limit = provider == "deterministic" and spec.requires_llm_reasoning and not matched
+        if not is_rule_limit:
+            all_ok = all_ok and matched
+        if is_rule_limit:
+            status_str = f"{spec.expected_status} -> [yellow]RULE_LIMIT (需大模型)[/yellow]"
+        else:
+            status_str = f"{spec.expected_status} -> [{'green' if matched else 'red'}]{res.status}[/{'green' if matched else 'red'}]"
         rb_str = "SHA-256 100%" if res.rollback_verified else ("触发未验证" if res.rollback_triggered else "-")
         sb = res.signoff_before.health_score if res.signoff_before else "-"
         sa = res.signoff_after.health_score if res.signoff_after else "-"

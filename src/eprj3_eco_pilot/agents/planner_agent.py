@@ -221,41 +221,34 @@ class EcoPlannerAgent:
             for c in sch_by_des.values()
             if c.designator in affected_and_signoff
         ]
+        # 首轮仅提供高阶现象线索（绝不直接塞入 suggested_fixes 标准答案或全量料表），迫使大模型真实调用工具调查与选型
         summary_payload = {
             "project_name": project.name,
-            "targets": impact.target_designators,
-            "affected_designators": impact.affected_designators,
+            "anchor_targets": impact.target_designators,
+            "subgraph_affected_designators": impact.affected_designators,
             "affected_signal_nets": impact.affected_signal_nets,
             "ignored_global_nets": impact.ignored_global_nets,
-            "affected_components": sch_sample,
             "bom_summary": {
                 "total": bom_report.total_parts,
                 "basic": bom_report.basic_part_refs,
                 "extended": bom_report.extended_part_refs,
                 "extended_fee_rmb": bom_report.estimated_extended_fee_rmb,
             },
-            "signoff_findings": [
+            "signoff_clues": [
                 {
                     "rule_id": f.rule_id,
                     "severity": f.severity,
                     "title": f.title,
                     "designators": f.designators,
-                    "suggested_fixes": [a.model_dump() for a in f.auto_fixes],
                 }
                 for f in (signoff_before.findings if signoff_before else [])
                 if f.severity != "PASS"
             ],
-            # 完整开放全量已核验立创基础库清单（含全部 0402/0603/0805 料号）
-            "verified_basic_catalog": [
-                {
-                    "lcsc_part": item["lcsc_part"],
-                    "kind": item["kind"],
-                    "footprint": item["footprint"],
-                    "value": item["value"],
-                    "manufacturer_part": item["manufacturer_part"],
-                }
-                for item in VERIFIED_BASIC_PARTS
-            ],
+            "verified_catalog_stats": {
+                "total_verified_basic_parts": len(VERIFIED_BASIC_PARTS),
+                "supported_footprints": ["0402", "0603", "0805"],
+                "note": "请调用 search_verified_basic_parts / lookup_lcsc_part / get_signoff_and_dfm_findings 查询真实料号与排雷明细，严禁凭记忆臆造 C 编号。",
+            },
             "allowed_actions": [
                 {
                     "action_type": "update_sch_attrs",
@@ -278,7 +271,7 @@ class EcoPlannerAgent:
                 "type": "function",
                 "function": {
                     "name": "inspect_component_detail",
-                    "description": "查询指定位号的原理图型号、封装、立创料号、库别及 PCB 坐标/焊盘网络。",
+                    "description": "查询指定位号的原理图数值、封装、立创料号、库别及全部引脚焊盘连接的网络名。",
                     "parameters": {
                         "type": "object",
                         "properties": {"designators": {"type": "array", "items": {"type": "string"}}},
@@ -290,7 +283,7 @@ class EcoPlannerAgent:
                 "type": "function",
                 "function": {
                     "name": "inspect_net_connections",
-                    "description": "查询指定网络名（如 VBUS、CC1、PROG、SDA、SCL）关联的全部器件焊盘。",
+                    "description": "查询指定网络名（如 RAMP、PROG、VBUS、CC1、SDA、SCL）关联的全部器件位号与焊盘号。",
                     "parameters": {
                         "type": "object",
                         "properties": {"net_names": {"type": "array", "items": {"type": "string"}}},
@@ -302,12 +295,13 @@ class EcoPlannerAgent:
                 "type": "function",
                 "function": {
                     "name": "search_verified_basic_parts",
-                    "description": "按封装(0402/0603/0805)或数值关键词检索经 lceda-pro 实测核验的立创 Basic Part 清单。",
+                    "description": "按封装(0402/0603/0805)、类别(R/C)或数值关键词(如 4.7k、10uF、100nF)检索经 lceda-pro 实测核验的立创 Basic Part 清单。",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "footprint": {"type": "string", "description": "例如 0402、0603、0805"},
-                            "value_hint": {"type": "string", "description": "例如 100nF、5.1k、4.7k"},
+                            "footprint": {"type": "string", "description": "封装尺寸，例如 0402、0603、0805"},
+                            "kind": {"type": "string", "description": "可选器件类别：R 表示电阻，C 表示电容"},
+                            "value_hint": {"type": "string", "description": "可选数值提示，例如 100nF、5.1k、4.7k、10uF"},
                         },
                     },
                 },
@@ -315,8 +309,20 @@ class EcoPlannerAgent:
             {
                 "type": "function",
                 "function": {
+                    "name": "lookup_lcsc_part",
+                    "description": "核验指定嘉立创 C 编号（如 ['C23162', 'C19702']）是否在库、真实封装、厂家型号、库别与 3D 模型（支持桌面端实时查询）。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"lcsc_ids": {"type": "array", "items": {"type": "string"}}},
+                        "required": ["lcsc_ids"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
                     "name": "get_signoff_and_dfm_findings",
-                    "description": "读取当前工程完整的 10 项逻辑排雷、5 项 PCB DFM 物理体检与推荐修复项。",
+                    "description": "读取当前工程完整的 10 项逻辑排雷详情、扩展库降本分组位号清单与 5 项 PCB DFM 物理体检报告。",
                     "parameters": {"type": "object", "properties": {}},
                 },
             },
@@ -350,15 +356,33 @@ class EcoPlannerAgent:
                 res_obj = {"nets": nets_out}
             elif fn_name == "search_verified_basic_parts":
                 fp = str(args.get("footprint") or "").strip().upper()
-                vh = str(args.get("value_hint") or "").strip().lower()
-                matched = []
+                kd = str(args.get("kind") or "").strip().upper()
+                vh = str(args.get("value_hint") or "").strip().lower().replace("ω", "").replace("ohm", "")
+                scoped = []
+                exact = []
                 for item in VERIFIED_BASIC_PARTS:
                     if fp and fp not in str(item["footprint"]).upper():
                         continue
-                    if vh and vh not in str(item["value"]).lower() and vh not in str(item["lcsc_part_name"]).lower():
+                    if kd and kd != str(item["kind"]).upper():
                         continue
-                    matched.append(item)
-                res_obj = {"parts": matched or list(VERIFIED_BASIC_PARTS)}
+                    scoped.append(item)
+                    val_norm = str(item["value"]).lower().replace("ω", "")
+                    name_norm = str(item["lcsc_part_name"]).lower().replace("ω", "")
+                    if not vh or vh in val_norm or vh in name_norm:
+                        exact.append(item)
+                if exact:
+                    res_obj = {"exact_match": True, "count": len(exact), "parts": exact}
+                else:
+                    res_obj = {
+                        "exact_match": False,
+                        "note": "未命中完全一致的数值关键词，以下为同封装/同类别的全部已核验 Basic Part 候选。",
+                        "count": len(scoped),
+                        "parts": scoped,
+                    }
+            elif fn_name == "lookup_lcsc_part":
+                req_ids = [str(x).strip().upper() for x in (args.get("lcsc_ids") or []) if str(x).strip()]
+                verifs = self._verify_lcsc_parts(req_ids, live_eda=request.live_eda, emit=None)
+                res_obj = {"verifications": [v.model_dump(mode="json") for v in verifs]}
             elif fn_name == "get_signoff_and_dfm_findings":
                 so = signoff_before or run_hardware_signoff(project)
                 dfm = run_pcb_dfm_audit(project)
@@ -384,15 +408,30 @@ class EcoPlannerAgent:
                 )
             return json.dumps(res_obj, ensure_ascii=False)
 
+        def _build_no_tool_fallback_ctx() -> str:
+            so = signoff_before or run_hardware_signoff(project)
+            return json.dumps(
+                {
+                    "fallback_note": "当前网关不支持 Function Calling，补充只读拓扑与已核验 Basic Part 清单如下：",
+                    "affected_components": sch_sample,
+                    "signoff_findings": [f.model_dump(mode="json") for f in so.findings if f.severity != "PASS"],
+                    "verified_basic_catalog": list(VERIFIED_BASIC_PARTS),
+                },
+                ensure_ascii=False,
+            )
+
         system_prompt = (
             "你是精通嘉立创 .eprj3 硬件工程的增量改版 (ECO) 自主 Agent。"
-            "可先调用工具查清元件封装、焊盘连接与核验通过的立创 Basic Part，然后输出严格 JSON 对象："
-            '{"target_designators": [...], "hops": 1, "summary": "...", "reasoning_summary": "...", '
+            "工作纪律：\n"
+            "1. 首轮上下文仅含现象线索，严禁凭记忆编造立创 C 编号！你必须先调用工具（inspect_component_detail 查芯片引脚与原器件封装、"
+            "inspect_net_connections 追踪信号/设定网络关联位号、get_signoff_and_dfm_findings 获取完整排雷与扩展库分组、"
+            "search_verified_basic_parts / lookup_lcsc_part 检索并核验匹配的 Basic Part），调查清楚后再输出最终严格 JSON 对象：\n"
+            '{"target_designators": [...], "hops": 1, "summary": "...", "reasoning_summary": "简明阐述你的电路公式计算、网表追踪与选型依据", '
             '"actions": [{"action_type": "update_sch_attrs", "designator": "R3", "updates": {...}, "rationale": "..."}], '
             '"risk_notes": [...]}\n'
-            "规范：除非指令明确要求移动器件或改动板框，否则严禁改动 PCB 位姿和 BOARD_OUTLINE；"
-            "替料时必须严格保持与原封装一致（0402 只能换 0402）；"
-            "当执行基础库降本/自愈（如 SIGNOFF-10）时，立创 SMT 按唯一扩展料号种数计费，必须把 signoff_findings.suggested_fixes 中同一料号对应的全部位号一并替换为指定 Basic Part（不可只换其中一两颗）。"
+            "2. 除非指令明确要求移动器件或改板框，严禁改动 PCB 位姿和 BOARD_OUTLINE。\n"
+            "3. 替料时必须严格保持与原件焊盘封装一致（0402 只能换 0402，0603 只能换 0603），且同时更新 Value、Name、Supplier Part、Manufacturer Part、JLCPCB Part Class。\n"
+            "4. 当执行基础库降本/自愈（如 SIGNOFF-10）时，立创 SMT 按唯一扩展料号种数计费，必须把同一扩展料号对应的全部位号一并替换为指定 Basic Part。"
         )
         user_payload: dict[str, Any] = {
             "project_summary": summary_payload,
@@ -400,14 +439,20 @@ class EcoPlannerAgent:
         }
         if feedback_from_auditor:
             user_payload["auditor_feedback_retry"] = (
-                f"注意：你上一轮提出的方案未能通过硬件审计，请反思以下具体报错并输出修正后的方案：\n{feedback_from_auditor}"
+                f"注意：你上一轮提出的方案未能通过硬件审计，已被自动回滚！请反思以下具体报错、调用工具重新核实封装与真实料号后输出修正方案：\n{feedback_from_auditor}"
             )
 
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
         ]
-        raw_plan, record, tool_trace = client.chat_with_tools(messages, tools_schema, _tool_exec, max_rounds=5)
+        raw_plan, record, tool_trace = client.chat_with_tools(
+            messages,
+            tools_schema,
+            _tool_exec,
+            max_rounds=6,
+            fallback_context_builder=_build_no_tool_fallback_ctx,
+        )
 
         parsed_actions: list[EcoAction] = []
         valid_action_types = {"update_sch_attrs", "move_pcb_component", "resize_board_outline"}

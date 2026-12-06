@@ -21,15 +21,24 @@ def test_discover_and_run_all_five_distinct_board_cases(tmp_path: Path) -> None:
         "case2-official-eprj3-rollback",
         "case3-kicad-migrated-audit",
         "case4-4layer-294part-audit",
+        "case5-agent-semantic-eco",
     ]
+    det_specs = discover_cases(deterministic_only=True)
+    assert len(det_specs) == 5
 
     results = {}
-    for spec in specs:
+    for spec in det_specs:
         res, matched = run_case_spec(spec, live_eda=False, out_dir=tmp_path)
         assert matched, f"{spec.case_id} 未达预期状态：expected={spec.expected_status}, actual={res.status}"
         assert (tmp_path / spec.case_id / "eco_report.md").exists()
         assert (tmp_path / spec.case_id / "eco_run_result.json").exists()
         results[spec.case_id] = res
+
+    # Case 5 在纯规则引擎下如实判定为不支持开放语义推导（不乱改工程，matched=False）
+    case5_spec = next(s for s in specs if s.case_id == "case5-agent-semantic-eco")
+    res_c5_det, matched_c5_det = run_case_spec(case5_spec, provider="deterministic", live_eda=False, out_dir=tmp_path)
+    assert matched_c5_det is False
+    assert len(res_c5_det.eco_diff.modified_components) == 0
 
     # Case 1: 地奇星 RA6E2 官方开发板 — 4 组 0402 扩展库平替为 Basic Part (立省 ¥80) 且 35 颗器件零漂移
     c1 = results["case1-ra6e2-mcu-devboard"]

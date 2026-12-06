@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-05 22:31:25",
-  "total_cases": 5,
+  "generated_at": "2026-12-06 00:12:53",
+  "total_cases": 6,
   "cases": [
     {
       "case_id": "case0-tapeout-rescue-autoheal",
@@ -26,6 +26,11 @@
       "case_id": "case4-4layer-294part-audit",
       "title": "Case 4: 294 器件 4 层板（LED 矩阵胸牌）工业级影响子图与 BOM 供应链审计",
       "expected_status": "PASSED"
+    },
+    {
+      "case_id": "case5-agent-semantic-eco",
+      "title": "Case 5 (真 Agent 专属): 跨网表拓扑追踪 + 芯片手册公式计算开放语义改版",
+      "expected_status": "PASSED"
     }
   ],
   "rows": [
@@ -35,14 +40,15 @@
       "model": "rule-engine-v1",
       "env_key": "-",
       "status": "EVALUATED",
-      "reason": "全用例实测完成",
+      "reason": "固定规则 5/5 通过；Case 5 跨网表公式计算超出纯规则边界",
       "passed_cases": 5,
-      "total_cases": 5,
-      "pass_rate": 1.0,
-      "avg_duration_ms": 22200,
+      "total_cases": 6,
+      "pass_rate": 0.8333,
+      "avg_duration_ms": 21246,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "retries_total": 0,
+      "tool_calls_total": 0,
       "case_details": [
         {
           "case_id": "case0-tapeout-rescue-autoheal",
@@ -53,10 +59,13 @@
           "health_after": 100,
           "smt_savings_rmb": 80.0,
           "rollback_verified": false,
-          "duration_ms": 8680,
+          "duration_ms": 13365,
           "format_lenient_passed": true,
           "locked_count": 40,
-          "retry_count": 0
+          "retry_count": 0,
+          "tool_calls_count": 0,
+          "case_prompt_tokens": 0,
+          "case_completion_tokens": 0
         },
         {
           "case_id": "case1-ra6e2-mcu-devboard",
@@ -113,6 +122,23 @@
           "format_lenient_passed": true,
           "locked_count": 300,
           "retry_count": 0
+        },
+        {
+          "case_id": "case5-agent-semantic-eco",
+          "expected_status": "PASSED",
+          "actual_status": "RULE_LIMIT",
+          "matched": false,
+          "health_before": 100,
+          "health_after": 100,
+          "smt_savings_rmb": 0.0,
+          "rollback_verified": false,
+          "duration_ms": 11788,
+          "format_lenient_passed": true,
+          "locked_count": 40,
+          "retry_count": 0,
+          "tool_calls_count": 0,
+          "case_prompt_tokens": 0,
+          "case_completion_tokens": 0
         }
       ]
     },
@@ -123,13 +149,14 @@
       "env_key": "OPENAI_API_KEY",
       "status": "EVALUATED",
       "reason": "全用例实测完成",
-      "passed_cases": 5,
-      "total_cases": 5,
+      "passed_cases": 6,
+      "total_cases": 6,
       "pass_rate": 1.0,
-      "avg_duration_ms": 122114,
-      "prompt_tokens": 148948,
-      "completion_tokens": 9077,
-      "retries_total": 1,
+      "avg_duration_ms": 171136,
+      "prompt_tokens": 260249,
+      "completion_tokens": 15369,
+      "retries_total": 0,
+      "tool_calls_total": 18,
       "case_details": [
         {
           "case_id": "case0-tapeout-rescue-autoheal",
@@ -140,10 +167,13 @@
           "health_after": 100,
           "smt_savings_rmb": 80.0,
           "rollback_verified": false,
-          "duration_ms": 162508,
+          "duration_ms": 277475,
           "format_lenient_passed": true,
           "locked_count": 40,
-          "retry_count": 1
+          "retry_count": 0,
+          "tool_calls_count": 12,
+          "case_prompt_tokens": 78109,
+          "case_completion_tokens": 5256
         },
         {
           "case_id": "case1-ra6e2-mcu-devboard",
@@ -200,6 +230,23 @@
           "format_lenient_passed": true,
           "locked_count": 300,
           "retry_count": 0
+        },
+        {
+          "case_id": "case5-agent-semantic-eco",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 100,
+          "health_after": 100,
+          "smt_savings_rmb": 0.0,
+          "rollback_verified": false,
+          "duration_ms": 301279,
+          "format_lenient_passed": true,
+          "locked_count": 40,
+          "retry_count": 0,
+          "tool_calls_count": 6,
+          "case_prompt_tokens": 33192,
+          "case_completion_tokens": 1036
         }
       ]
     },
@@ -210,13 +257,14 @@
       "env_key": "ANTHROPIC_API_KEY",
       "status": "EVALUATED",
       "reason": "全用例实测完成",
-      "passed_cases": 5,
-      "total_cases": 5,
+      "passed_cases": 6,
+      "total_cases": 6,
       "pass_rate": 1.0,
-      "avg_duration_ms": 102631,
-      "prompt_tokens": 227138,
-      "completion_tokens": 58173,
+      "avg_duration_ms": 132978,
+      "prompt_tokens": 335667,
+      "completion_tokens": 89586,
       "retries_total": 0,
+      "tool_calls_total": 10,
       "case_details": [
         {
           "case_id": "case0-tapeout-rescue-autoheal",
@@ -227,10 +275,13 @@
           "health_after": 100,
           "smt_savings_rmb": 80.0,
           "rollback_verified": false,
-          "duration_ms": 102360,
+          "duration_ms": 188964,
           "format_lenient_passed": true,
           "locked_count": 40,
-          "retry_count": 0
+          "retry_count": 0,
+          "tool_calls_count": 4,
+          "case_prompt_tokens": 46710,
+          "case_completion_tokens": 17814
         },
         {
           "case_id": "case1-ra6e2-mcu-devboard",
@@ -287,6 +338,23 @@
           "format_lenient_passed": true,
           "locked_count": 300,
           "retry_count": 0
+        },
+        {
+          "case_id": "case5-agent-semantic-eco",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 100,
+          "health_after": 100,
+          "smt_savings_rmb": 0.0,
+          "rollback_verified": false,
+          "duration_ms": 198108,
+          "format_lenient_passed": true,
+          "locked_count": 40,
+          "retry_count": 0,
+          "tool_calls_count": 6,
+          "case_prompt_tokens": 61819,
+          "case_completion_tokens": 13599
         }
       ]
     },
@@ -298,7 +366,7 @@
       "status": "SKIPPED",
       "reason": "未设置环境变量 GEMINI_API_KEY",
       "passed_cases": 0,
-      "total_cases": 5,
+      "total_cases": 6,
       "avg_duration_ms": null,
       "case_details": []
     },
@@ -309,13 +377,14 @@
       "env_key": "DEEPSEEK_API_KEY",
       "status": "EVALUATED",
       "reason": "全用例实测完成",
-      "passed_cases": 5,
-      "total_cases": 5,
+      "passed_cases": 6,
+      "total_cases": 6,
       "pass_rate": 1.0,
-      "avg_duration_ms": 40545,
-      "prompt_tokens": 88197,
-      "completion_tokens": 16892,
+      "avg_duration_ms": 39916,
+      "prompt_tokens": 132663,
+      "completion_tokens": 25742,
       "retries_total": 0,
+      "tool_calls_total": 15,
       "case_details": [
         {
           "case_id": "case0-tapeout-rescue-autoheal",
@@ -326,10 +395,13 @@
           "health_after": 100,
           "smt_savings_rmb": 80.0,
           "rollback_verified": false,
-          "duration_ms": 33799,
+          "duration_ms": 37194,
           "format_lenient_passed": true,
           "locked_count": 40,
-          "retry_count": 0
+          "retry_count": 0,
+          "tool_calls_count": 8,
+          "case_prompt_tokens": 28891,
+          "case_completion_tokens": 5227
         },
         {
           "case_id": "case1-ra6e2-mcu-devboard",
@@ -386,6 +458,23 @@
           "format_lenient_passed": true,
           "locked_count": 300,
           "retry_count": 0
+        },
+        {
+          "case_id": "case5-agent-semantic-eco",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 100,
+          "health_after": 100,
+          "smt_savings_rmb": 0.0,
+          "rollback_verified": false,
+          "duration_ms": 33377,
+          "format_lenient_passed": true,
+          "locked_count": 40,
+          "retry_count": 0,
+          "tool_calls_count": 7,
+          "case_prompt_tokens": 15575,
+          "case_completion_tokens": 3623
         }
       ]
     },
@@ -397,7 +486,7 @@
       "status": "SKIPPED",
       "reason": "未设置环境变量 DASHSCOPE_API_KEY",
       "passed_cases": 0,
-      "total_cases": 5,
+      "total_cases": 6,
       "avg_duration_ms": null,
       "case_details": []
     },
@@ -409,7 +498,7 @@
       "status": "SKIPPED",
       "reason": "未设置环境变量 ZHIPUAI_API_KEY",
       "passed_cases": 0,
-      "total_cases": 5,
+      "total_cases": 6,
       "avg_duration_ms": null,
       "case_details": []
     },
@@ -421,7 +510,7 @@
       "status": "SKIPPED",
       "reason": "未设置环境变量 MOONSHOT_API_KEY",
       "passed_cases": 0,
-      "total_cases": 5,
+      "total_cases": 6,
       "avg_duration_ms": null,
       "case_details": []
     },
@@ -433,7 +522,7 @@
       "status": "SKIPPED",
       "reason": "未设置环境变量 ARK_API_KEY",
       "passed_cases": 0,
-      "total_cases": 5,
+      "total_cases": 6,
       "avg_duration_ms": null,
       "case_details": []
     },
@@ -445,7 +534,7 @@
       "status": "SKIPPED",
       "reason": "未设置环境变量 MINIMAX_API_KEY",
       "passed_cases": 0,
-      "total_cases": 5,
+      "total_cases": 6,
       "avg_duration_ms": null,
       "case_details": []
     },
@@ -457,7 +546,7 @@
       "status": "SKIPPED",
       "reason": "未设置环境变量 SPARK_API_KEY",
       "passed_cases": 0,
-      "total_cases": 5,
+      "total_cases": 6,
       "avg_duration_ms": null,
       "case_details": []
     },
@@ -469,7 +558,7 @@
       "status": "SKIPPED",
       "reason": "未设置环境变量 SILICONFLOW_API_KEY",
       "passed_cases": 0,
-      "total_cases": 5,
+      "total_cases": 6,
       "avg_duration_ms": null,
       "case_details": []
     },
@@ -480,13 +569,14 @@
       "env_key": "GROK_API_KEY",
       "status": "EVALUATED",
       "reason": "全用例实测完成",
-      "passed_cases": 5,
-      "total_cases": 5,
+      "passed_cases": 6,
+      "total_cases": 6,
       "pass_rate": 1.0,
-      "avg_duration_ms": 273212,
-      "prompt_tokens": 63194,
-      "completion_tokens": 13835,
+      "avg_duration_ms": 297035,
+      "prompt_tokens": 101121,
+      "completion_tokens": 20634,
       "retries_total": 0,
+      "tool_calls_total": 17,
       "case_details": [
         {
           "case_id": "case0-tapeout-rescue-autoheal",
@@ -497,10 +587,13 @@
           "health_after": 100,
           "smt_savings_rmb": 80.0,
           "rollback_verified": false,
-          "duration_ms": 225665,
+          "duration_ms": 317554,
           "format_lenient_passed": true,
           "locked_count": 40,
-          "retry_count": 0
+          "retry_count": 0,
+          "tool_calls_count": 11,
+          "case_prompt_tokens": 20380,
+          "case_completion_tokens": 3406
         },
         {
           "case_id": "case1-ra6e2-mcu-devboard",
@@ -557,6 +650,23 @@
           "format_lenient_passed": true,
           "locked_count": 300,
           "retry_count": 0
+        },
+        {
+          "case_id": "case5-agent-semantic-eco",
+          "expected_status": "PASSED",
+          "actual_status": "PASSED",
+          "matched": true,
+          "health_before": 100,
+          "health_after": 100,
+          "smt_savings_rmb": 0.0,
+          "rollback_verified": false,
+          "duration_ms": 324257,
+          "format_lenient_passed": true,
+          "locked_count": 40,
+          "retry_count": 0,
+          "tool_calls_count": 6,
+          "case_prompt_tokens": 17547,
+          "case_completion_tokens": 3393
         }
       ]
     },
@@ -568,7 +678,7 @@
       "status": "SKIPPED",
       "reason": "本地端点 http://127.0.0.1:11434/v1 未启动",
       "passed_cases": 0,
-      "total_cases": 5,
+      "total_cases": 6,
       "avg_duration_ms": null,
       "case_details": []
     }

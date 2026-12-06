@@ -777,16 +777,16 @@
     <div class="top-left">
       <div class="brand">
         <span class="app-title">EPRJ3-ECO-Pilot</span>
-        <span class="ver-tag">v2.4</span>
+        <span class="ver-tag">v2.5</span>
       </div>
       <div class="picker-wrap">
-        <button class="picker-btn" id="picker-btn" type="button" title="切换 5 套真实工程或打开本机 .eprj3 目录">
+        <button class="picker-btn" id="picker-btn" type="button" title="切换 6 套基准/挑战工程或打开本机 .eprj3 目录">
           <span class="picker-name" id="picker-name">载入工程中...</span>
           <span class="picker-pill" id="picker-pill">▾</span>
         </button>
         <div class="picker-pop" id="board-picker">
           <div class="picker-hd">
-            <span>5 套官方/真实 `.eprj3` 硬件基准工程</span>
+            <span>6 套真实 `.eprj3` 硬件基准与 Agent 挑战</span>
             <span>点击切换</span>
           </div>
           <div class="picker-list" id="picker-list"></div>
@@ -984,34 +984,31 @@
       </div>
       <div id="custom-llm-box" style="display:none;background:var(--bg-subtle);border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:12px;">
         <div class="field">
-          <label for="llm-provider">厂商适配器</label>
+          <label for="llm-provider">厂商适配器（支持 13 家内置厂商，自动识别本机 .env 凭据）</label>
           <select id="llm-provider">
             <option value="deepseek">deepseek · DeepSeek (深度求索)</option>
-            <option value="openai">openai · OpenAI / 中转站 ChatGPT</option>
-            <option value="anthropic-compat">anthropic-compat · 中转站 Claude</option>
-            <option value="gemini">gemini · Google Gemini</option>
-            <option value="qwen">qwen · 阿里云百炼 Qwen</option>
-            <option value="ollama">ollama · 本地 Ollama</option>
           </select>
         </div>
         <div class="field">
-          <label for="llm-url">Base URL（官方或你的中转站地址）</label>
-          <input type="text" id="llm-url" value="https://api.deepseek.com/v1" />
+          <label for="llm-url">自定义 Base URL（留空自动采用本机 .env 或官方默认端点）</label>
+          <input type="text" id="llm-url" value="" placeholder="留空自动使用 .env 配置或厂商默认地址" />
           <div class="preset-links">
-            <span>快捷预设：</span>
-            <button class="link-btn" data-provider="deepseek" data-url="https://api.deepseek.com/v1" data-model="deepseek-chat">DeepSeek</button>
-            <button class="link-btn" data-provider="openai" data-url="https://api.openai.com/v1" data-model="gpt-4o-mini">中转·ChatGPT</button>
-            <button class="link-btn" data-provider="anthropic-compat" data-url="https://api.anthropic.com/v1" data-model="claude-3-5-sonnet-latest">中转·Claude</button>
+            <span>快捷操作：</span>
+            <button class="link-btn" data-preset-action="clear-env">恢复 .env 默认</button>
+            <button class="link-btn" data-provider="deepseek" data-url="" data-model="">DeepSeek</button>
+            <button class="link-btn" data-provider="openai" data-url="" data-model="">OpenAI / 网关</button>
+            <button class="link-btn" data-provider="anthropic-compat" data-url="" data-model="">Claude 兼容</button>
+            <button class="link-btn" data-provider="grok" data-url="" data-model="">xAI Grok</button>
             <button class="link-btn" data-provider="ollama" data-url="http://127.0.0.1:11434/v1" data-model="qwen2.5-coder:14b">Ollama</button>
           </div>
         </div>
         <div class="field">
-          <label for="llm-key">API Key（仅当前会话内存使用，若 .env 已配好可留空）</label>
-          <input type="password" id="llm-key" placeholder="sk-...（若本机 .env 已配或使用 Ollama 可留空）" />
+          <label for="llm-key">API Key（仅当前会话内存使用，若 .env 已配好请留空）</label>
+          <input type="password" id="llm-key" placeholder="sk-...（本机 .env 已就绪时无需重复填写）" />
         </div>
         <div class="field" style="margin-bottom:8px;">
-          <label for="llm-model">模型名称</label>
-          <input type="text" id="llm-model" value="deepseek-chat" />
+          <label for="llm-model">生效模型名称（留空自动采用 .env 模型）</label>
+          <input type="text" id="llm-model" value="" placeholder="留空自动读取 .env 模型" />
         </div>
         <div style="display:flex;align-items:center;gap:10px;">
           <button type="button" id="btn-test-llm">测试连通性</button>
@@ -1021,7 +1018,7 @@
       <details class="pass-fold" style="margin-bottom:10px;">
         <summary>挂载到 DeepSeek Harness / Claude Code / Antigravity（免配 API 套餐模式）</summary>
         <div style="padding-top:8px;font-size:12px;color:var(--text-2);">
-          <div style="margin-bottom:6px;">将下方 MCP JSON 配置贴入 Harness 的 <code class="mono">mcpServers</code>，即可用宿主订阅模型直接调用我们的 <b>7 项专业硬件工具</b>：</div>
+          <div style="margin-bottom:6px;">将下方 MCP JSON 配置贴入 Harness 的 <code class="mono">mcpServers</code>，即可用宿主订阅模型直接调用我们的 <b>8 项专业硬件工具</b>：</div>
           <pre id="mcp-cfg-pre" class="mono" style="margin:0 0 6px;padding:8px;background:#f8fafc;border:1px solid var(--border);border-radius:6px;font-size:11px;overflow:auto;">载入中...</pre>
           <button type="button" id="btn-copy-mcp">一键复制 MCP 配置</button>
           <span id="mcp-copy-msg" style="font-size:11.5px;color:var(--ok);margin-left:8px;"></span>
@@ -1048,6 +1045,7 @@ const PCB_THEMES = {
 
 const S = {
   cases: [],
+  providers: [],
   activeCaseId: null,
   customProjectDir: null,
   loadedProjectDir: null, // 可能为自愈后的 work_project_dir
@@ -1093,6 +1091,7 @@ async function fetchJson(url, opts = undefined) {
 
 function getActionButtonLabel(spec) {
   if (!spec) return "一键排雷并自愈";
+  if (spec.requires_llm_reasoning) return "运行真 Agent 跨网表改版";
   if (spec.expected_rollback) return "运行安全拦截测试";
   if (spec.case_id.includes("audit")) return "运行全板体检审计";
   return "一键排雷并自愈";
@@ -1841,9 +1840,11 @@ function renderIssuesPane() {
   if (S.aiReview) {
     const rev = S.aiReview;
     const notesHtml = (rev.architecture_notes || []).map((n) => `<div style="font-size:11.5px;color:var(--text-2);margin-top:2px;">• ${esc(n)}</div>`).join("");
-    const sfHtml = (rev.semantic_findings || []).map((sf) => {
+    const sfHtml = (rev.semantic_findings || []).map((sf, idx) => {
       const cls = sf.severity === "HIGH" ? "warn" : "";
-      const des = (sf.designators || [])[0] || "";
+      const desList = sf.designators || [];
+      const des = desList[0] || "";
+      const ecoPrompt = `针对方向9审图问题「${sf.title || ""}」（涉事位号 ${desList.join(",") || "相关网络"}）：${sf.suggestion || sf.detail || ""}，请保持原有封装与布局零漂移。`;
       return `
         <div class="issue-item ${cls}" data-focus-des="${esc(des)}">
           <div class="issue-top">
@@ -1851,6 +1852,10 @@ function renderIssuesPane() {
             <span class="badge ${cls}">${esc(sf.severity || "INFO")}</span>
           </div>
           <div class="issue-desc">${esc(sf.detail || "")}${sf.suggestion ? `<div style="margin-top:2px;color:var(--accent);">建议：${esc(sf.suggestion)}</div>` : ""}</div>
+          <div style="margin-top:5px;display:flex;justify-content:space-between;align-items:center;">
+            <div class="des-pills" style="margin-top:0;">${desList.map((d) => `<span class="des-pill" data-pill-des="${esc(d)}">${esc(d)}</span>`).join("")}</div>
+            <button type="button" class="mini-edit-btn" data-adopt-eco="${esc(ecoPrompt)}" data-adopt-targets="${esc(desList.join(","))}" data-idx="${idx}">填入改版指令</button>
+          </div>
         </div>`;
     }).join("");
     bodyHtml += `<div class="sec-hd"><span>AI 深度电路语义审图（方向 9）</span><span class="mono">${esc(rev.model || "")} · ${rev.duration_ms || 0}ms</span></div>`;
@@ -1933,6 +1938,19 @@ function renderIssuesPane() {
   host.innerHTML = bodyHtml;
   const aiBtn = document.getElementById("btn-run-ai-review");
   if (aiBtn) aiBtn.addEventListener("click", runAiSemanticReview);
+  host.querySelectorAll("[data-adopt-eco]").forEach((btnAdopt) => {
+    btnAdopt.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const inst = btnAdopt.getAttribute("data-adopt-eco") || "";
+      const tgts = btnAdopt.getAttribute("data-adopt-targets") || "";
+      document.getElementById("inp-instruction").value = inst;
+      document.getElementById("task-preview").textContent = inst;
+      if (tgts) document.getElementById("inp-targets").value = tgts;
+      document.getElementById("inline-task-editor").classList.add("open");
+      document.getElementById("btn-edit-task").textContent = "收起";
+      if (tgts) refreshImpact(true);
+    });
+  });
   host.querySelectorAll("[data-focus-des]").forEach((elItem) => {
     elItem.addEventListener("click", (e) => {
       const pill = e.target.closest("[data-pill-des]");
@@ -1960,6 +1978,7 @@ function renderExecResult(res) {
   const cv = res.client_verify || {};
   const plan = res.plan || {};
   const trace = plan.tool_calls_trace || [];
+  const lcscVerifs = plan.lcsc_verifications || [];
   const rec = plan.llm_record || null;
   const auditsHtml = (res.electrical_audits || []).map((a) =>
     `<tr><td>${esc(a.check)}</td><td><span class="badge ${a.passed ? "ok" : "crit"}">${a.passed ? "通过" : "拦截"}</span></td><td>${esc(a.detail)}</td></tr>`
@@ -1968,16 +1987,26 @@ function renderExecResult(res) {
     const ch = Object.entries(m.changes || {}).map(([k, v]) => `${k}: ${v[0]} → ${v[1]}`).join("; ");
     return `<tr><td class="mono">${esc(m.designator)}</td><td>${esc(ch)}</td></tr>`;
   }).join("");
+  const reasoningHtml = plan.reasoning_summary
+    ? `<div class="summary-box" style="margin-bottom:8px;"><div class="summary-title">AI 规划推导链</div><div class="summary-sub">${esc(plan.reasoning_summary)}</div></div>`
+    : "";
   const traceHtml = trace.length
-    ? `<div class="sec-hd"><span>AI 工具调用轨迹 (${trace.length} 次)</span><span class="mono">${rec ? `${rec.prompt_tokens}/${rec.completion_tokens} tok` : ""}</span></div>` +
-      trace.map((t) => `<div style="font-size:11.5px;padding:4px 8px;border:1px solid var(--border);border-radius:5px;margin-bottom:4px;background:var(--bg-subtle);"><b class="mono">${esc(t.tool)}</b>(${esc(JSON.stringify(t.arguments || {}))})</div>`).join("")
+    ? `<div class="sec-hd"><span>AI 自主工具调用轨迹 (${trace.length} 次)</span><span class="mono">${rec ? `${rec.prompt_tokens}/${rec.completion_tokens} tok` : ""}</span></div>` +
+      trace.map((t, idx) => `<details class="pass-fold" style="margin-bottom:4px;"><summary><b class="mono">#${idx + 1} ${esc(t.tool)}</b>(${esc(JSON.stringify(t.arguments || {}))})</summary><div class="mono" style="font-size:10.5px;color:var(--text-2);padding:4px 2px;word-break:break-all;">${esc(t.result_preview || "")}</div></details>`).join("")
+    : "";
+  const lcscHtml = lcscVerifs.length
+    ? `<div class="sec-hd"><span>立创物料库核验明细 (${lcscVerifs.length} 项)</span></div><table class="clean-tbl"><thead><tr><th>立创号</th><th>型号 / 封装</th><th>库别</th><th>来源</th></tr></thead><tbody>` +
+      lcscVerifs.map((v) => `<tr><td class="mono">${esc(v.lcsc_id)}</td><td>${esc(v.manufacturer_part || v.name || "-")} (${esc(v.footprint_name || "-")})</td><td><span class="badge ${v.jlcpcb_class === "Basic Part" ? "ok" : "warn"}">${esc(v.jlcpcb_class)}</span></td><td class="mono">${esc(v.source)}</td></tr>`).join("") +
+      `</tbody></table>`
     : "";
   const retryBadge = res.retry_count > 0 ? `<span class="badge warn" style="margin-left:6px;">反思修正 ${res.retry_count} 轮</span>` : "";
   host.innerHTML =
     (cv.executed_live ? `<div class="summary-box ok"><div class="summary-title">实机客户端闭环：SCH_Drc=${cv.sch_drc_count} / PCB_Drc=${cv.pcb_drc_count}</div><div class="summary-sub">网表共 ${cv.sch_netlist_parts} 颗器件，已同步写入桌面端并保留窗口打开。</div></div>` : "") +
     `<div class="sec-hd"><span>门禁审查结果 (${esc(plan.model || "rule-engine")})${retryBadge}</span><span class="mono">${res.duration_ms} ms</span></div>` +
+    reasoningHtml +
     traceHtml +
     `<table class="clean-tbl"><thead><tr><th>检查项</th><th>结果</th><th>说明</th></tr></thead><tbody>${auditsHtml}</tbody></table>` +
+    lcscHtml +
     (modsHtml ? `<div class="sec-hd"><span>变更明细 (${res.eco_diff.modified_components.length} 处)</span></div><table class="clean-tbl"><thead><tr><th>位号</th><th>变更字段</th></tr></thead><tbody>${modsHtml}</tbody></table>` : "");
 }
 
@@ -2065,6 +2094,15 @@ async function selectCase(caseId) {
   S.activeCaseId = caseId;
   const spec = S.cases.find((c) => c.case_id === caseId);
   if (!spec) return;
+  if (spec.requires_llm_reasoning && document.getElementById("sel-engine").value !== "custom") {
+    const readyProv = S.providers.find((p) => p.configured && p.id !== "ollama") || S.providers.find((p) => p.configured);
+    if (readyProv) {
+      document.getElementById("sel-engine").value = "custom";
+      document.getElementById("custom-llm-box").style.display = "block";
+      document.getElementById("llm-provider").value = readyProv.id;
+      syncProviderPlaceholders();
+    }
+  }
   await loadCurrentProjectViews(
     spec.instruction,
     (spec.target_designators || ["R1"]).join(","),
@@ -2105,12 +2143,30 @@ async function bootstrap() {
     document.getElementById("cli-dot").className = (h.lceda_available && h.lceda_doctor && !h.lceda_doctor.error) ? "dot ok" : "dot";
   } catch { /* ignore */ }
 
-  const [casesRes, benchRes] = await Promise.all([fetchJson("/api/cases"), fetchJson("/api/benchmark")]);
+  const [casesRes, benchRes, provRes] = await Promise.all([
+    fetchJson("/api/cases"),
+    fetchJson("/api/benchmark"),
+    fetchJson("/api/providers"),
+  ]);
   S.cases = casesRes.cases || [];
+  S.providers = provRes.providers || [];
+  const provSel = document.getElementById("llm-provider");
+  if (S.providers.length) {
+    const preferred = S.providers.find((p) => p.id === "deepseek" && p.configured) || S.providers.find((p) => p.configured) || S.providers[0];
+    provSel.innerHTML = S.providers.map((p) => {
+      const tag = p.configured ? (p.uses_relay ? " [已就绪·网关]" : " [已就绪]") : "";
+      return `<option value="${esc(p.id)}">${esc(p.id)} · ${esc(p.vendor)} (${esc(p.effective_model)})${esc(tag)}</option>`;
+    }).join("");
+    provSel.value = preferred.id;
+    syncProviderPlaceholders();
+  }
   const rows = benchRes.rows || [];
   document.getElementById("bench-mini").innerHTML = rows.length
     ? rows.filter((r) => r.status !== "SKIPPED" || ["deepseek", "qwen", "gemini", "openai", "ollama"].includes(r.provider_id))
-        .map((r) => `<div style="display:flex;justify-content:space-between;padding:2px 0;"><span class="mono">${esc(r.provider_id)}</span><span>${r.status === "SKIPPED" ? "未设密钥" : `${r.passed_cases}/${r.total_cases} (${r.avg_duration_ms}ms)`}</span></div>`).join("")
+        .map((r) => {
+          const tc = r.tool_calls_total ? ` · 工具${r.tool_calls_total}次` : "";
+          return `<div style="display:flex;justify-content:space-between;padding:2px 0;"><span class="mono">${esc(r.provider_id)}</span><span>${r.status === "SKIPPED" ? "未设密钥" : `${r.passed_cases}/${r.total_cases} (${r.avg_duration_ms}ms${tc})`}</span></div>`;
+        }).join("")
     : "暂无评测记录";
 
   if (S.cases.length) await selectCase(S.cases[0].case_id);
@@ -2127,6 +2183,7 @@ async function runWorkflow() {
   document.querySelector('.tab-btn[data-tab="pane-exec"]').click();
   const stepState = {};
   const logs = [];
+  let toolCallCount = 0;
   renderExecSteps(stepState);
   document.getElementById("raw-logs").textContent = "";
 
@@ -2176,7 +2233,14 @@ async function runWorkflow() {
         if (evName === "agent_event") {
           logs.push(`[${parsed.timestamp}] [${parsed.agent}:${parsed.phase}] ${parsed.message}`);
           document.getElementById("raw-logs").textContent = logs.join("\n");
-          if (["topology", "planner", "executor", "auditor"].includes(parsed.agent)) {
+          if (parsed.agent === "planner" && parsed.phase === "tool_call") {
+            toolCallCount += 1;
+            stepState.planner = { cls: "running", msg: `[工具探索 #${toolCallCount}] ${parsed.message}` };
+            renderExecSteps(stepState);
+          } else if (parsed.agent === "orchestrator" && parsed.phase === "self_correction") {
+            stepState.planner = { cls: "running", msg: parsed.message };
+            renderExecSteps(stepState);
+          } else if (["topology", "planner", "executor", "auditor"].includes(parsed.agent)) {
             const cls = (parsed.status === "started" || parsed.status === "info") ? "running" : parsed.status;
             stepState[parsed.agent] = { cls, msg: parsed.message };
             renderExecSteps(stepState);
@@ -2443,10 +2507,28 @@ async function loadMcpConfigPreview() {
     document.getElementById("mcp-cfg-pre").textContent = `获取失败: ${e.message}`;
   }
 }
+function getSelectedProviderSpec() {
+  const pid = document.getElementById("llm-provider").value || "deepseek";
+  return S.providers.find((p) => p.id === pid) || null;
+}
+function syncProviderPlaceholders() {
+  const spec = getSelectedProviderSpec();
+  const urlInp = document.getElementById("llm-url");
+  const modInp = document.getElementById("llm-model");
+  if (spec) {
+    urlInp.placeholder = spec.has_env_url
+      ? "本机 .env 已配置专属端点（留空自动生效）"
+      : `留空默认使用 ${spec.default_base_url}`;
+    modInp.placeholder = `留空默认使用 ${spec.effective_model}`;
+  }
+  syncEngineBadge();
+}
 function syncEngineBadge() {
   const isCustom = document.getElementById("sel-engine").value === "custom";
   const badge = document.getElementById("engine-badge");
-  badge.textContent = isCustom ? (document.getElementById("llm-model").value.trim() || "AI Agent") : "规则";
+  const spec = getSelectedProviderSpec();
+  const customMod = document.getElementById("llm-model").value.trim();
+  badge.textContent = isCustom ? (customMod || spec?.effective_model || "AI Agent") : "规则";
   badge.style.color = isCustom ? "var(--accent)" : "var(--text-2)";
 }
 async function runAiSemanticReview() {
@@ -2489,14 +2571,26 @@ document.getElementById("sel-engine").addEventListener("change", (e) => {
   document.getElementById("custom-llm-box").style.display = e.target.value === "custom" ? "block" : "none";
   syncEngineBadge();
 });
+document.getElementById("llm-provider").addEventListener("change", () => {
+  document.getElementById("llm-url").value = "";
+  document.getElementById("llm-model").value = "";
+  syncProviderPlaceholders();
+});
 document.getElementById("llm-model").addEventListener("input", syncEngineBadge);
-document.querySelectorAll(".link-btn[data-url]").forEach((b) => {
+document.querySelectorAll(".link-btn").forEach((b) => {
   b.addEventListener("click", (e) => {
     e.preventDefault();
+    if (b.dataset.presetAction === "clear-env") {
+      document.getElementById("llm-url").value = "";
+      document.getElementById("llm-model").value = "";
+      document.getElementById("llm-key").value = "";
+      syncProviderPlaceholders();
+      return;
+    }
     if (b.dataset.provider) document.getElementById("llm-provider").value = b.dataset.provider;
-    document.getElementById("llm-url").value = b.dataset.url;
-    document.getElementById("llm-model").value = b.dataset.model;
-    syncEngineBadge();
+    document.getElementById("llm-url").value = b.dataset.url || "";
+    document.getElementById("llm-model").value = b.dataset.model || "";
+    syncProviderPlaceholders();
   });
 });
 document.getElementById("btn-test-llm").addEventListener("click", async () => {

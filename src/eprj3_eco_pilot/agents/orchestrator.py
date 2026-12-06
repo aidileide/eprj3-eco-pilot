@@ -244,6 +244,12 @@ class EcoMultiAgentOrchestrator:
                     payload={"retry": retry_count, "feedback": feedback},
                 )
             )
+            prev_trace = [
+                {**t, "attempt": t.get("attempt", retry_count)}
+                for t in (plan.tool_calls_trace or [])
+            ]
+            prev_prompt_toks = plan.llm_record.prompt_tokens if plan.llm_record else 0
+            prev_comp_toks = plan.llm_record.completion_tokens if plan.llm_record else 0
             plan = self.planner_agent.plan(
                 work_req,
                 before_project,
@@ -253,6 +259,11 @@ class EcoMultiAgentOrchestrator:
                 feedback_from_auditor=feedback,
                 emit=emit,
             )
+            cur_trace = [{**t, "attempt": retry_count + 1} for t in (plan.tool_calls_trace or [])]
+            plan.tool_calls_trace = prev_trace + cur_trace
+            if plan.llm_record is not None:
+                plan.llm_record.prompt_tokens += prev_prompt_toks
+                plan.llm_record.completion_tokens += prev_comp_toks
             snap_dir, sha_before, verify = self.executor_agent.execute(
                 work_req, work_dir, before_project, lock, plan, emit=emit
             )

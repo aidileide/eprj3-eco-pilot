@@ -60,6 +60,7 @@ class EcoRequest(BaseModel):
     api_key: str | None = Field(default=None, exclude=True)
     base_url: str | None = Field(default=None, exclude=True)
     explicit_actions: list[EcoAction] = Field(default_factory=list)
+    semantic_checks: dict[str, Any] = Field(default_factory=dict)
     locked_designators: list[str] | None = None
     lock_board_outline: bool = True
     live_eda: bool = False

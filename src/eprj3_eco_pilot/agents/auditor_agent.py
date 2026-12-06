@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+import re
 
 from eprj3_eco_pilot.agents.executor_agent import sha256_project_tree
 from eprj3_eco_pilot.agents.schemas import (
@@ -18,7 +19,13 @@ from eprj3_eco_pilot.diff import compute_eco_diff, render_eco_diff_markdown
 from eprj3_eco_pilot.graph import audit_bom_and_supply_chain
 from eprj3_eco_pilot.models import BomAuditReport, ConstraintLock, ImpactAnalysis, ProjectModel
 from eprj3_eco_pilot.parser import load_project
-from eprj3_eco_pilot.signoff import SignoffReport, render_signoff_comparison_markdown, run_hardware_signoff
+from eprj3_eco_pilot.signoff import (
+    SignoffReport,
+    parse_capacitance_farads,
+    parse_resistance_ohms,
+    render_signoff_comparison_markdown,
+    run_hardware_signoff,
+)
 from eprj3_eco_pilot.snapshot import SnapshotManager
 
 EventCallback = Callable[[AgentEvent], None]
@@ -43,6 +50,134 @@ def _check_bat_n_isolation(project: ProjectModel) -> ElectricalAuditItem | None:
         passed=True,
         detail=f"电芯保护负极 BAT_N（{len(bat_n_pads)} 焊盘）与系统地 GND（{len(gnd_pads)} 焊盘）严格隔离，零短路。",
     )
+
+
+_SMD_PKG_RE = re.compile(r"(?<!\d)(0201|0402|0603|0805|1206|1210)(?!\d)")
+
+
+def _extract_smd_pkg(footprint: str | None) -> str | None:
+    """从原理图或物料库封装名称中提取标准英制贴片尺寸码（如 0402、0603、0805）。"""
+    if not footprint:
+        return None
+    m = _SMD_PKG_RE.search(str(footprint).upper())
+    return m.group(1) if m else None
+
+
+def _check_lcsc_and_footprint_integrity(
+    before_project: ProjectModel,
+    plan: EcoPlan,
+) -> ElectricalAuditItem | None:
+    """严格核查改版涉及的新增立创 C 编号真实在库，且与原工程焊盘封装尺寸零错配。"""
+    sch_updates = [a for a in plan.actions if a.action_type == "update_sch_attrs" and a.designator]
+    if not sch_updates:
+        return None
+
+    before_sch = {
+        c.designator: c for c in before_project.sch_components if not c.is_power_or_port and c.designator
+    }
+    before_pcb = {c.designator: c for c in before_project.pcb_components if c.designator}
+    verif_by_id = {v.lcsc_id.upper(): v for v in plan.lcsc_verifications}
+
+    errors: list[str] = []
+    checked_cnt = 0
+    for act in sch_updates:
+        des = act.designator or ""
+        orig_sc = before_sch.get(des)
+        orig_pc = before_pcb.get(des)
+        if orig_sc is None and orig_pc is None:
+            errors.append(f"目标位号 {des} 在原工程中不存在")
+            continue
+
+        orig_fp = (orig_sc.footprint_name if orig_sc else "") or (orig_pc.footprint if orig_pc else "")
+        orig_pkg = _extract_smd_pkg(orig_fp)
+
+        new_fp_attr = act.updates.get("Footprint") or act.updates.get("Supplier Footprint")
+        if new_fp_attr and orig_pkg:
+            attr_pkg = _extract_smd_pkg(new_fp_attr)
+            if attr_pkg and attr_pkg != orig_pkg:
+                errors.append(f"{des} 封装属性篡改违例：原焊盘封装为 {orig_pkg}，禁止改为 {attr_pkg}")
+
+        sp = (act.updates.get("Supplier Part") or "").strip().upper()
+        if sp:
+            checked_cnt += 1
+            v = verif_by_id.get(sp)
+            if v is None or not v.found:
+                errors.append(
+                    f"{des} 拟替换立创料号 {sp} 未通过实测库核验（疑似大模型幻觉编号，请调用 search_verified_basic_parts 选用真实料号）"
+                )
+                continue
+            cand_pkg = _extract_smd_pkg(v.footprint_name)
+            if orig_pkg and cand_pkg and orig_pkg != cand_pkg:
+                errors.append(
+                    f"{des} 焊盘封装错配：原板封装为 {orig_pkg} ({orig_fp})，但所选料号 {sp} 封装为 {cand_pkg} ({v.footprint_name})"
+                )
+
+    if errors:
+        return ElectricalAuditItem(
+            check="立创物料核验与封装零错配",
+            passed=False,
+            detail="；".join(errors),
+        )
+    return ElectricalAuditItem(
+        check="立创物料核验与封装零错配",
+        passed=True,
+        detail=f"已核验 {len(sch_updates)} 处原理图变更（含 {checked_cnt} 项立创 C 编号在库且与原焊盘封装 100% 匹配）。",
+    )
+
+
+def verify_semantic_eco_checks(
+    after_project: ProjectModel,
+    semantic_checks: dict[str, Any],
+) -> tuple[bool, str]:
+    """核验开放式电路语义改版（如芯片设定电阻/RC 定时参数计算）是否达成物理规格目标。"""
+    comp_checks = list(semantic_checks.get("component_checks") or [])
+    if not comp_checks:
+        return True, "无附加语义规格断言"
+
+    sch_by_des = {
+        c.designator: c for c in after_project.sch_components if not c.is_power_or_port and c.designator
+    }
+    failures: list[str] = []
+    verified_items: list[str] = []
+
+    for rule in comp_checks:
+        des = str(rule.get("designator") or "").strip()
+        sc = sch_by_des.get(des)
+        if sc is None:
+            failures.append(f"未找到目标验证器件 {des}")
+            continue
+
+        allowed_lcsc = [str(x).upper() for x in (rule.get("allowed_lcsc") or [])]
+        cur_lcsc = (sc.lcsc_part or "").strip().upper()
+        if allowed_lcsc and cur_lcsc not in allowed_lcsc:
+            failures.append(f"{des} 当前料号为 {cur_lcsc or '空'}，未命中预期规格基础库 {allowed_lcsc}")
+            continue
+
+        if rule.get("require_basic_part") and (sc.jlcpcb_part_class or "").strip() != "Basic Part":
+            failures.append(f"{des} 库别为 {sc.jlcpcb_part_class}，必须选用嘉立创 Basic Part")
+            continue
+
+        ohms_rng = rule.get("ohms_range")
+        if ohms_rng and len(ohms_rng) == 2:
+            ohms = parse_resistance_ohms(sc.value)
+            lo, hi = float(ohms_rng[0]), float(ohms_rng[1])
+            if ohms is None or not (lo <= ohms <= hi):
+                failures.append(f"{des} 当前阻值 {sc.value} ({ohms}Ω) 未落入目标公式区间 [{lo:.0f}, {hi:.0f}]Ω")
+                continue
+
+        farads_rng = rule.get("farads_range")
+        if farads_rng and len(farads_rng) == 2:
+            farads = parse_capacitance_farads(sc.value)
+            lo, hi = float(farads_rng[0]), float(farads_rng[1])
+            if farads is None or not (lo <= farads <= hi):
+                failures.append(f"{des} 当前容值 {sc.value} ({farads}F) 未落入目标定时区间 [{lo:.2e}, {hi:.2e}]F")
+                continue
+
+        verified_items.append(f"{des}={sc.value}({cur_lcsc})")
+
+    if failures:
+        return False, "；".join(failures)
+    return True, f"电路规格计算与选型全部达标：{', '.join(verified_items)}"
 
 
 def _check_single_pin_nets(project: ProjectModel) -> ElectricalAuditItem:
@@ -140,6 +275,20 @@ class HardwareAuditorAgent:
                 ),
             )
         )
+
+        lcsc_pkg_audit = _check_lcsc_and_footprint_integrity(before_project, plan)
+        if lcsc_pkg_audit is not None:
+            audits.append(lcsc_pkg_audit)
+
+        if request.semantic_checks and request.provider != "deterministic":
+            sem_ok, sem_detail = verify_semantic_eco_checks(after_project, request.semantic_checks)
+            audits.append(
+                ElectricalAuditItem(
+                    check="开放语义电路规格达标核验",
+                    passed=sem_ok,
+                    detail=sem_detail,
+                )
+            )
 
         bat_audit = _check_bat_n_isolation(after_project)
         if bat_audit is not None:

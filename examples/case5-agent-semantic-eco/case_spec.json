@@ -1,0 +1,41 @@
+{
+  "case_id": "case5-agent-semantic-eco",
+  "order": 5,
+  "title": "Case 5 (真 Agent 专属): 跨网表拓扑追踪 + 芯片手册公式计算开放语义改版",
+  "short_title": "跨网表公式计算改版 (AI)",
+  "board_name": "BREATH-555 呼吸灯 (健康基线板)",
+  "scenario_tag": "真 Agent 专属",
+  "category": "跨网表追踪 + 手册公式计算 + 同封装选型",
+  "project_dir": "../_fixtures/breath555-clean",
+  "target_designators": ["U1", "U3"],
+  "hops": 1,
+  "requires_llm_reasoning": true,
+  "instruction": "开放式硬件规格改版（严禁改动 PCB 布局与封装尺寸）：1) 本批次改配 300mAh 小容量锂电芯，请追踪充电管理芯片 U1 (TP4056) 的 PROG 设定脚连接电阻，按芯片手册公式 I_BAT=1200V/R_PROG 将恒流充电电流从当前 ~400mA 下调至约 250mA（230mA~270mA 区间，选用同封装嘉立创 Basic Part）；2) 请追踪振荡器 U3 (TLC555) 的 RAMP 充放电定时网络，通过替换定时电容将呼吸闪烁频率加快约一倍（周期从 ~3.0s 缩短至 ~1.4s，选用同封装嘉立创 Basic Part）。",
+  "expected_status": "PASSED",
+  "expected_rollback": false,
+  "semantic_checks": {
+    "min_modified_count": 2,
+    "component_checks": [
+      {
+        "designator": "R3",
+        "allowed_lcsc": ["C23162", "C23186"],
+        "ohms_range": [4500.0, 5200.0],
+        "require_basic_part": true
+      },
+      {
+        "designator": "C5",
+        "allowed_lcsc": ["C19702"],
+        "farads_range": [8e-06, 1.2e-05],
+        "require_basic_part": true
+      }
+    ]
+  },
+  "lock_board_outline": true,
+  "live_recommended": false,
+  "keep_window_open": true,
+  "highlights": [
+    "锚点仅给芯片 U1 / U3（不直接透露阻容位号），纯规则引擎在健康 100 分板上无法推导公式（RULE_LIMIT）",
+    "大模型须调用 inspect_component_detail 与 inspect_net_connections 顺着 PROG / RAMP 网络锁定 R3 (0603) 与 C5 (0603)",
+    "结合 TP4056 (I=1200/R) 与 CMOS 555 (T≈1.386RC) 计算选出 4.7kΩ (C23162, ~255mA) 与 10uF (C19702, ~1.39s) 基础库且 40 颗器件 0.00 mil 零漂移"
+  ]
+}

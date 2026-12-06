@@ -229,7 +229,12 @@ class LcedaCliBridge:
                         pass
         return closed
 
-    def verify_lcsc_parts(self, session_id: str, lcsc_ids: list[str]) -> list[dict[str, Any]]:
+    def verify_lcsc_parts(
+        self,
+        session_id: str,
+        lcsc_ids: list[str],
+        timeout_ms: int = 12000,
+    ) -> list[dict[str, Any]]:
         """在活跃客户端会话中通过 eda.lib_Device.getByLcscIds 逐个核验立创真实物料与 3D 模型。"""
         unique_ids = [x.strip().upper() for x in dict.fromkeys(lcsc_ids) if x and x.strip()]
         if not unique_ids:
@@ -261,7 +266,7 @@ for (const cid of ids) {
 }
 return out;
 """
-        return list(self.invoke(session_id, js_code, args={"ids": unique_ids}, timeout_ms=45000) or [])
+        return list(self.invoke(session_id, js_code, args={"ids": unique_ids}, timeout_ms=timeout_ms) or [])
 
     def run_sch_and_pcb_verification(
         self,
