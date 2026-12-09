@@ -845,6 +845,7 @@ def test_p2_1_orchestrator_precheck_event_order_and_rollback_ai_review_sync(
 
 def test_p2_3_p2_5_p3_1_no_proxy_timeout_close_sessions_and_min_modified_count(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """P2-3(NO_PROXY/Timeout)、P2-5(会话精准关闭)、P3-1(min_modified_count 与非目录料号补全)。"""
     # 1) NO_PROXY 含 [::1] 时 fetch_lcsc_public_part 会先 sanitize_no_proxy，不再在 Client 构造期抛 InvalidURL
@@ -881,16 +882,19 @@ def test_p2_3_p2_5_p3_1_no_proxy_timeout_close_sessions_and_min_modified_count(
     assert len(verifs) == 1 and verifs[0].found is True and verifs[0].source == "verified_catalog"
 
     # 3) close_sessions_for_project 仅关闭目标工程会话，不误杀同级兄弟目录与前缀重名目录
+    proj_a = tmp_path / "proj_A"
+    proj_b = tmp_path / "proj_B"
+    proj_a_v2 = tmp_path / "proj_A_v2"
     b_fake = object.__new__(LcedaCliBridge)
     closed_sids: list[str] = []
     b_fake.session_list = lambda: [  # type: ignore[method-assign]
-        {"sessionId": "sid_A", "status": "alive", "path": r"G:\runs\proj_A"},
-        {"sessionId": "sid_A_file", "status": "alive", "path": r"G:\runs\proj_A\board.eprj3"},
-        {"sessionId": "sid_B", "status": "alive", "path": r"G:\runs\proj_B"},
-        {"sessionId": "sid_A_v2", "status": "alive", "path": r"G:\runs\proj_A_v2\board.eprj3"},
+        {"sessionId": "sid_A", "status": "alive", "path": str(proj_a)},
+        {"sessionId": "sid_A_file", "status": "alive", "path": str(proj_a / "board.eprj3")},
+        {"sessionId": "sid_B", "status": "alive", "path": str(proj_b)},
+        {"sessionId": "sid_A_v2", "status": "alive", "path": str(proj_a_v2 / "board.eprj3")},
     ]
     b_fake.session_close = lambda sid, destroy=True: closed_sids.append(sid) or {}  # type: ignore[method-assign]
-    cnt = b_fake.close_sessions_for_project(Path(r"G:\runs\proj_A"))
+    cnt = b_fake.close_sessions_for_project(proj_a)
     assert cnt == 2 and closed_sids == ["sid_A", "sid_A_file"]
 
     # 4) verify_semantic_eco_checks 校验 min_modified_count
