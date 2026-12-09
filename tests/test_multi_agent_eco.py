@@ -77,7 +77,7 @@ def test_discover_and_run_all_five_distinct_board_cases(tmp_path: Path) -> None:
     c4 = results["case4-4layer-294part-audit"]
     assert c4.status == "PASSED"
     assert c4.bom_before.total_parts == 294
-    assert len(c4.constraint_lock.locked_designators) == 300
+    assert len(c4.constraint_lock.locked_designators) == 294
     loaded_json = json.loads((tmp_path / "case4-4layer-294part-audit" / "eco_run_result.json").read_text(encoding="utf-8"))
     assert loaded_json["status"] == "PASSED"
 

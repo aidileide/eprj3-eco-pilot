@@ -1,9 +1,9 @@
 ---
 name: eprj3-eco-pilot
-description: 嘉立创 .eprj3 投产前「真 AI Agent 电路排雷 + 跨网表公式计算语义改版 + 方向 9 深度审图 + PCB DFM + SMT 基础库省钱 + 交付包导出」开源硬件 Agent Skill，支持 DeepSeek Harness / Claude Code / Antigravity 8-Tool MCP 与 CLI 接入。
+description: 嘉立创 .eprj3 投产前「真 AI Agent 电路排雷 + 跨网表公式计算语义改版 + 方向 9 深度审图 + PCB DFM + SMT 基础库省钱 + 交付包导出」开源硬件 Agent Skill，支持 DeepSeek Harness / Claude Code / Antigravity 9-Tool MCP 与 CLI 接入。
 ---
 
-# EPRJ3-ECO-Pilot Agent Skill (v2.6)
+# EPRJ3-ECO-Pilot Agent Skill (v2.7)
 
 当你需要在 **DeepSeek Harness (DSH)**、Hermes、Claude Code、Codex、Trae、Google Antigravity 或嘉立创专用 Agent 中分析、排雷、省钱优化、跨网表语义改版或导出嘉立创 `.eprj3` 硬件工程时，调用本技能——**宿主自带订阅模型即可充当大脑，无需用户额外再买 API Key**。
 
@@ -35,7 +35,7 @@ description: 嘉立创 .eprj3 投产前「真 AI Agent 电路排雷 + 跨网表�
 5. `inspect_net_topology(project_dir, designators, nets)`：提取指定器件或网络的引脚级焊盘拓扑，辅助 Harness 内大模型开展跨网表公式计算与方向 9 安全裕量推理。
 6. `ask_eprj3_question(project_dir, question, provider?)`：只读交互式电路顾问，定量核算电流/周期、检查线宽载流或过压风险（零文件修改）。
 7. `run_safe_eco(project_dir, instruction, anchors?, live_eda?, provider?, work_dir?)`：执行 4-Agent 自愈、跨网表改版或受控 PCB 电源走线加粗（支持三级 LCSC 核验、二维铜皮净距 DRC 与 `SHA-256` 字节级回滚）。
-8. `export_jlcpcb_pack(project_dir, out_dir)`：导出嘉立创标准 `jlcpcb_bom.csv`、`jlcpcb_cpl.csv` 与离线签核 `signoff_report.html`。
+8. `export_jlcpcb_pack(project_dir, out_dir, eco_result_path?)`：导出嘉立创标准 `jlcpcb_bom.csv`、`jlcpcb_cpl.csv` 与离线签核 `signoff_report.html`（可选指定 `eco_result_path`，留空时自动探测同工程的 ECO 变更单与 AI 审图结果并内嵌）。
 9. `doctor_lceda()`：检查本机 `lceda-pro` CLI 与桌面客户端实时 Bridge 状态。
 
 ## 方式二：直接调用 CLI 工作流

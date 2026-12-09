@@ -22,7 +22,7 @@ from eprj3_eco_pilot.pcb_dfm import run_pcb_dfm_audit
 from eprj3_eco_pilot.signoff import run_hardware_signoff
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "eprj3-eco-pilot", "version": "2.6.0"}
+SERVER_INFO = {"name": "eprj3-eco-pilot", "version": "2.7.0"}
 
 
 def build_mcp_config_dict(repo_root: Path | None = None) -> dict[str, Any]:
@@ -123,12 +123,16 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "export_jlcpcb_pack",
-        "description": "导出嘉立创 SMT 投产交付包：jlcpcb_bom.csv、jlcpcb_cpl.csv、离线签核 signoff_report.html 与 JSON 汇总。",
+        "description": "导出嘉立创 SMT 投产交付包：jlcpcb_bom.csv、jlcpcb_cpl.csv、离线签核 signoff_report.html（自动内嵌 ECO 变更单与 AI 审图）与 JSON 汇总。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "project_dir": {"type": "string", "description": "目标 .eprj3 工程文件夹路径"},
                 "out_dir": {"type": "string", "description": "交付包输出目录路径"},
+                "eco_result_path": {
+                    "type": "string",
+                    "description": "可选 eco_run_result.json 路径（留空则自动探测同级/父级目录并内嵌至 HTML 报告）",
+                },
             },
             "required": ["project_dir", "out_dir"],
         },
@@ -186,10 +190,101 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 ]
 
 
+_KNOWN_TOOL_NAMES: frozenset[str] = frozenset(t["name"] for t in TOOL_DEFINITIONS)
+
+
+def _require_nonempty_str(arguments: dict[str, Any], field_name: str) -> str:
+    """提取必填非空字符串参数，防止缺字段/传数字/空字符串误解析为当前目录。"""
+    if field_name not in arguments:
+        raise ValueError(f"缺少必填参数: {field_name}")
+    raw = arguments[field_name]
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"参数 {field_name} 必须为非空字符串")
+    return raw.strip()
+
+
+def _optional_str(arguments: dict[str, Any], field_name: str, default: str = "") -> str:
+    """提取可选字符串参数，将 None 或空白安全回退到默认值。"""
+    raw = arguments.get(field_name)
+    if raw is None:
+        return default
+    if not isinstance(raw, str):
+        raise ValueError(f"参数 {field_name} 必须为字符串，当前收到: {type(raw).__name__}")
+    return raw.strip() or default
+
+
+def _parse_str_list(raw: Any, field_name: str, *, required: bool = False) -> list[str]:
+    """解析字符串数组参数：兼容单字符串或逗号分隔字符串，严禁将字符串按单字符拆解。"""
+    if raw is None:
+        if required:
+            raise ValueError(f"缺少必填数组参数: {field_name}")
+        return []
+    if isinstance(raw, str):
+        items = [x.strip() for x in raw.replace("，", ",").split(",") if x.strip()]
+    elif isinstance(raw, (list, tuple)):
+        items = []
+        for elem in raw:
+            if elem is None:
+                continue
+            if isinstance(elem, (dict, list, tuple)):
+                raise ValueError(f"参数 {field_name} 数组元素必须为字符串，当前包含 {type(elem).__name__}")
+            txt = str(elem).strip()
+            if txt:
+                items.append(txt)
+    else:
+        raise ValueError(f"参数 {field_name} 必须为字符串数组，当前收到: {type(raw).__name__}")
+
+    if required and not items:
+        raise ValueError(f"参数 {field_name} 不能为空")
+    return items
+
+
+def _parse_bool(raw: Any, field_name: str, default: bool = False) -> bool:
+    """安全解析布尔参数，避免 bool('false') 误判为 True。"""
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)) and raw in (0, 1):
+        return bool(raw)
+    if isinstance(raw, str):
+        low = raw.strip().lower()
+        if low in ("true", "1", "yes", "on"):
+            return True
+        if low in ("false", "0", "no", "off", ""):
+            return False
+    raise ValueError(f"参数 {field_name} 必须为布尔值，当前收到: {raw!r}")
+
+
+def _parse_int(
+    raw: Any,
+    field_name: str,
+    default: int,
+    *,
+    min_val: int | None = None,
+    max_val: int | None = None,
+) -> int:
+    """安全解析整数参数，拒绝布尔值与非数字字符串并校验范围。"""
+    if raw is None:
+        val = default
+    elif isinstance(raw, bool):
+        raise ValueError(f"参数 {field_name} 必须为整数，不能为布尔值")
+    else:
+        try:
+            val = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"参数 {field_name} 必须为整数，当前收到: {raw!r}") from exc
+    if min_val is not None and val < min_val:
+        raise ValueError(f"参数 {field_name} 必须 >= {min_val}，当前收到: {val}")
+    if max_val is not None and val > max_val:
+        raise ValueError(f"参数 {field_name} 必须 <= {max_val}，当前收到: {val}")
+    return val
+
+
 def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     """分发执行单个 MCP 工具并返回 JSON 可序列化字典。"""
     if name == "signoff_eprj3":
-        proj = load_project(Path(arguments["project_dir"]))
+        proj = load_project(Path(_require_nonempty_str(arguments, "project_dir")))
         so = run_hardware_signoff(proj)
         dfm = run_pcb_dfm_audit(proj)
         return {
@@ -199,7 +294,7 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         }
 
     if name == "inspect_eprj3_bom_cost":
-        proj = load_project(Path(arguments["project_dir"]))
+        proj = load_project(Path(_require_nonempty_str(arguments, "project_dir")))
         bom = audit_bom_and_supply_chain(proj)
         so = run_hardware_signoff(proj)
         return {
@@ -210,9 +305,9 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         }
 
     if name == "compute_eco_impact":
-        proj = load_project(Path(arguments["project_dir"]))
-        anchors = [str(x) for x in arguments.get("anchors", [])]
-        hops = int(arguments.get("hops", 1))
+        proj = load_project(Path(_require_nonempty_str(arguments, "project_dir")))
+        anchors = _parse_str_list(arguments.get("anchors"), "anchors", required=True)
+        hops = _parse_int(arguments.get("hops"), "hops", 1, min_val=0, max_val=10)
         impact = compute_impact_subgraph(proj, target_designators=anchors, hops=hops, ignore_power_nets=True)
         lock = suggest_constraint_locks(proj, impact, lock_untouched=True)
         return {
@@ -222,13 +317,14 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         }
 
     if name == "run_safe_eco":
+        work_dir_str = _optional_str(arguments, "work_dir")
         req = EcoRequest(
-            project_dir=Path(arguments["project_dir"]),
-            instruction=str(arguments["instruction"]),
-            target_designators=[str(x) for x in (arguments.get("anchors") or [])],
-            live_eda=bool(arguments.get("live_eda", False)),
-            provider=str(arguments.get("provider", "deterministic")),
-            work_dir=Path(arguments["work_dir"]) if arguments.get("work_dir") else None,
+            project_dir=Path(_require_nonempty_str(arguments, "project_dir")),
+            instruction=_require_nonempty_str(arguments, "instruction"),
+            target_designators=_parse_str_list(arguments.get("anchors"), "anchors", required=False),
+            live_eda=_parse_bool(arguments.get("live_eda"), "live_eda", False),
+            provider=_optional_str(arguments, "provider", "deterministic"),
+            work_dir=Path(work_dir_str) if work_dir_str else None,
         )
         res = EcoMultiAgentOrchestrator().run(req)
         return {
@@ -258,8 +354,11 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         }
 
     if name == "export_jlcpcb_pack":
-        proj = load_project(Path(arguments["project_dir"]))
-        files = export_production_pack(proj, Path(arguments["out_dir"]))
+        proj = load_project(Path(_require_nonempty_str(arguments, "project_dir")))
+        out_dir_str = _require_nonempty_str(arguments, "out_dir")
+        eco_res_str = _optional_str(arguments, "eco_result_path")
+        eco_res_p = Path(eco_res_str) if eco_res_str else None
+        files = export_production_pack(proj, Path(out_dir_str), eco_result_path=eco_res_p)
         return {
             "project_name": proj.name,
             "files": {k: str(v) for k, v in files.items()},
@@ -288,9 +387,9 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         }
 
     if name == "inspect_net_topology":
-        proj = load_project(Path(arguments["project_dir"]))
-        filter_des = {str(x).strip().upper() for x in (arguments.get("designators") or []) if str(x).strip()}
-        filter_nets = {str(x).strip().upper() for x in (arguments.get("nets") or []) if str(x).strip()}
+        proj = load_project(Path(_require_nonempty_str(arguments, "project_dir")))
+        filter_des = {x.upper() for x in _parse_str_list(arguments.get("designators"), "designators")}
+        filter_nets = {x.upper() for x in _parse_str_list(arguments.get("nets"), "nets")}
 
         sch_map: dict[str, Any] = {}
         for c in proj.sch_components:
@@ -360,27 +459,43 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         }
 
     if name == "ask_eprj3_question":
-        proj = load_project(Path(arguments["project_dir"]))
+        proj = load_project(Path(_require_nonempty_str(arguments, "project_dir")))
         return answer_circuit_question(
             proj,
-            question=str(arguments["question"]),
-            provider=str(arguments.get("provider", "deterministic")),
+            question=_require_nonempty_str(arguments, "question"),
+            provider=_optional_str(arguments, "provider", "deterministic"),
         )
 
     raise ValueError(f"未知 MCP 工具: {name}")
 
 
-def handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
-    """处理单条 JSON-RPC 2.0 消息；通知类消息无 id 时返回 None。"""
-    method = str(msg.get("method") or "")
+def handle_jsonrpc_message(msg: Any) -> dict[str, Any] | None:
+    """处理单条 JSON-RPC 2.0 消息；通知类消息无 id 时返回 None，畸形入参严格返回标准错误码。"""
+    if not isinstance(msg, dict):
+        return {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32600, "message": "Invalid Request: JSON-RPC message must be an object"},
+        }
+
+    raw_method = msg.get("method")
+    method = raw_method if isinstance(raw_method, str) else ""
     req_id = msg.get("id")
-    params = msg.get("params") or {}
 
     if method == "notifications/initialized" or ("id" not in msg and method.startswith("notifications/")):
         return None
 
     if req_id is None and "id" not in msg:
         return None
+
+    raw_params = msg.get("params")
+    if raw_params is not None and not isinstance(raw_params, dict):
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32602, "message": "Invalid params: params must be a JSON object"},
+        }
+    params: dict[str, Any] = raw_params or {}
 
     if method == "initialize":
         return {
@@ -400,8 +515,28 @@ def handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
         return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOL_DEFINITIONS}}
 
     if method == "tools/call":
-        tool_name = str(params.get("name") or "")
-        arguments = params.get("arguments") or {}
+        raw_name = params.get("name")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": "Invalid params: missing tool name"},
+            }
+        tool_name = raw_name.strip()
+        if tool_name not in _KNOWN_TOOL_NAMES:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": f"Unknown tool: {tool_name}"},
+            }
+        raw_args = params.get("arguments")
+        if raw_args is not None and not isinstance(raw_args, dict):
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": "Invalid params: arguments must be a JSON object"},
+            }
+        arguments: dict[str, Any] = raw_args or {}
         try:
             data = _call_tool(tool_name, arguments)
             return {
@@ -429,30 +564,135 @@ def handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def run_stdio_server() -> None:
-    """运行标准输入输出的 MCP JSON-RPC 2.0 服务端（强制 UTF-8 兼容中文 Windows）。"""
-    if hasattr(sys.stdin, "reconfigure"):
-        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    for raw_line in sys.stdin:
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError as exc:
-            err_resp = {
+def _write_stdio_payload(payload: Any, *, framed: bool) -> None:
+    """将 JSON-RPC 响应按 NDJSON 或 Content-Length 帧写出并立即刷新。"""
+    encoded_str = json.dumps(payload, ensure_ascii=False)
+    out_buf = getattr(sys.stdout, "buffer", None)
+    if framed:
+        body_bytes = encoded_str.encode("utf-8")
+        header = f"Content-Length: {len(body_bytes)}\r\n\r\n".encode("ascii")
+        if out_buf is not None:
+            out_buf.write(header + body_bytes)
+            out_buf.flush()
+        else:
+            sys.stdout.write(f"Content-Length: {len(body_bytes)}\r\n\r\n{encoded_str}")
+            sys.stdout.flush()
+        return
+
+    if out_buf is not None:
+        out_buf.write((encoded_str + "\n").encode("utf-8"))
+        out_buf.flush()
+    else:
+        sys.stdout.write(encoded_str + "\n")
+        sys.stdout.flush()
+
+
+def _dispatch_parsed_payload(msg: Any) -> Any | None:
+    """分发单条或 JSON-RPC 2.0 批处理载荷，确保任何异常均兜底为标准错误而不杀死进程。"""
+    if isinstance(msg, list):
+        if not msg:
+            return {
                 "jsonrpc": "2.0",
                 "id": None,
-                "error": {"code": -32700, "message": f"Parse error: {exc}"},
+                "error": {"code": -32600, "message": "Invalid Request: empty batch"},
             }
-            sys.stdout.write(json.dumps(err_resp, ensure_ascii=False) + "\n")
-            sys.stdout.flush()
-            continue
+        responses: list[dict[str, Any]] = []
+        for item in msg:
+            try:
+                r = handle_jsonrpc_message(item)
+            except Exception as exc:
+                rid = item.get("id") if isinstance(item, dict) else None
+                r = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": f"Internal error: {exc}"}}
+            if r is not None:
+                responses.append(r)
+        return responses or None
 
-        if isinstance(msg, dict):
-            resp = handle_jsonrpc_message(msg)
+    try:
+        return handle_jsonrpc_message(msg)
+    except Exception as exc:
+        rid = msg.get("id") if isinstance(msg, dict) else None
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": f"Internal error: {exc}"}}
+
+
+def run_stdio_server() -> None:
+    """运行标准输入输出的 MCP JSON-RPC 2.0 服务端（兼容 NDJSON 与 Content-Length 帧，强制 UTF-8 且防崩溃）。"""
+    if hasattr(sys.stdin, "reconfigure"):
+        try:
+            sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+    in_buf = getattr(sys.stdin, "buffer", None)
+    while True:
+        framed = False
+        try:
+            if in_buf is not None:
+                raw_line_bytes = in_buf.readline()
+                if not raw_line_bytes:
+                    break
+                line_text = raw_line_bytes.decode("utf-8", errors="replace").strip()
+            else:
+                raw_line = sys.stdin.readline()
+                if not raw_line:
+                    break
+                line_text = raw_line.strip()
+
+            if not line_text:
+                continue
+
+            # 兼容 LSP / 早期客户端的 Content-Length 帧头协议
+            if line_text.lower().startswith("content-length:"):
+                framed = True
+                try:
+                    content_len = int(line_text.split(":", 1)[1].strip())
+                    if content_len < 0:
+                        raise ValueError("negative Content-Length")
+                except ValueError as exc:
+                    _write_stdio_payload(
+                        {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}},
+                        framed=True,
+                    )
+                    continue
+                # 消耗其余 HTTP 风格头直至空行
+                while True:
+                    hdr_line = (
+                        in_buf.readline().decode("utf-8", errors="replace")
+                        if in_buf is not None
+                        else sys.stdin.readline()
+                    )
+                    if not hdr_line or hdr_line in ("\r\n", "\n"):
+                        break
+                if in_buf is not None:
+                    payload_bytes = in_buf.read(content_len)
+                    if not payload_bytes:
+                        break
+                    payload_text = payload_bytes.decode("utf-8", errors="replace")
+                else:
+                    payload_text = sys.stdin.read(content_len)
+                    if not payload_text:
+                        break
+            else:
+                payload_text = line_text
+
+            try:
+                msg = json.loads(payload_text)
+            except json.JSONDecodeError as exc:
+                _write_stdio_payload(
+                    {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}},
+                    framed=framed,
+                )
+                continue
+
+            resp = _dispatch_parsed_payload(msg)
             if resp is not None:
-                sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
-                sys.stdout.flush()
+                _write_stdio_payload(resp, framed=framed)
+        except Exception as exc:
+            _write_stdio_payload(
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32603, "message": f"Internal error: {exc}"}},
+                framed=framed,
+            )

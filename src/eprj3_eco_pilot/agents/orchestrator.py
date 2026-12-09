@@ -17,7 +17,7 @@ from eprj3_eco_pilot.agents.planner_agent import EcoPlannerAgent
 from eprj3_eco_pilot.agents.schemas import AgentEvent, AgentRunResult, EcoRequest
 from eprj3_eco_pilot.agents.topology_agent import TopologyImpactAgent
 from eprj3_eco_pilot.cli_bridge import LcedaCliBridge
-from eprj3_eco_pilot.llm_client import UnifiedLLMClient
+from eprj3_eco_pilot.llm_client import PROVIDERS_BY_ID, UnifiedLLMClient
 from eprj3_eco_pilot.models import ProjectModel
 from eprj3_eco_pilot.parser import load_project
 from eprj3_eco_pilot.pcb_dfm import PcbDfmSummary, run_pcb_dfm_audit
@@ -71,6 +71,8 @@ def build_semantic_review_context(
 
     rail_connections: dict[str, list[str]] = {}
     ic_nets: dict[str, dict[str, str]] = {}
+    net_to_passives: dict[str, list[dict[str, Any]]] = {}
+    passive_seen_by_net: dict[str, set[str]] = {}
     for pn in project.pad_nets:
         des = (pn.designator or "").strip()
         net = (pn.net_name or "").strip()
@@ -83,10 +85,37 @@ def build_semantic_review_context(
                 arr.append(des)
         if des.upper().startswith(("U", "J", "Q", "LDO", "USB", "IC")):
             ic_nets.setdefault(des, {})[pn.pad_num] = net
+        # 收集非大 GND 信号网上的直连阻容感器件（辅助方向 9 核算设定电阻/RC 定时/去耦）
+        if des.upper().startswith(("R", "C", "L")) and not des.upper().startswith("LDO") and net_up not in ("GND", "AGND", "DGND", "PGND"):
+            seen_s = passive_seen_by_net.setdefault(net_up, set())
+            if des not in seen_s and des in sch_by_des:
+                seen_s.add(des)
+                pc = sch_by_des[des]
+                net_to_passives.setdefault(net_up, []).append(
+                    {
+                        "designator": des,
+                        "value": pc.value,
+                        "footprint": pc.footprint_name,
+                        "lcsc_part": pc.lcsc_part,
+                        "via_net": net,
+                    }
+                )
 
     active_ics = []
     for des, c in list(sch_by_des.items()):
         if des.upper().startswith(("U", "J", "Q", "LDO", "USB", "Y", "D")) and len(active_ics) < 24:
+            pin_map = ic_nets.get(des, {})
+            related_passives: list[dict[str, Any]] = []
+            added_passives: set[tuple[str, str]] = set()
+            for net_name in pin_map.values():
+                nu = net_name.strip().upper()
+                if nu in ("GND", "AGND", "DGND", "PGND"):
+                    continue
+                for item in net_to_passives.get(nu, []):
+                    key = (str(item["designator"]), nu)
+                    if key not in added_passives and len(related_passives) < 12:
+                        added_passives.add(key)
+                        related_passives.append(item)
             active_ics.append(
                 {
                     "designator": des,
@@ -94,7 +123,8 @@ def build_semantic_review_context(
                     "manufacturer_part": c.manufacturer_part,
                     "footprint": c.footprint_name,
                     "lcsc_part": c.lcsc_part,
-                    "pin_nets": ic_nets.get(des, {}),
+                    "pin_nets": pin_map,
+                    "connected_passives": related_passives,
                 }
             )
 
@@ -164,6 +194,13 @@ class EcoMultiAgentOrchestrator:
         request: EcoRequest,
         on_event: EventCallback | None = None,
     ) -> AgentRunResult:
+        # 前置参数预检：在复制工作目录前即阻断非法 hops / 未知 provider，避免残留孤儿副本
+        if request.hops < 0:
+            raise ValueError(f"hops 参数必须为非负整数，当前值: {request.hops}")
+        if request.provider != "deterministic" and request.provider not in PROVIDERS_BY_ID:
+            valid = ", ".join(["deterministic", *PROVIDERS_BY_ID.keys()])
+            raise ValueError(f"未知厂商 ID '{request.provider}'，可选值: {valid}")
+
         t0 = time.perf_counter()
         events: list[AgentEvent] = []
 
@@ -204,7 +241,7 @@ class EcoMultiAgentOrchestrator:
             work_req, work_dir, before_project, lock, plan, emit=emit
         )
 
-        # Agent 4: 最终审查、排雷复验、Diff 回归与字节级自动回滚
+        # Agent 4: 最终审查、排雷复验、Diff 回归与字节级自动回滚（共用 emit 保证事件严格按时间序落盘）
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         result = self.auditor_agent.audit_and_finalize(
             request=work_req,
@@ -220,7 +257,7 @@ class EcoMultiAgentOrchestrator:
             events=[],
             duration_ms=elapsed_ms,
             signoff_before=signoff_before,
-            emit=on_event,
+            emit=emit,
         )
 
         # 真 AI Agent 自主反思重试闭环（仅非确定性大模型、首轮失败且非显式越界移动测试时触发）
@@ -250,6 +287,7 @@ class EcoMultiAgentOrchestrator:
             ]
             prev_prompt_toks = plan.llm_record.prompt_tokens if plan.llm_record else 0
             prev_comp_toks = plan.llm_record.completion_tokens if plan.llm_record else 0
+            prev_dur_ms = plan.llm_record.duration_ms if plan.llm_record else 0
             plan = self.planner_agent.plan(
                 work_req,
                 before_project,
@@ -264,6 +302,7 @@ class EcoMultiAgentOrchestrator:
             if plan.llm_record is not None:
                 plan.llm_record.prompt_tokens += prev_prompt_toks
                 plan.llm_record.completion_tokens += prev_comp_toks
+                plan.llm_record.duration_ms += prev_dur_ms
             snap_dir, sha_before, verify = self.executor_agent.execute(
                 work_req, work_dir, before_project, lock, plan, emit=emit
             )
@@ -278,19 +317,21 @@ class EcoMultiAgentOrchestrator:
                 snap_dir=snap_dir,
                 sha_before=sha_before,
                 verify=verify,
-                events=list(result.events),
+                events=[],
                 duration_ms=int((time.perf_counter() - t0) * 1000),
                 signoff_before=signoff_before,
-                emit=on_event,
+                emit=emit,
             )
 
         result.retry_count = retry_count
 
-        # 方向 9 扩展：使用外部大模型时补充电路深度语义安全裕量评审
+        # 方向 9 扩展：使用外部大模型时补充电路深度语义安全裕量评审（若已回滚则与磁盘基线对齐）
         if request.provider != "deterministic" and request.run_ai_review:
             try:
                 final_proj = load_project(work_dir)
-                ctx = build_semantic_review_context(final_proj, signoff=result.signoff_after)
+                review_signoff = result.signoff_before if result.rollback_verified else result.signoff_after
+                review_dfm = result.dfm_before if result.rollback_verified else result.dfm_after
+                ctx = build_semantic_review_context(final_proj, signoff=review_signoff, dfm=review_dfm)
                 client = UnifiedLLMClient(
                     provider_id=request.provider,
                     model=request.model,
@@ -333,9 +374,8 @@ class EcoMultiAgentOrchestrator:
                     )
                 )
 
-        # 保留完整按序事件流
-        all_events = events + result.events
-        result.events = all_events
+        # 保留完整严格按时间序排布的事件流
+        result.events = list(events)
         result.duration_ms = int((time.perf_counter() - t0) * 1000)
 
         emit_end = AgentEvent(

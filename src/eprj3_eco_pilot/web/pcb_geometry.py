@@ -67,15 +67,24 @@ def _parse_single_path_seq(seq: list[Any]) -> tuple[list[list[list[float]]], lis
             return polylines, circles
         if cmd == "R" and len(seq) >= 5:
             rx, ry, rw, rh = float(seq[1]), float(seq[2]), float(seq[3]), float(seq[4])
-            polylines.append(
-                [
-                    [round(rx, 2), round(ry, 2)],
-                    [round(rx + rw, 2), round(ry, 2)],
-                    [round(rx + rw, 2), round(ry - rh, 2)],
-                    [round(rx, 2), round(ry - rh, 2)],
-                    [round(rx, 2), round(ry, 2)],
+            x0, x1 = sorted((rx, rx + rw))
+            y0, y1 = sorted((ry - rh, ry))
+            rot_deg = float(seq[5]) if len(seq) >= 6 and isinstance(seq[5], (int, float)) else 0.0
+            raw_corners = [(x0, y1), (x1, y1), (x1, y0), (x0, y0), (x0, y1)]
+            if abs(rot_deg) > 1e-3:
+                rcx, rcy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+                rad = math.radians(rot_deg)
+                ca, sa = math.cos(rad), math.sin(rad)
+                corners = [
+                    [
+                        round(rcx + (px - rcx) * ca - (py - rcy) * sa, 2),
+                        round(rcy + (px - rcx) * sa + (py - rcy) * ca, 2),
+                    ]
+                    for px, py in raw_corners
                 ]
-            )
+            else:
+                corners = [[round(px, 2), round(py, 2)] for px, py in raw_corners]
+            polylines.append(corners)
             return polylines, circles
 
     cur: list[list[float]] = []
@@ -143,6 +152,8 @@ def _extract_footprint_dict(fp_doc: Any) -> dict[str, Any]:
         max_y = max(max_y, py)
 
     for rec in fp_doc.records:
+        if rec.body_is_empty:
+            continue
         b = rec.body
         if rec.type == "PAD":
             dp = b.get("defaultPad") or {}
@@ -151,8 +162,10 @@ def _extract_footprint_dict(fp_doc: Any) -> dict[str, Any]:
             cy = float(b.get("centerY") or 0.0)
             ang = float(b.get("padAngle") or 0.0)
             layer = int(b.get("layerId") or 1)
-            w = float(dp.get("width") or 20.0)
-            h = float(dp.get("height") or 20.0)
+            raw_w = dp.get("width")
+            raw_h = dp.get("height")
+            w = float(raw_w) if raw_w is not None and float(raw_w) > 0 else 20.0
+            h = float(raw_h) if raw_h is not None and float(raw_h) > 0 else 20.0
             radius = float(dp.get("radius") or 0.0)
 
             pad_entry: dict[str, Any] = {
@@ -168,10 +181,30 @@ def _extract_footprint_dict(fp_doc: Any) -> dict[str, Any]:
             }
             if shape == "POLYGON" and isinstance(dp.get("path"), list):
                 lines, _ = _parse_poly_path(dp["path"])
-                if lines:
-                    pad_entry["poly"] = lines[0]
-                    for pt in lines[0]:
-                        _expand_pt(cx + pt[0], cy + pt[1])
+                if lines and lines[0]:
+                    poly_pts = lines[0]
+                    pad_entry["poly"] = poly_pts
+                    # EasyEDA POLYGON 焊盘 path 顶点已是封装局部绝对坐标，严禁叠加 cx/cy
+                    pxs = [pt[0] for pt in poly_pts]
+                    pys = [pt[1] for pt in poly_pts]
+                    for pt in poly_pts:
+                        _expand_pt(pt[0], pt[1])
+                    poly_w = max(pxs) - min(pxs)
+                    poly_h = max(pys) - min(pys)
+                    poly_cx = (min(pxs) + max(pxs)) / 2.0
+                    poly_cy = (min(pys) + max(pys)) / 2.0
+                    if raw_w is None or float(raw_w) <= 0:
+                        w = max(poly_w, 1.0)
+                    if raw_h is None or float(raw_h) <= 0:
+                        h = max(poly_h, 1.0)
+                    pad_entry["w"] = round(w, 2)
+                    pad_entry["h"] = round(h, 2)
+                    pad_entry["cx"] = round(poly_cx, 2)
+                    pad_entry["cy"] = round(poly_cy, 2)
+                else:
+                    half = max(w, h) / 2.0
+                    _expand_pt(cx - half, cy - half)
+                    _expand_pt(cx + half, cy + half)
             else:
                 half = max(w, h) / 2.0
                 _expand_pt(cx - half, cy - half)
@@ -215,19 +248,21 @@ def _extract_footprint_dict(fp_doc: Any) -> dict[str, Any]:
     if min_x == float("inf"):
         min_x, min_y, max_x, max_y = -25.0, -25.0, 25.0, 25.0
 
-    # 若原封装缺少 layer 48 本体轮廓，根据焊盘内边界生成兜底贴片封装黑块
+    # 若原封装缺少 layer 48 本体轮廓，围绕真实焊盘中心 (mid_x, mid_y) 生成兜底贴片封装黑块
     if not bodies and len(pads) >= 2:
         xs = [p["cx"] for p in pads]
         ys = [p["cy"] for p in pads]
+        mid_x = (min(xs) + max(xs)) / 2.0
+        mid_y = (min(ys) + max(ys)) / 2.0
         span_x = max(xs) - min(xs)
         span_y = max(ys) - min(ys)
         if span_x >= span_y and span_x > 10:
-            bx0, bx1 = -span_x * 0.36, span_x * 0.36
-            by0, by1 = -(pads[0]["h"] * 0.42), pads[0]["h"] * 0.42
+            bx0, bx1 = mid_x - span_x * 0.36, mid_x + span_x * 0.36
+            by0, by1 = mid_y - (pads[0]["h"] * 0.42), mid_y + (pads[0]["h"] * 0.42)
             bodies.append([[round(bx0, 1), round(by0, 1)], [round(bx1, 1), round(by0, 1)], [round(bx1, 1), round(by1, 1)], [round(bx0, 1), round(by1, 1)]])
         elif span_y > 10:
-            by0, by1 = -span_y * 0.36, span_y * 0.36
-            bx0, bx1 = -(pads[0]["w"] * 0.42), pads[0]["w"] * 0.42
+            by0, by1 = mid_y - span_y * 0.36, mid_y + span_y * 0.36
+            bx0, bx1 = mid_x - (pads[0]["w"] * 0.42), mid_x + (pads[0]["w"] * 0.42)
             bodies.append([[round(bx0, 1), round(by0, 1)], [round(bx1, 1), round(by0, 1)], [round(bx1, 1), round(by1, 1)], [round(bx0, 1), round(by1, 1)]])
 
     return {
@@ -293,7 +328,7 @@ def extract_pcb_render_data(project: ProjectModel) -> dict[str, Any]:
                         )
 
             for rec in main_pcb.records:
-                if rec.type != "COMPONENT" or not rec.id:
+                if rec.type != "COMPONENT" or not rec.id or rec.body_is_empty:
                     continue
                 att = attrs_by_parent.get(rec.id, {})
                 fp_attr = att.get("Footprint")
@@ -331,7 +366,27 @@ def extract_pcb_render_data(project: ProjectModel) -> dict[str, Any]:
     ]
 
     # 器件关联全部网络与非全局信号网络，供交互高亮铜皮使用
-    global_power = {"GND", "AGND", "DGND", "PGND", "VCC", "VDD", "VBUS", "3V3", "5V", "BAT_P", "BAT_N", "VCC_SYS"}
+    global_power = {
+        "GND",
+        "AGND",
+        "DGND",
+        "PGND",
+        "VCC",
+        "VDD",
+        "VBUS",
+        "3V3",
+        "+3V3",
+        "3.3V",
+        "5V",
+        "+5V",
+        "+12V",
+        "VIN",
+        "VBAT",
+        "5V_USB",
+        "BAT_P",
+        "BAT_N",
+        "VCC_SYS",
+    }
     comp_signal_nets: dict[str, list[str]] = {}
     for pn in project.pad_nets:
         if pn.designator and pn.net_name and pn.net_name.upper() not in global_power:
@@ -339,11 +394,23 @@ def extract_pcb_render_data(project: ProjectModel) -> dict[str, Any]:
             if pn.net_name not in arr:
                 arr.append(pn.net_name)
 
-    # 统计板内有效铜皮信号层数（至少区分 2 层与 4+ 层）
+    # 统计板内有效铜皮信号层数（准确区分 2/4/6/8 层）
     copper_layers = {int(lid) for lid in tracks_detailed.keys() if lid.isdigit() and int(lid) in (1, 2, 15, 16, 17, 18, 19, 20)}
     for p in pours:
-        copper_layers.add(int(p.get("layer") or 1))
-    board_layers_count = 4 if any(l >= 15 for l in copper_layers) else (2 if len(copper_layers) >= 2 or not copper_layers else 2)
+        lid = int(p.get("layer") or 1)
+        if lid in (1, 2, 15, 16, 17, 18, 19, 20):
+            copper_layers.add(lid)
+    inner_layers = [l for l in copper_layers if l >= 15]
+    if inner_layers:
+        max_inner = max(inner_layers)
+        if max_inner >= 19:
+            board_layers_count = 8
+        elif max_inner >= 17:
+            board_layers_count = 6
+        else:
+            board_layers_count = 4
+    else:
+        board_layers_count = 2
 
     return {
         "footprints": footprints,

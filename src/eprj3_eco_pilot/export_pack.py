@@ -18,6 +18,48 @@ from eprj3_eco_pilot.signoff import SignoffReport, run_hardware_signoff
 
 _HEX_UUID_RE = re.compile(r"^[0-9a-f]{16,32}$", re.I)
 _DES_SPLIT_RE = re.compile(r"^([A-Za-z_]+)(\d+)(.*)$")
+_CSV_DANGEROUS_SIGN_EXPR_RE = re.compile(r"^[+-]\s*(?:[A-Za-z_][A-Za-z0-9_.]*\s*\(|\d+(?:\.\d+)?\s*[+\-*/])")
+
+
+def _sanitize_csv_cell(raw: Any) -> str:
+    """防御 Excel/表格软件 CSV 公式注入（对 =/@/Tab/CR 及危险算式前缀加单引号，保留 - 与 +5V 等正常硬件值）。"""
+    txt = str(raw) if raw is not None else ""
+    if not txt:
+        return ""
+    if txt[0] in ("=", "@", "\t", "\r") or _CSV_DANGEROUS_SIGN_EXPR_RE.match(txt):
+        return "'" + txt
+    return txt
+
+
+def _safe_int(raw: Any, default: int = 0) -> int:
+    """将任意 JSON 字段安全转为整数，避免 None 或非数字字符串触发 TypeError/ValueError。"""
+    if raw is None or isinstance(raw, bool):
+        return default
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return default
+
+
+def _format_component_changes(raw_changes: Any) -> str:
+    """稳健格式化器件属性变更明细，兼容标准二元列表、{old,new} 字典与畸形标量（防止单字符串被按字符切片）。"""
+    if isinstance(raw_changes, dict):
+        parts: list[str] = []
+        for k, v in raw_changes.items():
+            if isinstance(v, (list, tuple)) and len(v) >= 2:
+                parts.append(f"{k}: {v[0]} → {v[1]}")
+            elif isinstance(v, dict) and any(key in v for key in ("old", "new", "before", "after")):
+                old_v = v.get("old", v.get("before", "-"))
+                new_v = v.get("new", v.get("after", "-"))
+                parts.append(f"{k}: {old_v} → {new_v}")
+            elif isinstance(v, (list, tuple)) and len(v) == 1:
+                parts.append(f"{k}: {v[0]}")
+            else:
+                parts.append(f"{k}: {'-' if v is None else v}")
+        return "; ".join(parts)
+    if raw_changes is None:
+        return ""
+    return str(raw_changes)
 
 
 def _natural_designator_key(des: str) -> tuple[str, int, str]:
@@ -75,7 +117,17 @@ def generate_jlcpcb_bom_csv(project: ProjectModel) -> str:
     )
     for (comment, footprint, lcsc, cls_label, mfr_part), refs in sorted_groups:
         sorted_refs = sorted(refs, key=_natural_designator_key)
-        writer.writerow([comment, ",".join(sorted_refs), footprint, lcsc, cls_label, len(sorted_refs), mfr_part])
+        writer.writerow(
+            [
+                _sanitize_csv_cell(comment),
+                _sanitize_csv_cell(",".join(sorted_refs)),
+                _sanitize_csv_cell(footprint),
+                _sanitize_csv_cell(lcsc),
+                _sanitize_csv_cell(cls_label),
+                len(sorted_refs),
+                _sanitize_csv_cell(mfr_part),
+            ]
+        )
 
     return buf.getvalue()
 
@@ -111,7 +163,7 @@ def generate_jlcpcb_cpl_csv(project: ProjectModel) -> str:
             rot_str = str(int(round(rot)))
         else:
             rot_str = f"{rot:.1f}"
-        writer.writerow([des, f"{mid_x_mm:.2f}mm", f"{mid_y_mm:.2f}mm", layer, rot_str])
+        writer.writerow([_sanitize_csv_cell(des), f"{mid_x_mm:.2f}mm", f"{mid_y_mm:.2f}mm", layer, rot_str])
 
     return buf.getvalue()
 
@@ -176,19 +228,25 @@ def generate_signoff_html_report(
 
     eco_html = ""
     if isinstance(eco_result, dict):
-        plan_obj = eco_result.get("plan") or {}
-        diff_obj = eco_result.get("eco_diff") or {}
-        mods = diff_obj.get("modified_components") or []
-        widens = diff_obj.get("widened_net_tracks") or []
+        raw_plan = eco_result.get("plan")
+        plan_obj = raw_plan if isinstance(raw_plan, dict) else {}
+        raw_diff = eco_result.get("eco_diff")
+        diff_obj = raw_diff if isinstance(raw_diff, dict) else {}
+        raw_mods = diff_obj.get("modified_components")
+        mods = [m for m in raw_mods if isinstance(m, dict)] if isinstance(raw_mods, list) else []
+        raw_widens = diff_obj.get("widened_net_tracks")
+        widens = [w for w in raw_widens if isinstance(w, dict)] if isinstance(raw_widens, list) else []
         reasoning = str(plan_obj.get("reasoning_summary") or plan_obj.get("summary") or "")
         mod_rows = "".join(
             f"<tr><td><code>{html.escape(str(m.get('designator', '')))}</code></td>"
-            f"<td>{html.escape('; '.join(f'{k}: {v[0]} → {v[1]}' for k, v in (m.get('changes') or {}).items()))}</td></tr>"
+            f"<td>{html.escape(_format_component_changes(m.get('changes')))}</td></tr>"
             for m in mods
         )
         widen_rows = "".join(
             f"<tr><td><code>{html.escape(str(w.get('net_name', '')))}</code></td>"
-            f"<td>加粗 {int(w.get('segments_widened', 0))} 段铜皮：{w.get('min_width_before_mil')} → {w.get('min_width_after_mil')} mil</td></tr>"
+            f"<td>加粗 {_safe_int(w.get('segments_widened'), 0)} 段铜皮："
+            f"{html.escape(str(w.get('min_width_before_mil', '-')))} → "
+            f"{html.escape(str(w.get('min_width_after_mil', '-')))} mil</td></tr>"
             for w in widens
         )
         eco_html = (
@@ -201,16 +259,30 @@ def generate_signoff_html_report(
             )
         )
 
-    eff_rev = ai_review or (eco_result.get("ai_review") if isinstance(eco_result, dict) else None)
+    eff_rev = ai_review if isinstance(ai_review, dict) else (
+        eco_result.get("ai_review")
+        if isinstance(eco_result, dict) and isinstance(eco_result.get("ai_review"), dict)
+        else None
+    )
     ai_rev_html = ""
     if isinstance(eff_rev, dict) and (eff_rev.get("summary") or eff_rev.get("semantic_findings")):
-        sf_rows = "".join(
-            f"<tr><td><code>{html.escape(str(sf.get('severity', 'INFO')))}</code></td>"
-            f"<td>{html.escape(str(sf.get('title', '')))}</td>"
-            f"<td>{html.escape(str(sf.get('detail', '')))}</td>"
-            f"<td>{html.escape(str(sf.get('suggestion', '-')))}</td></tr>"
-            for sf in (eff_rev.get("semantic_findings") or [])
-        )
+        raw_sfs = eff_rev.get("semantic_findings")
+        sf_items = raw_sfs if isinstance(raw_sfs, list) else ([raw_sfs] if isinstance(raw_sfs, dict) else [])
+        sf_rows_list: list[str] = []
+        for sf in sf_items:
+            if isinstance(sf, dict):
+                sf_rows_list.append(
+                    f"<tr><td><code>{html.escape(str(sf.get('severity', 'INFO')))}</code></td>"
+                    f"<td>{html.escape(str(sf.get('title', '')))}</td>"
+                    f"<td>{html.escape(str(sf.get('detail', '')))}</td>"
+                    f"<td>{html.escape(str(sf.get('suggestion', '-')))}</td></tr>"
+                )
+            elif sf is not None and str(sf).strip():
+                sf_rows_list.append(
+                    f"<tr><td><code>INFO</code></td><td>语义提示</td>"
+                    f"<td>{html.escape(str(sf))}</td><td>-</td></tr>"
+                )
+        sf_rows = "".join(sf_rows_list)
         ai_rev_html = (
             f"<h2>附、方向 9 AI 深度电路语义评审（<code>{html.escape(str(eff_rev.get('model', 'LLM')))}</code>）</h2>"
             f"<p>{html.escape(str(eff_rev.get('summary', '')))}</p>"
@@ -259,7 +331,7 @@ def generate_signoff_html_report(
       <h1>投产前电路排雷与嘉立创 DFM 签核报告</h1>
       <div class="muted">工程名称：<strong>{html.escape(project.name)}</strong> · {dfm_rep.layers_count} 层板 · {dfm_rep.board_width_mm:.2f} × {dfm_rep.board_height_mm:.2f} mm（{free_tag}）</div>
     </div>
-    <div class="meta">生成时间：{html.escape(now_str)}<br/>EPRJ3-ECO-Pilot v2.6.0</div>
+    <div class="meta">生成时间：{html.escape(now_str)}<br/>EPRJ3-ECO-Pilot v2.7.0</div>
   </header>
 
   <div class="kpis">
@@ -299,11 +371,177 @@ def generate_signoff_html_report(
 """
 
 
-def export_production_pack(project: ProjectModel, out_dir: Path) -> dict[str, Path]:
-    """一键写出嘉立创投产交付包（BOM CSV、CPL CSV、单文件 HTML 与 JSON 汇总）。"""
+def _load_explicit_json_dict(path: Path, label: str) -> dict[str, Any]:
+    """加载显式指定的 JSON 对象路径；文件不存在或损坏时直接报错，不再静默忽略。"""
+    resolved = path.resolve()
+    if not resolved.is_file():
+        raise FileNotFoundError(f"指定的 {label} 文件不存在: {resolved}")
+    try:
+        data = json.loads(resolved.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"指定的 {label} 非合法 JSON: {resolved} ({exc})") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"指定的 {label} 必须为 JSON 对象: {resolved}")
+    return data
+
+
+def _eco_belongs_to_project(
+    data: dict[str, Any],
+    project: ProjectModel,
+    candidate_path: Path,
+    *,
+    require_positive_match: bool = False,
+) -> bool:
+    """校验自动探测到的 eco_run_result.json 是否归属于当前工程，杜绝公用输出/父目录跨板污染。"""
+    proj_root = project.root_dir.resolve()
+    proj_name_low = project.name.strip().lower()
+    positive_match = False
+
+    work_dir_raw = data.get("work_project_dir")
+    if isinstance(work_dir_raw, str) and work_dir_raw.strip():
+        try:
+            cand_work = Path(work_dir_raw).resolve()
+        except OSError:
+            return False
+        if cand_work != proj_root:
+            return False
+        positive_match = True
+
+    eco_diff = data.get("eco_diff")
+    if isinstance(eco_diff, dict):
+        for key in ("after_name", "before_name"):
+            nm = eco_diff.get(key)
+            if isinstance(nm, str) and nm.strip():
+                if nm.strip().lower() != proj_name_low:
+                    return False
+                positive_match = True
+
+    for blk_key in ("signoff_after", "signoff_before", "dfm_after", "dfm_before"):
+        blk = data.get(blk_key)
+        if isinstance(blk, dict):
+            nm = blk.get("project_name")
+            if isinstance(nm, str) and nm.strip():
+                if nm.strip().lower() != proj_name_low:
+                    return False
+                positive_match = True
+
+    if require_positive_match and not positive_match:
+        return False
+
+    # 无元数据标识时（例如精简 eco_run_result.json），若包含改动的器件位号，需与当前工程存在交集
+    if not positive_match and isinstance(eco_diff, dict):
+        mods = eco_diff.get("modified_components")
+        if isinstance(mods, list) and mods:
+            mod_des = {
+                str(m.get("designator") or "").strip().upper()
+                for m in mods
+                if isinstance(m, dict) and str(m.get("designator") or "").strip()
+            }
+            proj_des = {
+                (c.designator or "").strip().upper()
+                for c in (*project.sch_components, *project.pcb_components)
+                if getattr(c, "designator", None)
+            }
+            if mod_des and proj_des and not (mod_des & proj_des):
+                return False
+
+    _ = candidate_path
+    return True
+
+
+def _ai_review_belongs_to_project(
+    data: dict[str, Any],
+    project: ProjectModel,
+    *,
+    require_positive_match: bool = False,
+) -> bool:
+    """校验自动探测到的 ai_review.json 是否归属于当前工程。"""
+    proj_name_low = project.name.strip().lower()
+    nm = data.get("project_name")
+    if isinstance(nm, str) and nm.strip():
+        return nm.strip().lower() == proj_name_low
+    return not require_positive_match
+
+
+def _auto_load_matched_json(
+    candidates: list[tuple[Path, bool]],
+    matcher: Any,
+) -> dict[str, Any] | None:
+    """按候选优先级顺序探测首个可读且通过归属校验的 JSON 对象文件。"""
+    seen: set[Path] = set()
+    for p, require_positive in candidates:
+        try:
+            rp = p.resolve()
+        except OSError:
+            continue
+        if rp in seen:
+            continue
+        seen.add(rp)
+        try:
+            if rp.is_file():
+                data = json.loads(rp.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and matcher(data, rp, require_positive):
+                    return data
+        except Exception:
+            continue
+    return None
+
+
+def export_production_pack(
+    project: ProjectModel,
+    out_dir: Path,
+    eco_result: dict[str, Any] | None = None,
+    ai_review: dict[str, Any] | None = None,
+    eco_result_path: Path | None = None,
+) -> dict[str, Path]:
+    """一键写出嘉立创投产交付包（BOM CSV、CPL CSV、单文件 HTML 与 JSON 汇总）。
+
+    若显式传入 `eco_result_path` 则严格校验文件存在与 JSON 合法性；若未显式传入则按工程目录、
+    父级/`out/` 顺序自动探测且校验归属板卡，防止跨板报告污染。
+    """
     out = out_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
+    proj_root = project.root_dir.resolve()
+    own_dirs = {proj_root, proj_root.parent, proj_root.parent / "out"}
 
+    resolved_eco = eco_result
+    if resolved_eco is None:
+        if eco_result_path is not None:
+            resolved_eco = _load_explicit_json_dict(eco_result_path, "eco_result_path")
+        else:
+            eco_candidates: list[tuple[Path, bool]] = [
+                (proj_root / "eco_run_result.json", False),
+                (proj_root.parent / "eco_run_result.json", False),
+                (proj_root.parent / "out" / "eco_run_result.json", False),
+                (out / "eco_run_result.json", out not in own_dirs),
+            ]
+            resolved_eco = _auto_load_matched_json(
+                eco_candidates,
+                lambda d, cp, req_pos: _eco_belongs_to_project(
+                    d, project, cp, require_positive_match=req_pos
+                ),
+            )
+
+    resolved_ai_review = ai_review
+    if resolved_ai_review is None and isinstance(resolved_eco, dict):
+        maybe_rev = resolved_eco.get("ai_review")
+        if isinstance(maybe_rev, dict):
+            resolved_ai_review = maybe_rev
+    if resolved_ai_review is None:
+        ai_candidates: list[tuple[Path, bool]] = [
+            (proj_root / "ai_review.json", False),
+            (proj_root.parent / "ai_review.json", False),
+            (out / "ai_review.json", out not in own_dirs),
+        ]
+        resolved_ai_review = _auto_load_matched_json(
+            ai_candidates,
+            lambda d, _cp, req_pos: _ai_review_belongs_to_project(
+                d, project, require_positive_match=req_pos
+            ),
+        )
+
+    bounds = extract_board_bounds(project)
+    outline_fallback = bool(bounds.get("outline_fallback", not project.board_outlines))
     signoff = run_hardware_signoff(project)
     dfm = run_pcb_dfm_audit(project)
     bom = audit_bom_and_supply_chain(project)
@@ -315,7 +553,16 @@ def export_production_pack(project: ProjectModel, out_dir: Path) -> dict[str, Pa
 
     bom_path.write_text(generate_jlcpcb_bom_csv(project), encoding="utf-8")
     cpl_path.write_text(generate_jlcpcb_cpl_csv(project), encoding="utf-8")
-    html_path.write_text(generate_signoff_html_report(project, signoff=signoff, dfm=dfm), encoding="utf-8")
+    html_path.write_text(
+        generate_signoff_html_report(
+            project,
+            signoff=signoff,
+            dfm=dfm,
+            eco_result=resolved_eco,
+            ai_review=resolved_ai_review,
+        ),
+        encoding="utf-8",
+    )
 
     summary_payload: dict[str, Any] = {
         "project_name": project.name,
@@ -323,6 +570,9 @@ def export_production_pack(project: ProjectModel, out_dir: Path) -> dict[str, Pa
         "signoff": signoff.model_dump(mode="json"),
         "dfm": dfm.model_dump(mode="json"),
         "bom": bom.model_dump(mode="json"),
+        "has_eco_result": resolved_eco is not None,
+        "has_ai_review": resolved_ai_review is not None,
+        "outline_fallback": outline_fallback,
     }
     json_path.write_text(json.dumps(summary_payload, ensure_ascii=False, indent=2), encoding="utf-8")
 

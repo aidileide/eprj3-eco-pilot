@@ -1,4 +1,4 @@
-"""13 厂商多模型 + 确定性基线在 5 块官方真板工业级硬件 ECO 用例上的横向评测脚本。
+"""13 厂商多模型 + 确定性基线在 5 块官方真板（6 项工业级硬件 ECO 用例）上的横向评测脚本。
 
 绝不伪造未配置密钥厂商的测试通过分：仅对 `deterministic` 基线及本机已配置 API Key / 运行中
 的本地 Ollama 执行真实评测，未配置厂商一律标注 `SKIPPED (未配置密钥)`。
@@ -67,8 +67,8 @@ def _skipped_row_for_provider(pid: str, total_cases: int, *, not_selected_reason
     reason = f"未设置环境变量 {spec.env_key}"
     if not client.is_configured():
         reason = f"未设置环境变量 {spec.env_key}"
-    elif pid == "ollama" and not _probe_ollama_reachable(spec.base_url):
-        reason = f"本地端点 {spec.base_url} 未启动"
+    elif pid == "ollama" and not _probe_ollama_reachable(client.base_url):
+        reason = f"本地端点 {client.base_url} 未启动"
     elif not_selected_reason:
         reason = not_selected_reason
     return {
@@ -87,14 +87,20 @@ def _skipped_row_for_provider(pid: str, total_cases: int, *, not_selected_reason
 
 _URL_IN_ERR_RE = re.compile(r"https?://[^\s'\"`<>]+", re.I)
 _FOR_MORE_INFO_RE = re.compile(r"\s*For more information check:.*$", re.I | re.S)
+_BEARER_SECRET_RE = re.compile(r"\bBearer\s+[A-Za-z0-9._\-]{8,}", re.I)
+_API_KEY_SECRET_RE = re.compile(r"\b(?:sk|xai)-[A-Za-z0-9_\-]{12,}|\bAIza[0-9A-Za-z_\-]{16,}")
+_KV_SECRET_RE = re.compile(r"\b(api[_-]?key|x-api-key|authorization)\s*[:=]\s*[^\s,;'\"]+", re.I)
 
 
 def _sanitize_error_text(raw: str) -> str:
-    """脱敏报错文本中的第三方端点 URL，避免私人中转域名进入开源评测报告。"""
+    """脱敏报错文本中的第三方端点 URL 与 API Key / Bearer 令牌，避免隐私进入开源评测报告。"""
     if not raw:
         return ""
     cleaned = _FOR_MORE_INFO_RE.sub("", str(raw))
     cleaned = _URL_IN_ERR_RE.sub("<redacted-endpoint>", cleaned)
+    cleaned = _BEARER_SECRET_RE.sub("Bearer <redacted-secret>", cleaned)
+    cleaned = _API_KEY_SECRET_RE.sub("<redacted-secret>", cleaned)
+    cleaned = _KV_SECRET_RE.sub(r"\1=<redacted-secret>", cleaned)
     return " ".join(cleaned.split())
 
 
@@ -155,7 +161,7 @@ def run_benchmark(
             if not client.is_configured():
                 run_rows_by_id[pid] = _skipped_row_for_provider(pid, len(cases))
                 continue
-            if pid == "ollama" and not _probe_ollama_reachable(spec.base_url):
+            if pid == "ollama" and not _probe_ollama_reachable(client.base_url):
                 run_rows_by_id[pid] = _skipped_row_for_provider(pid, len(cases))
                 continue
         else:
@@ -176,6 +182,8 @@ def run_benchmark(
         base_comp_toks = int(existing_row.get("completion_tokens") or 0) if (existing_row and old_case_map) else 0
         delta_prompt_toks = 0
         delta_comp_toks = 0
+        preserved_count = 0
+        reran_legacy_without_case_tok = False
         retries_sum = 0
         tool_calls_sum = 0
         run_error: str | None = None
@@ -191,8 +199,19 @@ def run_benchmark(
                     and old_detail.get("actual_status") != "ERROR"
                     and old_detail.get("matched") is True
                 )
-                if (skip_by_filter or skip_by_retry) and old_detail:
+                if skip_by_filter:
+                    if old_detail:
+                        case_details.append(old_detail)
+                        preserved_count += 1
+                        if old_detail.get("matched") is True:
+                            passed_cnt += 1
+                        total_ms += int(old_detail.get("duration_ms") or 0)
+                        retries_sum += int(old_detail.get("retry_count") or 0)
+                        tool_calls_sum += int(old_detail.get("tool_calls_count") or 0)
+                    continue
+                if skip_by_retry and old_detail:
                     case_details.append(old_detail)
+                    preserved_count += 1
                     if old_detail.get("matched") is True:
                         passed_cnt += 1
                     total_ms += int(old_detail.get("duration_ms") or 0)
@@ -200,8 +219,11 @@ def run_benchmark(
                     tool_calls_sum += int(old_detail.get("tool_calls_count") or 0)
                     continue
                 if old_detail:
-                    base_prompt_toks = max(0, base_prompt_toks - int(old_detail.get("case_prompt_tokens") or 0))
-                    base_comp_toks = max(0, base_comp_toks - int(old_detail.get("case_completion_tokens") or 0))
+                    if "case_prompt_tokens" in old_detail and "case_completion_tokens" in old_detail:
+                        base_prompt_toks = max(0, base_prompt_toks - int(old_detail.get("case_prompt_tokens") or 0))
+                        base_comp_toks = max(0, base_comp_toks - int(old_detail.get("case_completion_tokens") or 0))
+                    else:
+                        reran_legacy_without_case_tok = True
                 try:
                     res, matched = run_case_spec(
                         c,
@@ -267,13 +289,42 @@ def run_benchmark(
                         }
                     )
 
-        prompt_toks = base_prompt_toks + delta_prompt_toks
-        comp_toks = base_comp_toks + delta_comp_toks
-        default_reason = (
-            "固定规则 5/5 通过；Case 5 跨网表公式计算超出纯规则边界"
-            if (pid == "deterministic" and passed_cnt < len(cases))
-            else "全用例实测完成"
-        )
+        executed_total = len(case_details)
+        if preserved_count == 0:
+            # 本次未复用任何历史明细时，直接使用本轮新统计，避免与旧汇总双重叠加
+            prompt_toks = delta_prompt_toks
+            comp_toks = delta_comp_toks
+        elif reran_legacy_without_case_tok and all("case_prompt_tokens" in d for d in case_details):
+            prompt_toks = sum(int(d.get("case_prompt_tokens") or 0) for d in case_details)
+            comp_toks = sum(int(d.get("case_completion_tokens") or 0) for d in case_details)
+        elif reran_legacy_without_case_tok:
+            # 历史旧条目缺少单用例分摊字段，按留存比例折算旧汇总防止重复累加
+            keep_ratio = preserved_count / max(len(old_case_map), 1)
+            prompt_toks = int(round(base_prompt_toks * keep_ratio)) + delta_prompt_toks
+            comp_toks = int(round(base_comp_toks * keep_ratio)) + delta_comp_toks
+        else:
+            prompt_toks = base_prompt_toks + delta_prompt_toks
+            comp_toks = base_comp_toks + delta_comp_toks
+
+        non_llm_details = [d for d in case_details if d.get("actual_status") != "RULE_LIMIT"]
+        non_llm_passed = sum(1 for d in non_llm_details if d.get("matched") is True)
+        rule_limit_cnt = sum(1 for d in case_details if d.get("actual_status") == "RULE_LIMIT")
+        if pid == "deterministic" and rule_limit_cnt > 0:
+            if non_llm_passed == len(non_llm_details):
+                default_reason = (
+                    f"固定规则 {non_llm_passed}/{len(non_llm_details)} 通过；"
+                    "Case 5 跨网表公式计算超出纯规则边界"
+                )
+            else:
+                default_reason = (
+                    f"固定规则 {non_llm_passed}/{len(non_llm_details)} 通过（存在规则用例未通过）；"
+                    f"另 {rule_limit_cnt} 项超出纯规则边界"
+                )
+        elif passed_cnt < executed_total:
+            default_reason = f"部分用例未通过（{passed_cnt}/{executed_total}）"
+        else:
+            default_reason = "全用例实测完成"
+
         run_rows_by_id[pid] = {
             "provider_id": pid,
             "vendor": vendor_name,
@@ -282,9 +333,9 @@ def run_benchmark(
             "status": "EVALUATED" if run_error is None else "PARTIAL_ERROR",
             "reason": run_error or default_reason,
             "passed_cases": passed_cnt,
-            "total_cases": len(cases),
-            "pass_rate": round(passed_cnt / max(len(cases), 1), 4),
-            "avg_duration_ms": int(total_ms / max(len(cases), 1)),
+            "total_cases": executed_total,
+            "pass_rate": round(passed_cnt / max(executed_total, 1), 4),
+            "avg_duration_ms": int(total_ms / max(executed_total, 1)),
             "prompt_tokens": prompt_toks,
             "completion_tokens": comp_toks,
             "retries_total": retries_sum,

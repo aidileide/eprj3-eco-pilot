@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import io
 import json
 import queue
 import re
+import secrets
 import threading
+import time
+from urllib.parse import urlparse
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -14,7 +18,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from eprj3_eco_pilot.agents import EcoMultiAgentOrchestrator, EcoRequest
 from eprj3_eco_pilot.agents.orchestrator import build_semantic_review_context
@@ -45,22 +49,96 @@ STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
 VENDOR_VIEWER_HTML = Path(__file__).resolve().parent / "static" / "vendor" / "easyeda-viewer.html"
 REPO_ROOT = Path(__file__).resolve().parents[3]
 _HEX_UUID_RE = re.compile(r"^[0-9a-f]{16,32}$", re.I)
+_EXCLUDED_WALK_DIRS = frozenset({"runs", ".git", "snapshots"})
+_URL_RE = re.compile(r"https?://[^\s'\"<>]+", re.I)
+_SECRET_TOKEN_RE = re.compile(
+    r"(?i)(?:bearer\s+[A-Za-z0-9._\-/+=]{6,}|sk-[A-Za-z0-9._\-]{6,}|api[_-]?key\s*[=:]\s*[^\s,'\";]+)"
+)
+_BUILTIN_HOSTS = frozenset(
+    urlparse(spec.base_url).netloc.lower() for spec in BUILTIN_PROVIDERS if spec.base_url
+)
+
+
+class _BoundedCache:
+    """线程外部加锁使用的有界 LRU 字典，避免长时间运行导致内存无限增长。"""
+
+    def __init__(self, maxsize: int = 64) -> None:
+        self._maxsize = max(1, maxsize)
+        self._data: OrderedDict[str, Any] = OrderedDict()
+
+    def get(self, key: str, default: Any = None) -> Any:
+        if key not in self._data:
+            return default
+        self._data.move_to_end(key)
+        return self._data[key]
+
+    def set(self, key: str, value: Any) -> None:
+        self._data[key] = value
+        self._data.move_to_end(key)
+        while len(self._data) > self._maxsize:
+            self._data.popitem(last=False)
+
+    def pop(self, key: str, default: Any = None) -> Any:
+        return self._data.pop(key, default)
+
+
+def _redact_sensitive_text(
+    raw: str,
+    *,
+    extra_secrets: tuple[str | None, ...] = (),
+    allow_urls: tuple[str | None, ...] = (),
+) -> str:
+    """脱敏报错或探测响应中的私有中转站域名、Bearer 令牌与 API Key，防止向前端泄漏凭据。"""
+    text = str(raw or "")
+    allowed_hosts = set(_BUILTIN_HOSTS)
+    for u in allow_urls:
+        if u:
+            host = urlparse(str(u).strip()).netloc.lower()
+            if host:
+                allowed_hosts.add(host)
+
+    for secret in extra_secrets:
+        s = (secret or "").strip()
+        if len(s) >= 6:
+            text = text.replace(s, "[REDACTED]")
+            stripped = s.rstrip("/")
+            if stripped and stripped != s:
+                text = text.replace(stripped, "[REDACTED]")
+
+    text = _SECRET_TOKEN_RE.sub("[REDACTED]", text)
+
+    def _mask_url(match: re.Match[str]) -> str:
+        full = match.group(0)
+        parsed = urlparse(full)
+        host = parsed.netloc.lower()
+        if host and host in allowed_hosts:
+            return full
+        return f"{parsed.scheme}://[REDACTED_ENDPOINT]"
+
+    return _URL_RE.sub(_mask_url, text)
 
 
 class LocalInspectPayload(BaseModel):
     """校验并加载任意本机 `.eprj3` 工程目录的请求载荷。"""
 
-    project_dir: str
+    project_dir: str = Field(..., min_length=1, max_length=1024)
+
+    @field_validator("project_dir")
+    @classmethod
+    def _validate_project_dir(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("project_dir 不能为空")
+        return v
 
 
 class EcoRunPayload(BaseModel):
     """前端或 API 调用多 Agent ECO 流水线的请求载荷。"""
 
-    case_id: str | None = None
-    project_dir: str | None = None
-    instruction: str
-    target_designators: list[str] = Field(default_factory=list)
-    hops: int = 1
+    case_id: str | None = Field(default=None, max_length=256)
+    project_dir: str | None = Field(default=None, max_length=1024)
+    instruction: str = Field(..., min_length=1, max_length=4000)
+    target_designators: list[str] = Field(default_factory=list, max_length=100)
+    hops: int = Field(default=1, ge=0, le=3)
     provider: str = "deterministic"
     model: str | None = None
     custom_api_key: str | None = None
@@ -68,6 +146,13 @@ class EcoRunPayload(BaseModel):
     live_eda: bool = False
     keep_window_open: bool = True
     lock_board_outline: bool = True
+
+    @field_validator("instruction")
+    @classmethod
+    def _validate_instruction(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("instruction 不能为空")
+        return v
 
 
 class LlmTestPayload(BaseModel):
@@ -82,8 +167,8 @@ class LlmTestPayload(BaseModel):
 class AiReviewPayload(BaseModel):
     """触发只读方向 9 AI 深度电路语义审图的请求载荷。"""
 
-    case_id: str | None = None
-    project_dir: str | None = None
+    case_id: str | None = Field(default=None, max_length=256)
+    project_dir: str | None = Field(default=None, max_length=1024)
     provider: str = "deepseek"
     model: str | None = None
     custom_api_key: str | None = None
@@ -93,14 +178,32 @@ class AiReviewPayload(BaseModel):
 class AskCircuitPayload(BaseModel):
     """触发只读交互式硬件电路顾问问答的请求载荷。"""
 
-    case_id: str | None = None
-    project_dir: str | None = None
-    question: str
-    history: list[dict[str, str]] = []
+    case_id: str | None = Field(default=None, max_length=256)
+    project_dir: str | None = Field(default=None, max_length=1024)
+    question: str = Field(..., min_length=1, max_length=4000)
+    history: list[dict[str, str]] = Field(default_factory=list, max_length=30)
     provider: str = "deterministic"
     model: str | None = None
     custom_api_key: str | None = None
     custom_base_url: str | None = None
+
+    @field_validator("question")
+    @classmethod
+    def _validate_question(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("question 不能为空")
+        return v
+
+    @field_validator("history")
+    @classmethod
+    def _sanitize_history(cls, v: list[dict[str, str]]) -> list[dict[str, str]]:
+        cleaned: list[dict[str, str]] = []
+        for item in v[:30]:
+            role = str(item.get("role") or "").strip().lower()
+            content = str(item.get("content") or "").strip()
+            if role in ("user", "assistant") and content:
+                cleaned.append({"role": role, "content": content[:4000]})
+        return cleaned
 
 
 def _extract_board_bounds(project: ProjectModel) -> dict[str, Any]:
@@ -119,27 +222,36 @@ def create_app(
     work_root: Path | None = None,
     benchmark_json_path: Path | None = None,
 ) -> FastAPI:
-    """构建配置完整的 EPRJ3-ECO-Pilot v2.6 Web Studio 应用。"""
-    app = FastAPI(title="EPRJ3-ECO-Pilot Studio v2.6", version="2.6.0")
+    """构建配置完整的 EPRJ3-ECO-Pilot v2.7 Web Studio 应用。"""
+    app = FastAPI(title="EPRJ3-ECO-Pilot Studio v2.7", version="2.7.0")
     ex_dir = (examples_dir or (REPO_ROOT / "examples")).resolve()
     studio_work = (work_root or (REPO_ROOT / "runs" / "studio")).resolve()
     bench_path = (benchmark_json_path or (REPO_ROOT / "eval" / "benchmark_results.json")).resolve()
 
-    project_cache: dict[str, tuple[tuple[int, int], ProjectModel]] = {}
-    render_cache: dict[str, dict[str, Any]] = {}
-    last_eco_by_dir: dict[str, dict[str, Any]] = {}
-    last_review_by_dir: dict[str, dict[str, Any]] = {}
+    cache_lock = threading.RLock()
+    project_cache = _BoundedCache(maxsize=32)
+    render_cache = _BoundedCache(maxsize=32)
+    last_eco_by_dir = _BoundedCache(maxsize=64)
+    last_review_by_dir = _BoundedCache(maxsize=64)
+    work_to_base_dir = _BoundedCache(maxsize=64)
+    doctor_cache: dict[str, Any] = {"ts": 0.0, "exe": None, "info": None}
 
     def _get_cases_map() -> dict[str, CaseSpec]:
         return {c.case_id: c for c in discover_cases(ex_dir)}
 
     def _resolve_project_dir(case_id: str | None, project_dir: str | None) -> Path:
         if project_dir:
-            raw_pd = Path(project_dir)
-            if raw_pd.is_file() and raw_pd.suffix.lower() == ".eprj3":
-                raw_pd = raw_pd.parent
-            p = raw_pd.resolve()
-            if not p.exists() or not p.is_dir():
+            if "\x00" in project_dir:
+                raise HTTPException(status_code=400, detail="非法工程路径（含空字符）")
+            try:
+                raw_pd = Path(project_dir)
+                if raw_pd.is_file() and raw_pd.suffix.lower() == ".eprj3":
+                    raw_pd = raw_pd.parent
+                p = raw_pd.resolve()
+                exists_dir = p.exists() and p.is_dir()
+            except (OSError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=f"非法工程路径: {exc}") from exc
+            if not exists_dir:
                 raise HTTPException(status_code=404, detail=f"工程目录不存在: {project_dir}")
             if not list(p.glob("*.eprj3")):
                 raise HTTPException(status_code=400, detail=f"目录下未找到 .eprj3 索引文件: {p}")
@@ -154,24 +266,65 @@ def create_app(
             raise HTTPException(status_code=404, detail="未传 case_id/project_dir 且 examples 目录为空")
         return first.project_dir
 
-    def _dir_signature(proj_dir: Path) -> tuple[int, int]:
-        files = (
-            list(proj_dir.rglob("*.eprj3"))
-            + list(proj_dir.rglob("*.esch2"))
-            + list(proj_dir.rglob("*.epcb2"))
-            + list(proj_dir.rglob("*.epan2"))
-        )
-        max_ns = max((f.stat().st_mtime_ns for f in files), default=0)
-        return (len(files), max_ns)
+    def _is_excluded_rel(rel_parts: tuple[str, ...]) -> bool:
+        return any(part in _EXCLUDED_WALK_DIRS for part in rel_parts)
+
+    def _dir_signature(proj_dir: Path) -> tuple[tuple[str, int, int], ...]:
+        entries: list[tuple[str, int, int]] = []
+        allowed = {".eprj3", ".esch2", ".epcb2", ".epan2"}
+        for item in proj_dir.rglob("*"):
+            if not item.is_file() or item.suffix.lower() not in allowed:
+                continue
+            rel = item.relative_to(proj_dir)
+            if _is_excluded_rel(rel.parts):
+                continue
+            try:
+                st = item.stat()
+            except OSError:
+                continue
+            entries.append((rel.as_posix(), st.st_size, st.st_mtime_ns))
+        entries.sort()
+        return tuple(entries)
 
     def _load_cached(proj_dir: Path) -> ProjectModel:
         key = str(proj_dir.resolve())
         sig = _dir_signature(proj_dir)
-        cached = project_cache.get(key)
-        if cached is None or cached[0] != sig:
-            project_cache[key] = (sig, load_project(proj_dir))
+        with cache_lock:
+            cached = project_cache.get(key)
+            if cached is not None and cached[0] == sig:
+                return cached[1]
+        try:
+            loaded = load_project(proj_dir)
+        except (json.JSONDecodeError, ValueError, UnicodeDecodeError, OSError, KeyError) as exc:
+            raise HTTPException(status_code=400, detail=f"工程文件解析失败或已损坏: {exc}") from exc
+        with cache_lock:
+            project_cache.set(key, (sig, loaded))
             render_cache.pop(key, None)
-        return project_cache[key][1]
+        return loaded
+
+    def _get_render_data_cached(proj_dir: Path, proj: ProjectModel) -> dict[str, Any]:
+        key = str(proj_dir.resolve())
+        with cache_lock:
+            cached_rd = render_cache.get(key)
+            if cached_rd is not None:
+                return cached_rd
+        rd = extract_pcb_render_data(proj)
+        with cache_lock:
+            render_cache.set(key, rd)
+        return rd
+
+    def _record_eco_cache(req: EcoRequest, res: Any, dumped: dict[str, Any]) -> None:
+        """仅在 PASSED 时将 ECO 结果绑定到隔离工作副本目录，严禁污染原始基线目录。"""
+        work_p = getattr(res, "work_project_dir", None)
+        if work_p is None or dumped.get("status") != "PASSED":
+            return
+        work_key = str(Path(work_p).resolve())
+        base_key = str(req.project_dir.resolve())
+        if work_key == base_key:
+            return
+        with cache_lock:
+            last_eco_by_dir.set(work_key, dumped)
+            work_to_base_dir.set(work_key, base_key)
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
@@ -190,13 +343,23 @@ def create_app(
         exe = find_lceda_executable()
         doctor_info: dict[str, Any] | None = None
         if exe is not None:
-            try:
-                doctor_info = LcedaCliBridge(executable=exe).doctor()
-            except Exception as exc:
-                doctor_info = {"error": str(exc)}
+            exe_str = str(exe)
+            now_mono = time.monotonic()
+            with cache_lock:
+                if doctor_cache["exe"] == exe_str and (now_mono - float(doctor_cache["ts"])) < 30.0:
+                    doctor_info = doctor_cache["info"]
+            if doctor_info is None:
+                try:
+                    doctor_info = LcedaCliBridge(executable=exe).doctor()
+                except Exception as exc:
+                    doctor_info = {"error": str(exc)}
+                with cache_lock:
+                    doctor_cache["exe"] = exe_str
+                    doctor_cache["ts"] = now_mono
+                    doctor_cache["info"] = doctor_info
         return {
             "ok": True,
-            "version": "2.6.0",
+            "version": "2.7.0",
             "lceda_available": exe is not None,
             "lceda_executable": str(exe) if exe else None,
             "lceda_doctor": doctor_info,
@@ -214,9 +377,7 @@ def create_app(
                 proj = _load_cached(c.project_dir)
                 bom = audit_bom_and_supply_chain(proj)
                 so = run_hardware_signoff(proj)
-                cache_key = str(c.project_dir.resolve())
-                if cache_key not in render_cache:
-                    render_cache[cache_key] = extract_pcb_render_data(proj)
+                rd = _get_render_data_cached(c.project_dir, proj)
                 stats = {
                     "project_name": proj.name,
                     "sch_parts": bom.total_parts,
@@ -224,7 +385,7 @@ def create_app(
                     "nets": len(proj.nets),
                     "tracks": len(proj.pcb_tracks),
                     "vias": len(proj.pcb_vias),
-                    "layers_count": render_cache[cache_key].get("board_layers_count", 2),
+                    "layers_count": rd.get("board_layers_count", 2),
                     "basic_refs": bom.basic_part_refs,
                     "extended_refs": bom.extended_part_refs,
                     "extended_fee_rmb": bom.estimated_extended_fee_rmb,
@@ -284,22 +445,24 @@ def create_app(
         proj_path = _resolve_project_dir(case_id, project_dir)
         allowed_exts = {".eprj3", ".esch2", ".epcb2", ".epan2", ".ecfg", ".evar", ".elib", ".elibz2"}
         buf = io.BytesIO()
-        root_prefix = proj_path.name
+        root_prefix = proj_path.name or "board"
+        safe_zip_stem = _safe_download_stem(root_prefix)
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for item in sorted(proj_path.rglob("*")):
                 if not item.is_file():
                     continue
                 if item.suffix.lower() not in allowed_exts:
                     continue
-                rel = item.relative_to(proj_path).as_posix()
-                if rel.startswith(("runs/", ".git/", "snapshots/")):
+                rel_path = item.relative_to(proj_path)
+                if _is_excluded_rel(rel_path.parts):
                     continue
+                rel = rel_path.as_posix()
                 zf.write(item, arcname=f"{root_prefix}/{rel}")
         return Response(
             content=buf.getvalue(),
             media_type="application/zip",
             headers={
-                "Content-Disposition": f'inline; filename="{root_prefix}.zip"',
+                "Content-Disposition": f'inline; filename="{safe_zip_stem}.zip"',
                 "Cache-Control": "no-store",
             },
         )
@@ -365,8 +528,13 @@ def create_app(
         proj = _load_cached(proj_path)
         stem = _safe_download_stem(proj.name)
         dir_key = str(proj_path.resolve())
-        eco_res = last_eco_by_dir.get(dir_key)
-        ai_rev = last_review_by_dir.get(dir_key)
+        with cache_lock:
+            eco_res = last_eco_by_dir.get(dir_key)
+            ai_rev = last_review_by_dir.get(dir_key)
+            if ai_rev is None and not (isinstance(eco_res, dict) and eco_res.get("ai_review")):
+                base_key = work_to_base_dir.get(dir_key)
+                if base_key:
+                    ai_rev = last_review_by_dir.get(base_key)
         return Response(
             content=generate_signoff_html_report(proj, eco_result=eco_res, ai_review=ai_rev).encode("utf-8"),
             media_type="text/html; charset=utf-8",
@@ -430,10 +598,7 @@ def create_app(
 
         vias = [[round(v.center_x, 2), round(v.center_y, 2), round(v.via_diameter, 2)] for v in proj.pcb_vias]
         bounds = _extract_board_bounds(proj)
-        cache_key = str(proj_path.resolve())
-        if cache_key not in render_cache:
-            render_cache[cache_key] = extract_pcb_render_data(proj)
-        rd = render_cache[cache_key]
+        rd = _get_render_data_cached(proj_path, proj)
 
         return {
             "project_name": proj.name,
@@ -524,6 +689,14 @@ def create_app(
         }
 
     def _build_eco_request(payload: EcoRunPayload) -> EcoRequest:
+        if payload.case_id is not None and (
+            "/" in payload.case_id
+            or "\\" in payload.case_id
+            or ".." in payload.case_id
+            or ":" in payload.case_id
+            or "\x00" in payload.case_id
+        ):
+            raise HTTPException(status_code=400, detail="非法 case_id 参数")
         proj_path = _resolve_project_dir(payload.case_id, payload.project_dir)
         explicit_actions: list[EcoAction] = []
         semantic_checks: dict[str, Any] = {}
@@ -534,10 +707,15 @@ def create_app(
                     explicit_actions = [EcoAction.model_validate(a) for a in spec.explicit_actions]
                 if spec.semantic_checks:
                     semantic_checks = dict(spec.semantic_checks)
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        run_tag = payload.case_id or proj_path.name
-        work_dir = studio_work / f"{run_tag}_{stamp}" / "work"
-        out_dir = studio_work / f"{run_tag}_{stamp}" / "out"
+        stamp = datetime.now().strftime("%y%m%d_%H%M%S")
+        raw_tag = proj_path.name if payload.project_dir else (payload.case_id or proj_path.name)
+        run_tag = _safe_download_stem(raw_tag)[:16].rstrip("._-") or "board"
+        nonce = secrets.token_hex(4)
+        run_root = (studio_work / f"{run_tag}_{stamp}_{nonce}").resolve()
+        if not run_root.is_relative_to(studio_work.resolve()):
+            raise HTTPException(status_code=400, detail="非法工作目录标识")
+        work_dir = run_root / "work"
+        out_dir = run_root / "out"
         return EcoRequest(
             project_dir=proj_path,
             instruction=payload.instruction,
@@ -558,19 +736,67 @@ def create_app(
 
     @app.post("/api/eco/run")
     def api_eco_run(payload: EcoRunPayload) -> dict[str, Any]:
-        req = _build_eco_request(payload)
-        orch = EcoMultiAgentOrchestrator()
-        res = orch.run(req)
+        env_base_url: str | None = None
+        env_api_key: str | None = None
+        try:
+            if payload.provider != "deterministic":
+                probe_client = UnifiedLLMClient(
+                    provider_id=payload.provider,
+                    model=payload.model,
+                    api_key=payload.custom_api_key,
+                    base_url=payload.custom_base_url,
+                )
+                env_base_url = None if payload.custom_base_url else probe_client.base_url
+                env_api_key = probe_client.api_key
+            req = _build_eco_request(payload)
+            orch = EcoMultiAgentOrchestrator()
+            res = orch.run(req)
+        except HTTPException:
+            raise
+        except (ValueError, KeyError, FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            msg = exc.args[0] if isinstance(exc, KeyError) and exc.args else str(exc)
+            safe_msg = _redact_sensitive_text(
+                msg,
+                extra_secrets=(payload.custom_api_key, env_api_key, env_base_url),
+                allow_urls=(payload.custom_base_url,),
+            )
+            raise HTTPException(status_code=400, detail=f"ECO 执行参数错误: {safe_msg}") from exc
+        except Exception as exc:
+            safe_msg = _redact_sensitive_text(
+                str(exc),
+                extra_secrets=(payload.custom_api_key, env_api_key, env_base_url),
+                allow_urls=(payload.custom_base_url,),
+            )
+            raise HTTPException(status_code=500, detail=f"ECO 执行异常: {safe_msg}") from exc
         dumped = res.model_dump(mode="json")
-        work_p = getattr(res, "work_project_dir", None)
-        if work_p is not None:
-            last_eco_by_dir[str(Path(work_p).resolve())] = dumped
-        last_eco_by_dir[str(req.project_dir.resolve())] = dumped
+        _record_eco_cache(req, res, dumped)
         return dumped
 
     @app.post("/api/eco/stream")
     def api_eco_stream(payload: EcoRunPayload) -> StreamingResponse:
-        req = _build_eco_request(payload)
+        env_base_url: str | None = None
+        env_api_key: str | None = None
+        try:
+            if payload.provider != "deterministic":
+                probe_client = UnifiedLLMClient(
+                    provider_id=payload.provider,
+                    model=payload.model,
+                    api_key=payload.custom_api_key,
+                    base_url=payload.custom_base_url,
+                )
+                env_base_url = None if payload.custom_base_url else probe_client.base_url
+                env_api_key = probe_client.api_key
+            req = _build_eco_request(payload)
+        except HTTPException:
+            raise
+        except (ValueError, KeyError, FileNotFoundError) as exc:
+            msg = exc.args[0] if isinstance(exc, KeyError) and exc.args else str(exc)
+            safe_msg = _redact_sensitive_text(
+                msg,
+                extra_secrets=(payload.custom_api_key, env_api_key, env_base_url),
+                allow_urls=(payload.custom_base_url,),
+            )
+            raise HTTPException(status_code=400, detail=f"ECO 执行参数错误: {safe_msg}") from exc
         q: queue.Queue[tuple[str, Any] | None] = queue.Queue()
 
         def _worker() -> None:
@@ -581,13 +807,15 @@ def create_app(
                     on_event=lambda evt: q.put(("agent_event", evt.model_dump(mode="json"))),
                 )
                 dumped = res.model_dump(mode="json")
-                work_p = getattr(res, "work_project_dir", None)
-                if work_p is not None:
-                    last_eco_by_dir[str(Path(work_p).resolve())] = dumped
-                last_eco_by_dir[str(req.project_dir.resolve())] = dumped
+                _record_eco_cache(req, res, dumped)
                 q.put(("result", dumped))
             except Exception as exc:
-                q.put(("error", {"message": str(exc)}))
+                safe_msg = _redact_sensitive_text(
+                    str(exc),
+                    extra_secrets=(payload.custom_api_key, env_api_key, env_base_url),
+                    allow_urls=(payload.custom_base_url,),
+                )
+                q.put(("error", {"message": safe_msg}))
             finally:
                 q.put(None)
 
@@ -595,7 +823,11 @@ def create_app(
 
         def _gen():
             while True:
-                item = q.get()
+                try:
+                    item = q.get(timeout=15.0)
+                except queue.Empty:
+                    yield ": keepalive\n\n"
+                    continue
                 if item is None:
                     break
                 ev_name, data = item
@@ -631,29 +863,54 @@ def create_app(
 
     @app.post("/api/llm/test")
     def api_llm_test(payload: LlmTestPayload) -> dict[str, Any]:
-        client = UnifiedLLMClient(
-            provider_id=payload.provider,
-            model=payload.model,
-            api_key=payload.custom_api_key,
-            base_url=payload.custom_base_url,
+        try:
+            client = UnifiedLLMClient(
+                provider_id=payload.provider,
+                model=payload.model,
+                api_key=payload.custom_api_key,
+                base_url=payload.custom_base_url,
+            )
+            res = dict(client.probe_connection())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"大模型厂商或参数无效: {exc}") from exc
+        using_hidden_env_url = (not (payload.custom_base_url or "").strip()) and (
+            client.uses_relay or client.base_url != client.spec.base_url.rstrip("/")
         )
-        return client.probe_connection()
+        secret_url = client.base_url if using_hidden_env_url else None
+        if "detail" in res:
+            res["detail"] = _redact_sensitive_text(
+                str(res.get("detail") or ""),
+                extra_secrets=(client.api_key, payload.custom_api_key, secret_url),
+                allow_urls=(payload.custom_base_url,),
+            )
+        if using_hidden_env_url:
+            res["base_url"] = "[已使用本机 .env 配置端点]"
+        return res
 
     @app.post("/api/project/ai-review")
     def api_project_ai_review(payload: AiReviewPayload) -> dict[str, Any]:
         proj_path = _resolve_project_dir(payload.case_id, payload.project_dir)
         proj = _load_cached(proj_path)
         ctx = build_semantic_review_context(proj)
-        client = UnifiedLLMClient(
-            provider_id=payload.provider,
-            model=payload.model,
-            api_key=payload.custom_api_key,
-            base_url=payload.custom_base_url,
-        )
+        env_base_url: str | None = None
+        env_api_key: str | None = None
         try:
+            client = UnifiedLLMClient(
+                provider_id=payload.provider,
+                model=payload.model,
+                api_key=payload.custom_api_key,
+                base_url=payload.custom_base_url,
+            )
+            env_base_url = None if payload.custom_base_url else client.base_url
+            env_api_key = client.api_key
             review, rec = client.semantic_circuit_review(ctx)
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"AI 深度电路审图失败: {exc}") from exc
+            safe_msg = _redact_sensitive_text(
+                str(exc),
+                extra_secrets=(payload.custom_api_key, env_api_key, env_base_url),
+                allow_urls=(payload.custom_base_url,),
+            )
+            raise HTTPException(status_code=400, detail=f"AI 深度电路审图失败: {safe_msg}") from exc
         ai_out = {
             **review,
             "provider_id": rec.provider_id,
@@ -662,7 +919,8 @@ def create_app(
             "prompt_tokens": rec.prompt_tokens,
             "completion_tokens": rec.completion_tokens,
         }
-        last_review_by_dir[str(proj_path.resolve())] = ai_out
+        with cache_lock:
+            last_review_by_dir.set(str(proj_path.resolve()), ai_out)
         return {
             "ai_review": ai_out,
             "llm_record": rec.model_dump(mode="json"),
@@ -672,6 +930,20 @@ def create_app(
     def api_project_ask(payload: AskCircuitPayload) -> dict[str, Any]:
         proj_path = _resolve_project_dir(payload.case_id, payload.project_dir)
         proj = _load_cached(proj_path)
+        env_base_url: str | None = None
+        env_api_key: str | None = None
+        if payload.provider != "deterministic":
+            try:
+                tmp_client = UnifiedLLMClient(
+                    provider_id=payload.provider,
+                    model=payload.model,
+                    api_key=payload.custom_api_key,
+                    base_url=payload.custom_base_url,
+                )
+                env_base_url = None if payload.custom_base_url else tmp_client.base_url
+                env_api_key = tmp_client.api_key
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"电路顾问问答失败: {exc}") from exc
         try:
             return answer_circuit_question(
                 proj,
@@ -683,7 +955,12 @@ def create_app(
                 base_url=payload.custom_base_url,
             )
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"电路顾问问答失败: {exc}") from exc
+            safe_msg = _redact_sensitive_text(
+                str(exc),
+                extra_secrets=(payload.custom_api_key, env_api_key, env_base_url),
+                allow_urls=(payload.custom_base_url,),
+            )
+            raise HTTPException(status_code=400, detail=f"电路顾问问答失败: {safe_msg}") from exc
 
     @app.get("/api/mcp/config")
     def api_mcp_config() -> dict[str, Any]:
@@ -697,7 +974,17 @@ def create_app(
     @app.get("/api/benchmark")
     def api_benchmark() -> dict[str, Any]:
         if bench_path.exists():
-            return json.loads(bench_path.read_text(encoding="utf-8"))
+            try:
+                data = json.loads(bench_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except (json.JSONDecodeError, OSError):
+                return {
+                    "generated_at": None,
+                    "total_cases": len(discover_cases(ex_dir)),
+                    "rows": [],
+                    "error": "评测结果文件格式异常",
+                }
         return {"generated_at": None, "total_cases": len(discover_cases(ex_dir)), "rows": []}
 
     @app.post("/api/eda/activate")

@@ -51,11 +51,13 @@ def is_global_power_net(
     net_name: str,
     global_power_nets: frozenset[str] = DEFAULT_GLOBAL_POWER_NETS,
 ) -> bool:
-    """判定指定网络是否属于全局供电/大面积地网（显式排除电池保护负端 BAT_N）。"""
+    """判定指定网络是否属于全局供电/大面积地网（显式排除电池保护负端 BAT_N，大小写无关）。"""
     up = net_name.strip().upper()
     if up in EXCLUDED_FROM_GLOBAL_POWER:
         return False
-    return up in global_power_nets
+    if global_power_nets is DEFAULT_GLOBAL_POWER_NETS:
+        return up in global_power_nets
+    return up in {n.strip().upper() for n in global_power_nets}
 
 
 def _comp_node(designator: str) -> tuple[str, str]:
@@ -143,9 +145,6 @@ def compute_impact_subgraph(
 
     while queue:
         node, dist = queue.popleft()
-        kind, label = node
-        if kind == "component":
-            pass
         for nbr in graph.neighbors(node):
             n_kind = graph.nodes[nbr]["kind"]
             n_label = graph.nodes[nbr]["label"]
@@ -182,17 +181,29 @@ def compute_impact_subgraph(
     )
 
 
+def _path_max_diff_mil(a_val: Any, b_val: Any) -> float | None:
+    """递归比较板框路径节点（兼容扁平数组与嵌套二维轮廓列表），不兼容返回 None。"""
+    if isinstance(a_val, (int, float)) and not isinstance(a_val, bool) and isinstance(b_val, (int, float)) and not isinstance(b_val, bool):
+        return abs(float(a_val) - float(b_val))
+    if isinstance(a_val, list) and isinstance(b_val, list):
+        if len(a_val) != len(b_val):
+            return None
+        max_delta = 0.0
+        for sub_a, sub_b in zip(a_val, b_val, strict=True):
+            sub_d = _path_max_diff_mil(sub_a, sub_b)
+            if sub_d is None:
+                return None
+            if sub_d > max_delta:
+                max_delta = sub_d
+        return max_delta
+    return 0.0 if a_val == b_val else None
+
+
 def _outline_max_diff_mil(a: BoardOutline, b: BoardOutline) -> float | None:
     """比较两份板框定义，若相同返回 0.0，数值偏移返回最大差值，结构不兼容返回 None。"""
-    if a.layer_id != b.layer_id or a.poly_type != b.poly_type or len(a.path) != len(b.path):
+    if a.layer_id != b.layer_id or a.poly_type != b.poly_type:
         return None
-    max_delta = 0.0
-    for va, vb in zip(a.path, b.path, strict=True):
-        if isinstance(va, (int, float)) and isinstance(vb, (int, float)):
-            max_delta = max(max_delta, abs(float(va) - float(vb)))
-        elif va != vb:
-            return None
-    return max_delta
+    return _path_max_diff_mil(a.path, b.path)
 
 
 def _angle_delta_deg(a1: float, a2: float) -> float:
@@ -200,8 +211,48 @@ def _angle_delta_deg(a1: float, a2: float) -> float:
     return min(diff, 360.0 - diff)
 
 
-def _index_pcb_components(components: list[PcbComponent]) -> dict[str, PcbComponent]:
-    return {c.designator: c for c in components}
+def _group_pcb_components_by_designator(components: list[PcbComponent]) -> dict[str, list[PcbComponent]]:
+    """按位号归集 PCB 器件列表，避免重复位号静默覆写掩盖位移违例。"""
+    grouped: dict[str, list[PcbComponent]] = {}
+    for comp in components:
+        grouped.setdefault(comp.designator, []).append(comp)
+    return grouped
+
+
+def _pair_pcb_instances(
+    before_list: list[PcbComponent],
+    after_list: list[PcbComponent],
+) -> tuple[list[tuple[PcbComponent, PcbComponent]], list[PcbComponent], list[PcbComponent]]:
+    """对同位号的多个 PCB 实例按 record_id → unique_id → 顺序精确配对。"""
+    remaining_after = list(after_list)
+    pairs: list[tuple[PcbComponent, PcbComponent]] = []
+    unmatched_before: list[PcbComponent] = []
+
+    for cb in before_list:
+        hit_idx: int | None = None
+        if cb.record_id:
+            for idx, ca in enumerate(remaining_after):
+                if ca.record_id and ca.record_id == cb.record_id:
+                    hit_idx = idx
+                    break
+        if hit_idx is None and cb.unique_id:
+            for idx, ca in enumerate(remaining_after):
+                if ca.unique_id and ca.unique_id == cb.unique_id:
+                    hit_idx = idx
+                    break
+        if hit_idx is not None:
+            pairs.append((cb, remaining_after.pop(hit_idx)))
+        else:
+            unmatched_before.append(cb)
+
+    still_missing: list[PcbComponent] = []
+    for cb in unmatched_before:
+        if remaining_after:
+            pairs.append((cb, remaining_after.pop(0)))
+        else:
+            still_missing.append(cb)
+
+    return pairs, still_missing, remaining_after
 
 
 def verify_constraint_locks(
@@ -209,9 +260,10 @@ def verify_constraint_locks(
     after: ProjectModel,
     lock: ConstraintLock,
 ) -> list[LockViolation]:
-    """校验改版前后板框轮廓及所有锁定器件在 PCB 上的物理位姿约束。"""
+    """校验改版前后板框轮廓、所有锁定器件实例位姿及可选铜皮/过孔完整性约束。"""
     violations: list[LockViolation] = []
     tol = lock.tolerance_mil
+    tol_deg = lock.tolerance_deg
 
     if lock.lock_board_outline:
         if len(before.board_outlines) != len(after.board_outlines):
@@ -233,15 +285,16 @@ def verify_constraint_locks(
                             kind="board_outline",
                             target=f"BOARD_OUTLINE[{idx}]",
                             detail=f"板框坐标或几何结构超出锁定容差 ({tol} mil)",
-                            delta_mil=delta,
+                            delta_mil=round(delta, 4) if delta is not None else None,
                         )
                     )
 
-    before_map = _index_pcb_components(before.pcb_components)
-    after_map = _index_pcb_components(after.pcb_components)
+    before_groups = _group_pcb_components_by_designator(before.pcb_components)
+    after_groups = _group_pcb_components_by_designator(after.pcb_components)
 
     for des in lock.locked_designators:
-        if des not in before_map:
+        b_list = before_groups.get(des)
+        if not b_list:
             violations.append(
                 LockViolation(
                     kind="lock_missing_in_before",
@@ -250,7 +303,8 @@ def verify_constraint_locks(
                 )
             )
             continue
-        if des not in after_map:
+        a_list = after_groups.get(des)
+        if not a_list:
             violations.append(
                 LockViolation(
                     kind="component_removed",
@@ -260,41 +314,50 @@ def verify_constraint_locks(
             )
             continue
 
-        cb = before_map[des]
-        ca = after_map[des]
-        dist_mil = math.hypot(ca.x - cb.x, ca.y - cb.y)
-        d_angle = _angle_delta_deg(ca.angle, cb.angle)
+        pairs, missing_b, _extra_a = _pair_pcb_instances(b_list, a_list)
+        for cb in missing_b:
+            violations.append(
+                LockViolation(
+                    kind="component_removed",
+                    target=des,
+                    detail=f"锁定器件 {des}（实例 {cb.record_id}）在改版后 PCB 中丢失",
+                )
+            )
 
-        if dist_mil > tol:
-            violations.append(
-                LockViolation(
-                    kind="position_moved",
-                    target=des,
-                    detail=(
-                        f"锁定器件 {des} 发生位移: ({cb.x}, {cb.y}) -> ({ca.x}, {ca.y}) mil"
-                    ),
-                    delta_mil=round(dist_mil, 4),
+        for cb, ca in pairs:
+            dist_mil = math.hypot(ca.x - cb.x, ca.y - cb.y)
+            d_angle = _angle_delta_deg(ca.angle, cb.angle)
+
+            if dist_mil > tol:
+                violations.append(
+                    LockViolation(
+                        kind="position_moved",
+                        target=des,
+                        detail=(
+                            f"锁定器件 {des} 发生位移: ({cb.x}, {cb.y}) -> ({ca.x}, {ca.y}) mil"
+                        ),
+                        delta_mil=round(dist_mil, 4),
+                    )
                 )
-            )
-        if d_angle > tol:
-            violations.append(
-                LockViolation(
-                    kind="angle_changed",
-                    target=des,
-                    detail=f"锁定器件 {des} 旋转角度变化: {cb.angle}° -> {ca.angle}°",
+            if d_angle > tol_deg:
+                violations.append(
+                    LockViolation(
+                        kind="angle_changed",
+                        target=des,
+                        detail=f"锁定器件 {des} 旋转角度变化: {cb.angle}° -> {ca.angle}°",
+                    )
                 )
-            )
-        if ca.layer_id != cb.layer_id:
-            violations.append(
-                LockViolation(
-                    kind="layer_changed",
-                    target=des,
-                    detail=f"锁定器件 {des} 所在板层变化: layer {cb.layer_id} -> {ca.layer_id}",
+            if ca.layer_id != cb.layer_id:
+                violations.append(
+                    LockViolation(
+                        kind="layer_changed",
+                        target=des,
+                        detail=f"锁定器件 {des} 所在板层变化: layer {cb.layer_id} -> {ca.layer_id}",
+                    )
                 )
-            )
 
     if lock.lock_copper_for_unlocked_nets:
-        # 可选严格模式：校验除明显变更外全板铜线/过孔数量是否未遭破坏
+        # 严格铜皮保护模式：同时校验走线数量、走线几何/网络/层/线宽，以及过孔数量/位置/孔径
         if len(before.pcb_tracks) != len(after.pcb_tracks):
             violations.append(
                 LockViolation(
@@ -303,6 +366,65 @@ def verify_constraint_locks(
                     detail=f"走线数量变化: {len(before.pcb_tracks)} -> {len(after.pcb_tracks)}",
                 )
             )
+        else:
+            after_tracks_by_id = {t.record_id: t for t in after.pcb_tracks if t.record_id}
+            mutated_tracks = 0
+            for tb in before.pcb_tracks:
+                ta = after_tracks_by_id.get(tb.record_id)
+                if ta is None:
+                    mutated_tracks += 1
+                    continue
+                if (
+                    ta.net_name != tb.net_name
+                    or ta.layer_id != tb.layer_id
+                    or abs(ta.start_x - tb.start_x) > tol
+                    or abs(ta.start_y - tb.start_y) > tol
+                    or abs(ta.end_x - tb.end_x) > tol
+                    or abs(ta.end_y - tb.end_y) > tol
+                    or abs(ta.width - tb.width) > tol
+                ):
+                    mutated_tracks += 1
+            if mutated_tracks > 0:
+                violations.append(
+                    LockViolation(
+                        kind="copper_tracks_changed",
+                        target="PCB_TRACKS",
+                        detail=f"检测到 {mutated_tracks} 条锁定铜皮走线发生几何/网络/层或线宽变更",
+                    )
+                )
+
+        if len(before.pcb_vias) != len(after.pcb_vias):
+            violations.append(
+                LockViolation(
+                    kind="copper_vias_changed",
+                    target="PCB_VIAS",
+                    detail=f"过孔数量变化: {len(before.pcb_vias)} -> {len(after.pcb_vias)}",
+                )
+            )
+        else:
+            after_vias_by_id = {v.record_id: v for v in after.pcb_vias if v.record_id}
+            mutated_vias = 0
+            for vb in before.pcb_vias:
+                va = after_vias_by_id.get(vb.record_id)
+                if va is None:
+                    mutated_vias += 1
+                    continue
+                if (
+                    va.net_name != vb.net_name
+                    or abs(va.center_x - vb.center_x) > tol
+                    or abs(va.center_y - vb.center_y) > tol
+                    or abs(va.hole_diameter - vb.hole_diameter) > tol
+                    or abs(va.via_diameter - vb.via_diameter) > tol
+                ):
+                    mutated_vias += 1
+            if mutated_vias > 0:
+                violations.append(
+                    LockViolation(
+                        kind="copper_vias_changed",
+                        target="PCB_VIAS",
+                        detail=f"检测到 {mutated_vias} 颗锁定过孔发生位置/孔径/网络变更",
+                    )
+                )
 
     return violations
 
@@ -356,7 +478,8 @@ def audit_bom_and_supply_chain(project: ProjectModel) -> BomAuditReport:
         seen_des.add(c.designator)
         real_parts.append(c)
 
-    grouped: dict[tuple[str, str, str, str, str], list[str]] = {}
+    grouped_refs: dict[tuple[str, ...], list[str]] = {}
+    grouped_meta: dict[tuple[str, ...], tuple[str, str, str, str, str]] = {}
     basic_refs = 0
     extended_refs = 0
     unlinked_refs = 0
@@ -371,14 +494,26 @@ def audit_bom_and_supply_chain(project: ProjectModel) -> BomAuditReport:
         elif norm_cls == "Extended Part":
             extended_refs += 1
 
-        key = (
-            lcsc,
-            comp.manufacturer_part or comp.name or "",
-            comp.value or "",
-            comp.footprint_name or "",
-            norm_cls,
-        )
-        grouped.setdefault(key, []).append(comp.designator or "")
+        # 已绑定立创 C 编号时按 (料号大写, 库别) 归并为同一盘料，避免 10k / 10kΩ 写法差异双算 ¥20 换料费
+        if lcsc:
+            gkey: tuple[str, ...] = ("LCSC", lcsc.upper(), norm_cls)
+        else:
+            gkey = (
+                "UNLINKED",
+                comp.manufacturer_part or comp.name or "",
+                comp.value or "",
+                comp.footprint_name or "",
+                norm_cls,
+            )
+        grouped_refs.setdefault(gkey, []).append(comp.designator or "")
+        if gkey not in grouped_meta:
+            grouped_meta[gkey] = (
+                lcsc,
+                comp.manufacturer_part or comp.name or "",
+                comp.value or "",
+                comp.footprint_name or "",
+                norm_cls,
+            )
 
     groups: list[BomAuditGroup] = []
     unique_basic = 0
@@ -386,10 +521,15 @@ def audit_bom_and_supply_chain(project: ProjectModel) -> BomAuditReport:
     total_ext_fee = 0.0
     suggestions: list[str] = []
 
-    for (lcsc, mfr_part, val, fp, norm_cls), refs in sorted(
-        grouped.items(),
-        key=lambda item: (0 if item[0][4] == "Extended Part" else 1, -len(item[1]), item[0][0]),
+    for gkey, refs in sorted(
+        grouped_refs.items(),
+        key=lambda item: (
+            0 if grouped_meta[item[0]][4] == "Extended Part" else 1,
+            -len(item[1]),
+            grouped_meta[item[0]][0],
+        ),
     ):
+        lcsc, mfr_part, val, fp, norm_cls = grouped_meta[gkey]
         fee = 20.0 if norm_cls == "Extended Part" else 0.0
         hint = None
         sorted_refs = sorted(refs)

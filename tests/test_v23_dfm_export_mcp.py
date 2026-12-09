@@ -90,7 +90,7 @@ def test_mcp_jsonrpc_protocol_and_tools(tmp_path: Path) -> None:
     """验证标准 MCP JSON-RPC 2.0 握手、7 工具清单与核心工具端到端调用。"""
     r_init = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
     assert r_init is not None
-    assert r_init["result"]["serverInfo"]["version"] == "2.6.0"
+    assert r_init["result"]["serverInfo"]["version"] == "2.7.0"
     assert handle_jsonrpc_message({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
     assert handle_jsonrpc_message({"jsonrpc": "2.0", "id": 99, "method": "ping"}) == {
         "jsonrpc": "2.0",
@@ -232,7 +232,7 @@ def test_web_studio_v23_dfm_and_export_endpoints(tmp_path: Path) -> None:
     app_inst = create_app(work_root=tmp_path / "studio_work")
     client = TestClient(app_inst)
 
-    assert client.get("/api/health").json()["version"] == "2.6.0"
+    assert client.get("/api/health").json()["version"] == "2.7.0"
 
     r_dfm = client.get("/api/project/dfm?case_id=case4-4layer-294part-audit")
     assert r_dfm.status_code == 200

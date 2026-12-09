@@ -305,7 +305,7 @@ def test_web_v24_llm_test_ai_review_and_mcp_config(monkeypatch: pytest.MonkeyPat
     )
 
     client = TestClient(create_app(work_root=tmp_path / "studio"))
-    assert client.get("/api/health").json()["version"] == "2.6.0"
+    assert client.get("/api/health").json()["version"] == "2.7.0"
 
     mcp_res = client.get("/api/mcp/config")
     assert mcp_res.status_code == 200
@@ -811,4 +811,4 @@ def test_v26_interactive_circuit_ask_and_enriched_html_report(
     assert rep_res.status_code == 200
     assert "AI 工程变更单 (ECO Diff)" in rep_res.text
     assert "加粗 21 段铜皮" in rep_res.text
-    assert "v2.6.0" in rep_res.text
+    assert "v2.7.0" in rep_res.text

@@ -51,55 +51,89 @@ class PcbDfmSummary(BaseModel):
 
 
 def extract_board_bounds(project: ProjectModel) -> dict[str, Any]:
-    """根据 EasyEDA 矩形或任意多边形板框提取统一 mil 包围盒与几何轮廓。"""
+    """根据 EasyEDA 矩形（含负宽高/转角）、多边形、圆弧或圆形板框提取统一 mil 外包络与几何轮廓。"""
     rects: list[dict[str, float]] = []
     polygons: list[list[list[float]]] = []
+    circles: list[list[float]] = []
 
     for outline in project.board_outlines:
         path = outline.path
-        if isinstance(path, list) and len(path) >= 5 and path[0] == "R":
+        if isinstance(path, list) and len(path) >= 5 and isinstance(path[0], str) and path[0].upper() == "R":
             rx = float(path[1])
             ry = float(path[2])
             w = float(path[3])
             h = float(path[4])
-            radius = float(path[6]) if len(path) >= 7 else 0.0
+            rot_deg = float(path[5]) if len(path) >= 6 and isinstance(path[5], (int, float)) else 0.0
+            radius = float(path[6]) if len(path) >= 7 and isinstance(path[6], (int, float)) else 0.0
+            x0, x1 = sorted((rx, rx + w))
+            y0, y1 = sorted((ry - h, ry))
+            if abs(rot_deg) > 1e-3:
+                rcx, rcy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+                rad = math.radians(rot_deg)
+                ca, sa = math.cos(rad), math.sin(rad)
+                rot_pts = [
+                    [
+                        round(rcx + (px - rcx) * ca - (py - rcy) * sa, 3),
+                        round(rcy + (px - rcx) * sa + (py - rcy) * ca, 3),
+                    ]
+                    for px, py in ((x0, y1), (x1, y1), (x1, y0), (x0, y0), (x0, y1))
+                ]
+                polygons.append(rot_pts)
+                pxs = [p[0] for p in rot_pts]
+                pys = [p[1] for p in rot_pts]
+                rx_min, rx_max = min(pxs), max(pxs)
+                ry_min, ry_max = min(pys), max(pys)
+            else:
+                rx_min, rx_max, ry_min, ry_max = x0, x1, y0, y1
             rects.append(
                 {
-                    "x_min": rx,
-                    "x_max": rx + w,
-                    "y_min": ry - h,
-                    "y_max": ry,
-                    "width": w,
-                    "height": h,
+                    "x_min": rx_min,
+                    "x_max": rx_max,
+                    "y_min": ry_min,
+                    "y_max": ry_max,
+                    "width": rx_max - rx_min,
+                    "height": ry_max - ry_min,
                     "radius": radius,
+                    "angle": rot_deg,
                 }
             )
         elif isinstance(path, list) and path:
             from eprj3_eco_pilot.web.pcb_geometry import _parse_poly_path
 
-            lines, _ = _parse_poly_path(path)
+            lines, circs = _parse_poly_path(path)
             for poly in lines:
                 if len(poly) >= 2:
                     polygons.append(poly)
+            for c in circs:
+                if len(c) >= 3 and c[2] > 0:
+                    circles.append(c)
 
-    if rects:
-        x_min = min(r["x_min"] for r in rects)
-        x_max = max(r["x_max"] for r in rects)
-        y_min = min(r["y_min"] for r in rects)
-        y_max = max(r["y_max"] for r in rects)
-    elif polygons:
-        all_pts = [pt for poly in polygons for pt in poly]
-        x_min = min(p[0] for p in all_pts)
-        x_max = max(p[0] for p in all_pts)
-        y_min = min(p[1] for p in all_pts)
-        y_max = max(p[1] for p in all_pts)
+    # 合并矩形、多边形与圆形板框的全局外包络（禁止因存在矩形而丢弃多边形/圆形轮廓）
+    env_xs: list[float] = []
+    env_ys: list[float] = []
+    for r in rects:
+        env_xs.extend((r["x_min"], r["x_max"]))
+        env_ys.extend((r["y_min"], r["y_max"]))
+    for poly in polygons:
+        for pt in poly:
+            env_xs.append(float(pt[0]))
+            env_ys.append(float(pt[1]))
+    for cx, cy, cr in circles:
+        env_xs.extend((float(cx) - float(cr), float(cx) + float(cr)))
+        env_ys.extend((float(cy) - float(cr), float(cy) + float(cr)))
+
+    has_board_outline = bool(env_xs and env_ys)
+    if has_board_outline:
+        x_min, x_max = min(env_xs), max(env_xs)
+        y_min, y_max = min(env_ys), max(env_ys)
     elif project.pcb_components:
         xs = [c.x for c in project.pcb_components]
         ys = [c.y for c in project.pcb_components]
         x_min, x_max = min(xs) - 150.0, max(xs) + 150.0
         y_min, y_max = min(ys) - 150.0, max(ys) + 150.0
     else:
-        x_min, x_max, y_min, y_max = 0.0, 2000.0, 0.0, 1200.0
+        # 纯原理图无 PCB 或空 PCB 时不再伪造 2000×1200 mil (50.8×30.48mm) 假板框
+        x_min, x_max, y_min, y_max = 0.0, 0.0, 0.0, 0.0
 
     return {
         "x_min": round(x_min, 3),
@@ -110,14 +144,15 @@ def extract_board_bounds(project: ProjectModel) -> dict[str, Any]:
         "height": round(y_max - y_min, 3),
         "rects": rects,
         "polygons": polygons,
+        "circles": circles,
+        "has_board_outline": has_board_outline,
+        "outline_fallback": not has_board_outline,
     }
 
 
 def _infer_copper_layers_count(project: ProjectModel) -> int:
-    """根据铜皮走线与铺铜平面（POUR）分布图层推断板卡物理层数（2 层或 4 层）。"""
+    """根据铜皮走线与铺铜平面（POUR）分布图层推断板卡物理层数（精确区分 2/4/6/8 层）。"""
     layers = {tr.layer_id for tr in project.pcb_tracks if tr.layer_id in _COPPER_LAYERS}
-    if any(lid >= 15 for lid in layers):
-        return 4
     if project.pcb_files and project.pcb_files[0].exists():
         try:
             docs = parse_container_file(project.pcb_files[0])
@@ -128,23 +163,88 @@ def _infer_copper_layers_count(project: ProjectModel) -> int:
                         lid = int(rec.body.get("layerId") or 0)
                         if lid in _COPPER_LAYERS:
                             layers.add(lid)
-                            if lid >= 15:
-                                return 4
         except Exception:
             pass
-    return 4 if any(lid >= 15 for lid in layers) else 2
+    inner = [lid for lid in layers if lid >= 15]
+    if not inner:
+        return 2
+    max_inner = max(inner)
+    if max_inner >= 19:
+        return 8
+    if max_inner >= 17:
+        return 6
+    return 4
+
+
+def _point_in_polygon(px: float, py: float, poly: list[list[float]]) -> bool:
+    """射线法判定二维点是否位于闭合多边形内部。"""
+    n = len(poly)
+    if n < 3:
+        return False
+    inside = False
+    for i in range(n):
+        x1, y1 = float(poly[i][0]), float(poly[i][1])
+        x2, y2 = float(poly[(i + 1) % n][0]), float(poly[(i + 1) % n][1])
+        if (y1 > py) != (y2 > py):
+            x_int = (x2 - x1) * (py - y1) / (y2 - y1) + x1
+            if px < x_int:
+                inside = not inside
+    return inside
+
+
+def _point_to_polygon_edge_dist(px: float, py: float, poly: list[list[float]]) -> float:
+    """计算二维点到多边形边界的最短欧氏距离。"""
+    n = len(poly)
+    if n < 2:
+        return float("inf")
+    best = float("inf")
+    for i in range(n):
+        x1, y1 = float(poly[i][0]), float(poly[i][1])
+        x2, y2 = float(poly[(i + 1) % n][0]), float(poly[(i + 1) % n][1])
+        if i == n - 1 and math.hypot(x1 - x2, y1 - y2) < 1e-6:
+            continue
+        d = _point_to_segment_dist(px, py, x1, y1, x2, y2)
+        if d < best:
+            best = d
+    return best
 
 
 def run_pcb_dfm_audit(project: ProjectModel) -> PcbDfmSummary:
     """运行 5 项嘉立创 PCB 物理工艺（DFM）硬性检查并返回量化报告。"""
     bounds = extract_board_bounds(project)
-    width_mm = round(max(0.0, float(bounds["width"]) * 0.0254), 2)
-    height_mm = round(max(0.0, float(bounds["height"]) * 0.0254), 2)
+    has_pcb_file = bool(project.pcb_files)
+    has_outline = bool(bounds.get("has_board_outline", False))
+    width_mm = round(max(0.0, float(bounds["width"]) * 0.0254), 2) if has_outline else 0.0
+    height_mm = round(max(0.0, float(bounds["height"]) * 0.0254), 2) if has_outline else 0.0
     layers_count = _infer_copper_layers_count(project)
     findings: list[PcbDfmFinding] = []
 
     # DFM-01: 板框尺寸与免费打样资格（嘉立创 100x100 mm 红线）
-    if width_mm < 5.0 or height_mm < 5.0:
+    if not has_pcb_file and not has_outline and not project.pcb_components and not project.pcb_tracks:
+        free_ok = False
+        findings.append(
+            PcbDfmFinding(
+                rule_id="DFM-01",
+                severity="HIGH",
+                category="机械板框",
+                title="缺失 PCB 文件或有效板框（无法判定可打样尺寸）",
+                detail="当前工程未检出 `.epcb2` 或 layer 11 板框记录（纯原理图或空 PCB），不可判定为符合免费打样尺寸。",
+                suggestion="请先同步原理图至 PCB 并绘制闭合的 BoardOutline（layer 11）后重跑 DFM 体检。",
+            )
+        )
+    elif not has_outline:
+        free_ok = False
+        findings.append(
+            PcbDfmFinding(
+                rule_id="DFM-01",
+                severity="HIGH",
+                category="机械板框",
+                title="板框轮廓缺失（未检测到 layer 11 BOARD_OUTLINE）",
+                detail="PCB 中未解析到合法的矩形/多边形/圆形板框轮廓，无法确认真实成品尺寸与免费打样资格。",
+                suggestion="请在 PCB 板框层（layer 11）补齐闭合外框轮廓。",
+            )
+        )
+    elif width_mm < 5.0 or height_mm < 5.0:
         free_ok = False
         findings.append(
             PcbDfmFinding(
@@ -233,10 +333,10 @@ def run_pcb_dfm_audit(project: ProjectModel) -> PcbDfmSummary:
                 )
             )
 
-    # DFM-03: 过孔钻孔与孔环（Annular Ring）
+    # DFM-03: 过孔钻孔与孔环（Annular Ring，包含 via_diameter<=0 的破盘异常过孔）
     valid_vias = [v for v in project.pcb_vias if v.hole_diameter > 0]
     min_via_drill_mil: float | None = round(min(v.hole_diameter for v in valid_vias), 2) if valid_vias else None
-    rings = [(v.via_diameter - v.hole_diameter) / 2.0 for v in valid_vias if v.via_diameter > 0]
+    rings = [(v.via_diameter - v.hole_diameter) / 2.0 for v in valid_vias]
     min_ring_mil: float | None = round(min(rings), 2) if rings else None
     if not valid_vias:
         findings.append(
@@ -285,26 +385,75 @@ def run_pcb_dfm_audit(project: ProjectModel) -> PcbDfmSummary:
                 )
             )
 
-    # DFM-04: 非接口器件距板边安全距离（< 1.0 mm 触发防崩裂提醒）
+    # DFM-04: 非接口器件板外越界与距板边安全距离（< 1.0 mm 触发防崩裂提醒，支持多边形/圆形板框）
     x_min, x_max = float(bounds["x_min"]), float(bounds["x_max"])
     y_min, y_max = float(bounds["y_min"]), float(bounds["y_max"])
+    outline_polys: list[list[list[float]]] = list(bounds.get("polygons") or [])
+    outline_circles: list[list[float]] = list(bounds.get("circles") or [])
+    outline_rects: list[dict[str, float]] = list(bounds.get("rects") or [])
     near_edge_des: list[str] = []
+    outside_des: list[str] = []
     min_non_exempt_edge_mm: float | None = None
-    for comp in project.pcb_components:
-        des = (comp.designator or "").strip()
-        if not des or _HEX_ID_RE.match(des) or _EDGE_EXEMPT_PREFIX_RE.match(des):
-            continue
-        if not (x_min <= comp.x <= x_max and y_min <= comp.y <= y_max):
-            continue
-        edge_mil = min(comp.x - x_min, x_max - comp.x, comp.y - y_min, y_max - comp.y)
-        edge_mm = edge_mil * 0.0254
-        if min_non_exempt_edge_mm is None or edge_mm < min_non_exempt_edge_mm:
-            min_non_exempt_edge_mm = edge_mm
-        if edge_mm < 1.0:
-            near_edge_des.append(des)
 
+    if has_outline:
+        for comp in project.pcb_components:
+            des = (comp.designator or "").strip()
+            if not des or _HEX_ID_RE.match(des) or _EDGE_EXEMPT_PREFIX_RE.match(des):
+                continue
+
+            # 判定器件是否在任意有效板框轮廓内部并计算真实最近板边距
+            inside_any = False
+            edge_mil = float("inf")
+            if outline_polys:
+                for poly in outline_polys:
+                    d_poly = _point_to_polygon_edge_dist(comp.x, comp.y, poly)
+                    if d_poly < edge_mil:
+                        edge_mil = d_poly
+                    if _point_in_polygon(comp.x, comp.y, poly):
+                        inside_any = True
+            if outline_circles:
+                for cx, cy, cr in outline_circles:
+                    dist_c = math.hypot(comp.x - float(cx), comp.y - float(cy))
+                    d_circ = abs(float(cr) - dist_c)
+                    if d_circ < edge_mil:
+                        edge_mil = d_circ
+                    if dist_c <= float(cr) + 1e-6:
+                        inside_any = True
+            if outline_rects and not outline_polys:
+                for r in outline_rects:
+                    if r["x_min"] <= comp.x <= r["x_max"] and r["y_min"] <= comp.y <= r["y_max"]:
+                        inside_any = True
+                        d_rect = min(comp.x - r["x_min"], r["x_max"] - comp.x, comp.y - r["y_min"], r["y_max"] - comp.y)
+                        if d_rect < edge_mil:
+                            edge_mil = d_rect
+
+            if not inside_any:
+                outside_des.append(des)
+                continue
+
+            edge_mm = edge_mil * 0.0254
+            if min_non_exempt_edge_mm is None or edge_mm < min_non_exempt_edge_mm:
+                min_non_exempt_edge_mm = edge_mm
+            if edge_mm < 1.0:
+                near_edge_des.append(des)
+
+    outside_des = sorted(set(outside_des))
     near_edge_des = sorted(set(near_edge_des))
-    if near_edge_des:
+    if outside_des:
+        all_bad = sorted(set(outside_des) | set(near_edge_des))
+        extra_note = f"；另有 {len(near_edge_des)} 颗距板边 < 1.0 mm" if near_edge_des else ""
+        findings.append(
+            PcbDfmFinding(
+                rule_id="DFM-04",
+                severity="HIGH",
+                category="板边装配",
+                title=f"发现 {len(outside_des)} 颗非接插件器件位于板框轮廓之外",
+                detail=f"器件 {', '.join(outside_des[:10])} 中心坐标落在板框轮廓外{extra_note}，无法正常贴片/成形加工。",
+                suggestion="请将板外器件移回有效板框内部，并保留 >= 1.0 mm 板边安全距离。",
+                designators=all_bad[:16],
+            )
+        )
+    elif near_edge_des:
         findings.append(
             PcbDfmFinding(
                 rule_id="DFM-04",
@@ -322,8 +471,12 @@ def run_pcb_dfm_audit(project: ProjectModel) -> PcbDfmSummary:
                 rule_id="DFM-04",
                 severity="PASS",
                 category="板边装配",
-                title="非接口器件板边安全距离通过",
-                detail="所有非接口/开关类器件均位于板边 >= 1.0 mm 安全装配区内（已豁免连接器与开关）。",
+                title="非接口器件板边安全距离通过" if has_outline else "非接口器件板边安全距离检查（无有效板框，跳过）",
+                detail=(
+                    "所有非接口/开关类器件均位于板边 >= 1.0 mm 安全装配区内（已豁免连接器与开关）。"
+                    if has_outline
+                    else "当前工程缺失有效板框轮廓，待补充板框后复核器件边距。"
+                ),
             )
         )
 
@@ -429,13 +582,159 @@ def _segment_to_segment_dist(
     )
 
 
+def _point_to_aabb_dist(px: float, py: float, hw: float, hh: float) -> float:
+    """计算局部坐标点 (px, py) 到中心在原点的轴对齐矩形 [-hw, hw] x [-hh, hh] 的最短欧氏距离。"""
+    dx = max(abs(px) - hw, 0.0)
+    dy = max(abs(py) - hh, 0.0)
+    return math.hypot(dx, dy)
+
+
+def _segment_to_aabb_dist(
+    ax: float, ay: float, bx: float, by: float, hw: float, hh: float
+) -> float:
+    """计算局部线段 AB 到轴对齐矩形 [-hw, hw] x [-hh, hh] 的精确 2D 最短欧氏距离。"""
+    if (abs(ax) <= hw and abs(ay) <= hh) or (abs(bx) <= hw and abs(by) <= hh):
+        return 0.0
+    # 线段与矩形四条边界的最小距离（若相交则距离为 0）
+    edges = (
+        (-hw, -hh, hw, -hh),
+        (hw, -hh, hw, hh),
+        (hw, hh, -hw, hh),
+        (-hw, hh, -hw, -hh),
+    )
+    best = min(_point_to_aabb_dist(ax, ay, hw, hh), _point_to_aabb_dist(bx, by, hw, hh))
+    for ex1, ey1, ex2, ey2 in edges:
+        d = _segment_to_segment_dist(ax, ay, bx, by, ex1, ey1, ex2, ey2)
+        if d < best:
+            best = d
+            if best <= 1e-9:
+                return 0.0
+    return best
+
+
+def _segment_to_polygon_dist(
+    ax: float,
+    ay: float,
+    bx: float,
+    by: float,
+    poly: list[list[float]],
+) -> float:
+    """计算世界坐标系线段 AB 到闭合多边形（如异形 POLYGON 焊盘）的最短欧氏距离。"""
+    if _point_in_polygon(ax, ay, poly) or _point_in_polygon(bx, by, poly):
+        return 0.0
+    n = len(poly)
+    if n < 2:
+        return float("inf")
+    best = float("inf")
+    for i in range(n):
+        x1, y1 = float(poly[i][0]), float(poly[i][1])
+        x2, y2 = float(poly[(i + 1) % n][0]), float(poly[(i + 1) % n][1])
+        if i == n - 1 and math.hypot(x1 - x2, y1 - y2) < 1e-6:
+            continue
+        d = _segment_to_segment_dist(ax, ay, bx, by, x1, y1, x2, y2)
+        if d < best:
+            best = d
+            if best <= 1e-9:
+                return 0.0
+    return best
+
+
+def _extract_world_smd_and_th_pads(project: ProjectModel) -> list[dict[str, Any]]:
+    """提取工程内全部 PCB 焊盘（含未连网 NC 焊盘、底层 Y 镜像及 POLYGON 实边顶点）世界坐标与所在铜层。"""
+    try:
+        from eprj3_eco_pilot.web.pcb_geometry import extract_pcb_render_data
+
+        rd = extract_pcb_render_data(project)
+    except Exception:
+        return []
+
+    fps = rd.get("footprints") or {}
+    fp_map = rd.get("component_fp_uuids") or {}
+    if not fps or not fp_map:
+        return []
+
+    pad_net_lookup: dict[tuple[str, str], str] = {}
+    for pn in project.pad_nets:
+        if pn.designator and pn.net_name:
+            pad_net_lookup[(pn.designator.strip().upper(), str(pn.pad_num).strip())] = pn.net_name.strip()
+
+    out_pads: list[dict[str, Any]] = []
+    for comp in project.pcb_components:
+        des = (comp.designator or "").strip()
+        if not des:
+            continue
+        fp = fps.get(fp_map.get(des, ""))
+        if not fp:
+            continue
+        rad_c = math.radians(comp.angle or 0.0)
+        cos_c = math.cos(rad_c)
+        sin_c = math.sin(rad_c)
+        is_bot = int(comp.layer_id) == 2
+
+        for pad in fp.get("pads") or []:
+            pnum = str(pad.get("num") or "").strip()
+            net_name = pad_net_lookup.get((des.upper(), pnum), "")
+            cx = float(pad.get("cx") or 0.0)
+            cy = float(pad.get("cy") or 0.0)
+            # EasyEDA Pro 底层元件 (layerId=2) 遵循 M2 变换：局部 Y 镜像后按 +comp.angle 旋转
+            ly = -cy if is_bot else cy
+            wx = comp.x + cx * cos_c - ly * sin_c
+            wy = comp.y + cx * sin_c + ly * cos_c
+            w = max(float(pad.get("w") or 0.0), 1.0)
+            h = max(float(pad.get("h") or 0.0), 1.0)
+            pad_layer = int(pad.get("layer") or 1)
+            is_th = bool(pad.get("hole")) or pad_layer == 12
+            if is_th:
+                eff_layer = 0  # 通孔焊盘跨所有铜层
+            elif is_bot:
+                eff_layer = 2 if pad_layer == 1 else (1 if pad_layer == 2 else pad_layer)
+            else:
+                eff_layer = pad_layer
+
+            pad_angle = float(pad.get("angle") or 0.0)
+            theta_rad = math.radians((comp.angle or 0.0) + (-pad_angle if is_bot else pad_angle))
+
+            world_poly: list[list[float]] | None = None
+            bound_radius = math.hypot(w / 2.0, h / 2.0)
+            raw_poly = pad.get("poly")
+            if isinstance(raw_poly, list) and len(raw_poly) >= 3:
+                world_poly = []
+                for pt in raw_poly:
+                    px, py = float(pt[0]), float(pt[1])
+                    ply = -py if is_bot else py
+                    wpx = comp.x + px * cos_c - ply * sin_c
+                    wpy = comp.y + px * sin_c + ply * cos_c
+                    world_poly.append([wpx, wpy])
+                wx = sum(p[0] for p in world_poly) / len(world_poly)
+                wy = sum(p[1] for p in world_poly) / len(world_poly)
+                bound_radius = max(math.hypot(p[0] - wx, p[1] - wy) for p in world_poly)
+
+            out_pads.append(
+                {
+                    "designator": des,
+                    "pad_num": pnum,
+                    "net_name": net_name or "UNNETTED",
+                    "net_upper": net_name.upper(),
+                    "layer_id": eff_layer,
+                    "wx": wx,
+                    "wy": wy,
+                    "hw": w / 2.0,
+                    "hh": h / 2.0,
+                    "bound_r": bound_radius,
+                    "theta_rad": theta_rad,
+                    "world_poly": world_poly,
+                }
+            )
+    return out_pads
+
+
 def verify_track_widening_clearance(
     before: ProjectModel,
     after: ProjectModel,
     min_clearance_mil: float | None = None,
     max_safe_width_mil: float = 35.0,
 ) -> tuple[bool, str]:
-    """对所有被加粗的 PCB 铜皮线段做同层异网走线与过孔二维欧氏边缘净距 DRC 校验。"""
+    """对所有被加粗的 PCB 铜皮线段做同层异网（含无网）走线、过孔与 SMD/通孔/异形焊盘二维净距 DRC 校验。"""
     before_by_id = {t.record_id: t for t in before.pcb_tracks if t.record_id}
     modified_tracks = [
         t
@@ -447,6 +746,8 @@ def verify_track_widening_clearance(
 
     layers_cnt = _infer_copper_layers_count(after)
     req_clr = min_clearance_mil if min_clearance_mil is not None else (3.5 if layers_cnt >= 4 else 5.0)
+    # 嘉立创 2 层板细间距 IC/Type-C 焊盘扇出极限安全净距为 4.0 mil (0.10mm)，4 层板 3.5 mil
+    pad_clr = min_clearance_mil if min_clearance_mil is not None else (3.5 if layers_cnt >= 4 else 4.0)
 
     for mt in modified_tracks:
         if mt.width > max_safe_width_mil:
@@ -455,42 +756,128 @@ def verify_track_widening_clearance(
                 f"网络 {mt.net_name} 目标线宽 {mt.width:.2f} mil 超出单线自动加粗安全上限 ({max_safe_width_mil:.1f} mil)",
             )
 
-    min_edge_gap = float("inf")
-    worst_pair = ("", "")
+    # 按板层分桶并预计算包围盒，用于精确 Branch-and-Bound AABB 粗筛加速大工程校验
+    tracks_by_layer: dict[int, list[tuple[Any, str, float, float, float, float, float]]] = {}
+    for ot in after.pcb_tracks:
+        half_w = ot.width / 2.0
+        tracks_by_layer.setdefault(ot.layer_id, []).append(
+            (
+                ot,
+                ot.net_name.strip().upper(),
+                min(ot.start_x, ot.end_x) - half_w,
+                max(ot.start_x, ot.end_x) + half_w,
+                min(ot.start_y, ot.end_y) - half_w,
+                max(ot.start_y, ot.end_y) + half_w,
+                half_w,
+            )
+        )
+
+    vias_pre = [
+        (v, v.net_name.strip().upper(), v.center_x, v.center_y, v.via_diameter / 2.0)
+        for v in after.pcb_vias
+    ]
+
+    world_pads = _extract_world_smd_and_th_pads(after)
+    min_track_via_gap = float("inf")
+    worst_track_via_pair = ("", "")
+    min_pad_gap = float("inf")
+    worst_pad_pair = ("", "")
+
     for mt in modified_tracks:
         m_net = mt.net_name.strip().upper()
-        for ot in after.pcb_tracks:
-            if ot.layer_id != mt.layer_id or not ot.net_name:
+        mt_hw = mt.width / 2.0
+        mt_min_x = min(mt.start_x, mt.end_x) - mt_hw
+        mt_max_x = max(mt.start_x, mt.end_x) + mt_hw
+        mt_min_y = min(mt.start_y, mt.end_y) - mt_hw
+        mt_max_y = max(mt.start_y, mt.end_y) + mt_hw
+
+        for ot, o_net, o_min_x, o_max_x, o_min_y, o_max_y, o_hw in tracks_by_layer.get(mt.layer_id, ()):
+            if ot.record_id == mt.record_id:
                 continue
-            if ot.net_name.strip().upper() == m_net:
+            if o_net and o_net == m_net:
                 continue
+            # Branch-and-Bound AABB 粗筛：AABB 间距 >= 当前已知最小净距时必然不可能刷新最小值
+            if min_track_via_gap < float("inf"):
+                dx_box = max(o_min_x - mt_max_x, mt_min_x - o_max_x, 0.0)
+                if dx_box >= min_track_via_gap:
+                    continue
+                dy_box = max(o_min_y - mt_max_y, mt_min_y - o_max_y, 0.0)
+                if dy_box >= min_track_via_gap:
+                    continue
             center_d = _segment_to_segment_dist(
                 mt.start_x, mt.start_y, mt.end_x, mt.end_y,
                 ot.start_x, ot.start_y, ot.end_x, ot.end_y,
             )
-            gap = center_d - (mt.width + ot.width) / 2.0
-            if gap < min_edge_gap:
-                min_edge_gap = gap
-                worst_pair = (mt.net_name, ot.net_name)
+            gap = center_d - (mt_hw + o_hw)
+            if gap < min_track_via_gap:
+                min_track_via_gap = gap
+                worst_track_via_pair = (mt.net_name, ot.net_name or "UNNETTED")
 
-        for v in after.pcb_vias:
-            if not v.net_name or v.net_name.strip().upper() == m_net:
+        for v, v_net, vx, vy, v_rad in vias_pre:
+            if v_net and v_net == m_net:
                 continue
-            center_d = _point_to_segment_dist(v.center_x, v.center_y, mt.start_x, mt.start_y, mt.end_x, mt.end_y)
-            gap = center_d - (mt.width + v.via_diameter) / 2.0
-            if gap < min_edge_gap:
-                min_edge_gap = gap
-                worst_pair = (mt.net_name, f"VIA:{v.net_name}")
+            if min_track_via_gap < float("inf"):
+                dx_v = max(vx - v_rad - mt_max_x, mt_min_x - (vx + v_rad), 0.0)
+                if dx_v >= min_track_via_gap:
+                    continue
+                dy_v = max(vy - v_rad - mt_max_y, mt_min_y - (vy + v_rad), 0.0)
+                if dy_v >= min_track_via_gap:
+                    continue
+            center_d = _point_to_segment_dist(vx, vy, mt.start_x, mt.start_y, mt.end_x, mt.end_y)
+            gap = center_d - (mt_hw + v_rad)
+            if gap < min_track_via_gap:
+                min_track_via_gap = gap
+                worst_track_via_pair = (mt.net_name, f"VIA:{v.net_name or 'UNNETTED'}")
 
-    if min_edge_gap == float("inf"):
-        return True, f"已校验 {len(modified_tracks)} 段加粗铜皮（无相邻异网冲突）"
+        # 同层异网（含未连网 NC）SMD/异形多边形焊盘及多层通孔焊盘精确边缘净距校验
+        for pd in world_pads:
+            if pd["net_upper"] and pd["net_upper"] == m_net:
+                continue
+            if pd["layer_id"] != 0 and pd["layer_id"] != mt.layer_id:
+                continue
+            bound_r = pd["bound_r"] + max(pad_clr + 5.0, min_pad_gap if min_pad_gap < 50.0 else 0.0)
+            if (
+                pd["wx"] + bound_r < mt_min_x
+                or pd["wx"] - bound_r > mt_max_x
+                or pd["wy"] + bound_r < mt_min_y
+                or pd["wy"] - bound_r > mt_max_y
+            ):
+                continue
+            if pd.get("world_poly"):
+                dist_to_pad = _segment_to_polygon_dist(
+                    mt.start_x, mt.start_y, mt.end_x, mt.end_y, pd["world_poly"]
+                )
+            else:
+                cos_t = math.cos(-pd["theta_rad"])
+                sin_t = math.sin(-pd["theta_rad"])
+                dax, day = mt.start_x - pd["wx"], mt.start_y - pd["wy"]
+                dbx, dby = mt.end_x - pd["wx"], mt.end_y - pd["wy"]
+                ax_loc = dax * cos_t - day * sin_t
+                ay_loc = dax * sin_t + day * cos_t
+                bx_loc = dbx * cos_t - dby * sin_t
+                by_loc = dbx * sin_t + dby * cos_t
+                dist_to_pad = _segment_to_aabb_dist(ax_loc, ay_loc, bx_loc, by_loc, pd["hw"], pd["hh"])
+            gap = dist_to_pad - mt_hw
+            if gap < min_pad_gap:
+                min_pad_gap = gap
+                worst_pad_pair = (mt.net_name, f"PAD:{pd['designator']}.{pd['pad_num']}({pd['net_name']})")
 
-    if min_edge_gap < req_clr:
+    if min_track_via_gap < req_clr:
         return (
             False,
-            f"铜皮间距违例（短路/精密风险）：{worst_pair[0]} 加粗后距异网 {worst_pair[1]} 最小边缘净距仅 {min_edge_gap:.2f} mil（低于安全红线 {req_clr:.1f} mil）",
+            f"铜皮间距违例（短路/精密风险）：{worst_track_via_pair[0]} 加粗后距异网 {worst_track_via_pair[1]} 最小边缘净距仅 {min_track_via_gap:.2f} mil（低于安全红线 {req_clr:.1f} mil）",
         )
-    return (
-        True,
-        f"已通过二维铜皮净距校验：共加粗 {len(modified_tracks)} 段，距异网最小边缘净距 {min_edge_gap:.2f} mil（>= {req_clr:.1f} mil 安全红线）。",
-    )
+    if min_pad_gap < pad_clr:
+        return (
+            False,
+            f"焊盘间距违例（短路/连锡风险）：{worst_pad_pair[0]} 加粗后距异网 {worst_pad_pair[1]} 最小边缘净距仅 {min_pad_gap:.2f} mil（低于焊盘安全红线 {pad_clr:.1f} mil）",
+        )
+    if min_track_via_gap == float("inf") and min_pad_gap == float("inf"):
+        return True, f"已校验 {len(modified_tracks)} 段加粗铜皮（无相邻异网走线/过孔/焊盘冲突）"
+
+    summary_parts = [f"共加粗 {len(modified_tracks)} 段"]
+    if min_track_via_gap < float("inf"):
+        summary_parts.append(f"距异网走线/过孔最小净距 {min_track_via_gap:.2f} mil（>= {req_clr:.1f} mil）")
+    if min_pad_gap < float("inf"):
+        summary_parts.append(f"距异网焊盘最小净距 {min_pad_gap:.2f} mil（>= {pad_clr:.1f} mil）")
+    return True, "已通过二维铜皮/过孔/焊盘净距校验：" + "，".join(summary_parts) + "。"

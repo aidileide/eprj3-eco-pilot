@@ -136,6 +136,7 @@ class ConstraintLock(BaseModel):
     lock_board_outline: bool = True
     locked_designators: list[str] = Field(default_factory=list)
     tolerance_mil: float = 0.001
+    tolerance_deg: float = 0.01
     lock_copper_for_unlocked_nets: bool = False
 
 

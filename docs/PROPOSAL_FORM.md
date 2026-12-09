@@ -1,4 +1,4 @@
-# 嘉立创EDA「AI驱动硬件开发工具生态热身赛」两阶段报名与作品提交指南（v2.6 终稿对齐版）
+# 嘉立创EDA「AI驱动硬件开发工具生态热身赛」两阶段报名与作品提交指南（v2.7 终稿对齐版）
 
 > 本文件严格对齐官方活动页（<https://oshwhub.com/activities/ai-hardware-tool-ecosystem>）表单源码校验规则编写。当前参赛需先后经历**「报名立项」**与**「提交作品」**两个表单阶段（截止时间均为 **`2027-02-12`**）。
 
@@ -50,7 +50,7 @@
 1. **开发与 Commit 纪律（第 3 步「项目开发」）**：
    - 审核状态变为通过后，持续在本仓库 `https://github.com/aidileide/eprj3-eco-pilot`（Public）保持真实、连续的 Commit / PR 开发记录。
    - 若补齐了各家大模型 API Key 或本地 Ollama，运行 `uv run python eval/run_benchmark.py --providers auto` 刷新 `eval/benchmark_report.md` 写入真实通过记录。
-   - 录制一段功能演示视频（不限平台，B站 / 小红书 / 抖音均可，评审期公开可见），完整展示痛点场景、真实输入操作（Web Studio v2.5 + 桌面端 `lceda-pro` 实时 DRC 闭环）、Case 5 大模型跨网表公式计算改版、Case 2 越界自动回滚异常处理及多模型横评战绩。
+   - 录制一段功能演示视频（不限平台，B站 / 小红书 / 抖音均可，评审期公开可见），完整展示痛点场景、真实输入操作（Web Studio v2.7 + 桌面端 `lceda-pro` 实时 DRC 闭环）、Case 5 大模型跨网表公式计算改版、Case 2 越界自动回滚异常处理及多模型横评战绩。
 2. **正式提交入口与 4 项必填材料（第 4 步「提交作品」，`2027-02-12` 前）**：
    - 登录同一个活动页：<https://oshwhub.com/activities/ai-hardware-tool-ecosystem>，立项通过后右上/主按钮会自动变为 **「提交作品」**（支持先 **「保存草稿」**）。
    - 需填写与勾选以下内容：
@@ -62,16 +62,16 @@
 ### 可直接复制填入【提交作品】表单的「目标完成情况简述」草稿
 
 ```markdown
-一、立项目标 100% 达成并全面进化至 v2.6
-1. 深度接入 .eprj3、lceda-pro CLI 与立创全库：无损解析多板/多页/CRLF 工程，构建「桌面端实时库 + 52 项标准 E24 库 + 立创商城公开 API 全库核验」三级防误杀验证链，联动桌面嘉立创EDA专业版（v4.1.123）跑通双层 format validate 与 SCH_Drc / importChanges / PCB_Drc 闭环。
-2. 真 AI Agent 自主探索 + 版图级 DFM 加粗闭环：首轮剥离标准答案，驱动大模型多轮调用 5 大硬件工具查引脚网表与算芯片公式；新增受控 PCB 细电源线自动加粗动作与本地二维欧氏铜皮净距 DRC 校验（官方 RA6E2 板 +5V 加粗 21 段至 12 mil、净距 9.40 mil，DFM 分从 95 升至 100/100；超限短路或错封装/假料号立即触发全目录 SHA-256 100% 字节级回滚与反思重试）。
+一、立项目标 100% 达成并全面进化至 v2.7
+1. 深度接入 .eprj3、lceda-pro CLI 与立创全库：无损解析多板/多页/CRLF 工程，构建「桌面端实时库 + 52 项标准 E24 库 + 立创商城公开 API 全库核验」三级防误杀验证链（断网仅豁免原 BOM 既有料号），并引入 strict=0 短路与 SHA-256 增量 format validate，联动桌面嘉立创EDA专业版（v4.1.123）跑通 SCH_Drc / importChanges / PCB_Drc 闭环。
+2. 真 AI Agent 自主探索 + 版图级铜皮/焊盘净距 DFM 闭环：首轮剥离标准答案，驱动大模型多轮调用 5 大硬件工具查引脚网表与算芯片公式；支持受控 PCB 细电源线加粗与走线/过孔/同层异网 SMD 焊盘二维 OBB 欧氏净距 DRC（官方 RA6E2 板 +5V 加粗 21 段至 12 mil、DFM 从 95 升至 100/100），并对全封装族跨类替换（如 0603→SOT-223）、不存在位号/网络及超限短路触发全目录 SHA-256 100% 字节级回滚与反思重试。
 3. 6 大标准用例实证（5 块独立真板 + 1 项跨网表公式计算挑战）：
    - Case 0 (BREATH-555)：健康分 27->100，消除 3 项致命逻辑雷，省 SMT 费 ¥80，实机 SCH_Drc=0 / PCB_Drc=0；
    - Case 1 (官方立创·地奇星 RA6E2)：平替 4 组 0402 扩展库阻容（省 ¥80）并支持 +5V 铜皮加粗至 DFM 100 分，35/35 零漂移；
    - Case 2 (官方 eprj3-example)：拦截 L1 +45 mil 与缩框 -120 mil，全工程 8 文件 SHA-256 100% 字节级复原；
    - Case 3 (官方 KiCad 迁移工程) & Case 4 (官方 294 器件 4 层矩阵胸牌)：多板隔离审计、5 项 PCB DFM 体检与供应链盘点全通；
    - Case 5 (真 Agent 专属开放语义改版)：仅给芯片 U1/U3 锚点，纯规则引擎止步于 RULE_LIMIT (5/6)，而 4 家外部大模型均自主调用 6~7 次工具追出 PROG/RAMP 网络上的 R3/C5，按 TP4056 与 TLC555 公式精准换为 0603 4.7kΩ (C23162, ~255mA) 与 10uF (C19702, ~1.39s)，达成 6/6 满分。
-4. 生态开放与一键复现：内置 Web Studio v2.6（双视口基线对比、点击网络高亮铜皮、交互式 AI 电路顾问问答、内嵌 ECO 变更单 HTML 报告导出）、9 工具标准 stdio MCP Server（免 API 挂载至 DeepSeek Harness / Claude Code / Antigravity）及 41 项自动化测试与 GitHub Actions CI。
+4. 生态开放与一键复现：内置 Web Studio v2.7（全视口基线对比、底层 Y 镜像渲染、窄屏零溢出、5 工具交互式 AI 电路顾问问答、CLI/MCP/Web 三端防跨板污染自动内嵌 ECO 变更单 HTML 报告导出）、9 工具标准 stdio MCP Server（免 API 挂载至 DeepSeek Harness / Claude Code / Antigravity）及 89 项自动化测试与 GitHub Actions CI。
 
 二、已实测通过的 4 家外部大模型厂商（附 eval/benchmark_report.md 可复现记录）
 1. DeepSeek (deepseek-chat)：6/6 PASSED，自主工具调用 15 次，平均耗时 39.9s

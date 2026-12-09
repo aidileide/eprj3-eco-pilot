@@ -101,6 +101,7 @@ class EcoPlan(BaseModel):
     actions: list[EcoAction] = Field(default_factory=list)
     lcsc_verifications: list[LcscVerification] = Field(default_factory=list)
     risk_notes: list[str] = Field(default_factory=list)
+    validation_errors: list[str] = Field(default_factory=list)
     reasoning_summary: str = ""
     tool_calls_trace: list[dict[str, Any]] = Field(default_factory=list)
     llm_record: ProviderRunRecord | None = None
@@ -116,6 +117,7 @@ class ClientVerifyResult(BaseModel):
     format_before_lenient_errors: int = 0
     format_after_lenient_errors: int = 0
     format_after_lenient_passed: bool = True
+    format_baseline_checked: bool = True
     sch_drc_passed: bool | None = None
     sch_drc_count: int | None = None
     sch_netlist_parts: int | None = None
@@ -124,6 +126,7 @@ class ClientVerifyResult(BaseModel):
     pcb_drc_count: int | None = None
     pcb_stats: dict[str, int] = Field(default_factory=dict)
     window_kept_open: bool = False
+    execution_errors: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
 
 

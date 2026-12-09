@@ -36,13 +36,36 @@ def _parse_json_dict(raw: str | None) -> dict[str, Any]:
         return {}
 
 
-def parse_record_line(line: str) -> Eprj3Record:
-    """按首个 `||` 切分单行容器记录，禁止全文 split('||') 破坏字符串载荷。"""
-    if "||" not in line:
-        raise ValueError(f"非法容器记录行（缺少 || 分隔符）: {line[:80]}")
+def _float_or(val: Any, default: float = 0.0) -> float:
+    """将可能为 None/字符串 的 JSON 数值安全转为 float。"""
+    if val is None or val == "":
+        return default
+    return float(val)
 
-    head_str, rest = line.split("||", 1)
-    head = json.loads(head_str)
+
+def _int_or(val: Any, default: int = 0) -> int:
+    """将可能为 None/字符串 的 JSON 数值安全转为 int。"""
+    if val is None or val == "":
+        return default
+    return int(val)
+
+
+def parse_record_line(line: str) -> Eprj3Record:
+    """使用 JSONDecoder.raw_decode 定位头部结束位置，彻底免疫 head/body 字符串内含 `||` 字符。"""
+    clean = line.lstrip("\ufeff")
+    stripped_start = len(clean) - len(clean.lstrip())
+    decoder = json.JSONDecoder()
+    try:
+        head, end_idx = decoder.raw_decode(clean, stripped_start)
+    except json.JSONDecodeError as exc:
+        if "||" not in clean:
+            raise ValueError(f"非法容器记录行（缺少 || 分隔符）: {line[:80]}") from exc
+        raise
+
+    if not isinstance(head, dict) or clean[end_idx : end_idx + 2] != "||":
+        raise ValueError(f"非法容器记录行（缺少 || 分隔符或头结构非法）: {line[:80]}")
+
+    rest = clean[end_idx + 2 :]
     has_trailing_pipe = rest.endswith("|")
     body_str = rest[:-1] if has_trailing_pipe else rest
 
@@ -81,8 +104,8 @@ def serialize_record(record: Eprj3Record) -> str:
 
 
 def parse_container_file(path: Path) -> list[Eprj3Document]:
-    """解析 `.esch2` / `.epcb2` / `.epan2` 容器文件中的所有文档段（兼容 CRLF 与 LF）。"""
-    raw_text = path.read_bytes().decode("utf-8")
+    """解析 `.esch2` / `.epcb2` / `.epan2` 容器文件中的所有文档段（兼容 UTF-8 BOM、CRLF 与 LF）。"""
+    raw_text = path.read_bytes().decode("utf-8-sig")
     lines = [line.rstrip("\r") for line in raw_text.split("\n")]
     if lines and lines[-1] == "":
         lines = lines[:-1]
@@ -179,6 +202,8 @@ def _extract_sch_data(
     nets: set[str] = set()
 
     for rec in main_doc.records:
+        if rec.body_is_empty:
+            continue
         if rec.type == "COMPONENT" and rec.id:
             comp_attrs = attrs_by_parent.get(rec.id, {})
             body = rec.body
@@ -255,9 +280,9 @@ def _extract_sch_data(
                         if sym_uuid_rec and sym_uuid_rec.body.get("value")
                         else None
                     ),
-                    x=float(body.get("x", 0.0)),
-                    y=float(body.get("y", 0.0)),
-                    rotation=float(body.get("rotation", 0.0)),
+                    x=_float_or(body.get("x"), 0.0),
+                    y=_float_or(body.get("y"), 0.0),
+                    rotation=_float_or(body.get("rotation"), 0.0),
                     is_power_or_port=is_power_or_port,
                     global_net_name=global_net_name,
                     sheet_file=esch_path.name,
@@ -314,19 +339,32 @@ def _select_primary_board_files(
     root: Path,
     index_data: dict[str, Any] | None = None,
 ) -> tuple[list[Path], list[Path]]:
-    """从单板或多板 `.eprj3` 工程中筛选主原理图集与主 PCB 文件（过滤仿真页与空/备份副本）。"""
+    """从单板或多板 `.eprj3` 工程中筛选同属主板的主原理图集与主 PCB 文件（过滤仿真页与空/备份副本）。"""
     resolved_root = root.resolve()
     if index_data is None:
         idx_files = sorted(resolved_root.glob("*.eprj3"))
         if idx_files:
             try:
-                index_data = json.loads(idx_files[0].read_text(encoding="utf-8"))
+                index_data = json.loads(idx_files[0].read_text(encoding="utf-8-sig"))
             except Exception:
                 index_data = {}
         else:
             index_data = {}
 
-    raw_sch = sorted(resolved_root.rglob("*.esch2"))
+    raw_pcb = sorted(
+        p for p in resolved_root.rglob("*.epcb2")
+        if ".eco_snapshots" not in p.relative_to(resolved_root).parts
+    )
+    if len(raw_pcb) <= 1:
+        selected_pcb = raw_pcb
+    else:
+        best_pcb = max(raw_pcb, key=_rank_pcb_file)
+        selected_pcb = [best_pcb]
+
+    raw_sch = sorted(
+        p for p in resolved_root.rglob("*.esch2")
+        if ".eco_snapshots" not in p.relative_to(resolved_root).parts
+    )
     non_sim_sch = [p for p in raw_sch if not _is_simulation_esch(resolved_root, p)]
     candidate_sch = non_sim_sch or raw_sch
 
@@ -336,6 +374,27 @@ def _select_primary_board_files(
         boards = profile.get("boards")
         schematics = profile.get("schematics")
         if isinstance(boards, dict) and len(boards) > 1 and isinstance(schematics, dict):
+            # 1) 优先从 profile.pcbs 反查胜出主 PCB 归属的 board UUID
+            pcb_board_uuid = ""
+            best_pcb_des: set[str] = set()
+            if selected_pcb:
+                best_pf = selected_pcb[0]
+                pcbs_meta = profile.get("pcbs")
+                if isinstance(pcbs_meta, dict):
+                    for p_entry in pcbs_meta.values():
+                        if not isinstance(p_entry, dict):
+                            continue
+                        p_title = str(p_entry.get("title") or "")
+                        p_uuid = str(p_entry.get("uuid") or "")
+                        if best_pf.stem in (p_title, p_uuid) and p_entry.get("board"):
+                            pcb_board_uuid = str(p_entry["board"])
+                            break
+                try:
+                    p_comps, *_ = _extract_pcb_data(best_pf)
+                    best_pcb_des = {c.designator for c in p_comps if c.designator}
+                except Exception:
+                    best_pcb_des = set()
+
             sorted_boards = sorted(
                 boards.values(),
                 key=lambda b: (
@@ -343,7 +402,9 @@ def _select_primary_board_files(
                     str(b.get("title") or ""),
                 ),
             )
-            for brd in sorted_boards:
+            best_group_score: tuple[int, int, int, int] | None = None
+            best_group_files: list[Path] | None = None
+            for idx_b, brd in enumerate(sorted_boards):
                 b_uuid = str(brd.get("uuid") or "")
                 sch_names = [
                     str(s.get("name"))
@@ -357,23 +418,22 @@ def _select_primary_board_files(
                 ]
                 if not matched_files:
                     continue
-                # 确认该原理图组中确实包含非电源常规器件
-                has_real = False
+                sch_des: set[str] = set()
                 for mf in matched_files:
                     comps, _ = _extract_sch_data(mf)
-                    if any(not c.is_power_or_port and c.designator for c in comps):
-                        has_real = True
-                        break
-                if has_real:
-                    selected_sch = matched_files
-                    break
+                    sch_des.update(c.designator for c in comps if not c.is_power_or_port and c.designator)
+                if not sch_des:
+                    continue
+                overlap = len(sch_des & best_pcb_des) if best_pcb_des else 0
+                board_hit = 1 if (pcb_board_uuid and b_uuid == pcb_board_uuid) else 0
+                z_idx = int(brd.get("zIndex") if brd.get("zIndex") is not None else 999)
+                score = (board_hit, overlap, -z_idx, -idx_b)
+                if best_group_score is None or score > best_group_score:
+                    best_group_score = score
+                    best_group_files = matched_files
 
-    raw_pcb = sorted(resolved_root.rglob("*.epcb2"))
-    if len(raw_pcb) <= 1:
-        selected_pcb = raw_pcb
-    else:
-        best_pcb = max(raw_pcb, key=_rank_pcb_file)
-        selected_pcb = [best_pcb]
+            if best_group_files:
+                selected_sch = best_group_files
 
     return selected_sch, selected_pcb
 
@@ -404,6 +464,9 @@ def _extract_pcb_data(
     comp_id_to_designator: dict[str, str] = {}
 
     for rec in main_doc.records:
+        # 严格过滤 EasyEDA 容器中的空体删除占位记录（如已删过孔/器件/焊盘网）
+        if rec.body_is_empty:
+            continue
         body = rec.body
         if rec.type == "NET" and rec.id:
             try:
@@ -418,9 +481,9 @@ def _extract_pcb_data(
                 board_outlines.append(
                     BoardOutline(
                         record_id=rec.id,
-                        layer_id=int(body.get("layerId", 11)),
-                        poly_type=str(body.get("polyType", "BOARD_OUTLINE")),
-                        path=list(body.get("path", [])),
+                        layer_id=_int_or(body.get("layerId"), 11),
+                        poly_type=str(body.get("polyType") or "BOARD_OUTLINE"),
+                        path=list(body.get("path") or []),
                     )
                 )
 
@@ -438,10 +501,10 @@ def _extract_pcb_data(
             fp_rec = comp_attrs.get("Footprint")
             dev_rec = comp_attrs.get("Device")
 
-            x_val = float(body["x"]) if body.get("x") is not None else 0.0
-            y_val = float(body["y"]) if body.get("y") is not None else 0.0
-            ang_val = float(body["angle"]) if body.get("angle") is not None else 0.0
-            layer_val = int(body["layerId"]) if body.get("layerId") is not None else 1
+            x_val = _float_or(body.get("x"), 0.0)
+            y_val = _float_or(body.get("y"), 0.0)
+            ang_val = _float_or(body.get("angle"), 0.0)
+            layer_val = _int_or(body.get("layerId"), 1)
 
             comp_id_to_designator[rec.id] = designator
             pcb_components.append(
@@ -468,7 +531,7 @@ def _extract_pcb_data(
             try:
                 id_arr = json.loads(rec.id)
                 if isinstance(id_arr, list) and len(id_arr) >= 4:
-                    pad_net = str(body.get("padNet", ""))
+                    pad_net = str(body.get("padNet") or "")
                     if pad_net:
                         nets.add(pad_net)
                     raw_pad_nets.append(
@@ -482,36 +545,36 @@ def _extract_pcb_data(
             except json.JSONDecodeError:
                 pass
 
-        elif rec.type == "LINE" and rec.id and "startX" in body and "endX" in body:
-            net_name = str(body.get("netName", ""))
+        elif rec.type == "LINE" and rec.id and body.get("startX") is not None and body.get("endX") is not None:
+            net_name = str(body.get("netName") or "")
             if net_name:
                 nets.add(net_name)
             tracks.append(
                 PcbTrack(
                     record_id=rec.id,
                     net_name=net_name,
-                    layer_id=int(body.get("layerId", 1)),
-                    start_x=float(body["startX"]),
-                    start_y=float(body["startY"]),
-                    end_x=float(body["endX"]),
-                    end_y=float(body["endY"]),
-                    width=float(body.get("width", 10.0)),
+                    layer_id=_int_or(body.get("layerId"), 1),
+                    start_x=_float_or(body.get("startX"), 0.0),
+                    start_y=_float_or(body.get("startY"), 0.0),
+                    end_x=_float_or(body.get("endX"), 0.0),
+                    end_y=_float_or(body.get("endY"), 0.0),
+                    width=_float_or(body.get("width"), 10.0),
                     locked=bool(body.get("locked", False)),
                 )
             )
 
         elif rec.type == "VIA" and rec.id:
-            net_name = str(body.get("netName", ""))
+            net_name = str(body.get("netName") or "")
             if net_name:
                 nets.add(net_name)
             vias.append(
                 PcbVia(
                     record_id=rec.id,
                     net_name=net_name,
-                    center_x=float(body.get("centerX", 0.0)),
-                    center_y=float(body.get("centerY", 0.0)),
-                    hole_diameter=float(body.get("holeDiameter", 12.0)),
-                    via_diameter=float(body.get("viaDiameter", 24.0)),
+                    center_x=_float_or(body.get("centerX"), 0.0),
+                    center_y=_float_or(body.get("centerY"), 0.0),
+                    hole_diameter=_float_or(body.get("holeDiameter"), 12.0),
+                    via_diameter=_float_or(body.get("viaDiameter"), 24.0),
                     locked=bool(body.get("locked", False)),
                 )
             )
@@ -532,7 +595,7 @@ def load_project(project_dir: Path) -> ProjectModel:
     if not index_files:
         raise FileNotFoundError(f"目录下未找到 .eprj3 索引文件: {root}")
 
-    index_data = json.loads(index_files[0].read_text(encoding="utf-8"))
+    index_data = json.loads(index_files[0].read_text(encoding="utf-8-sig"))
     project_name = str(index_data.get("name") or index_files[0].stem)
 
     sch_files, pcb_files = _select_primary_board_files(root, index_data=index_data)
@@ -648,20 +711,21 @@ def update_component_attrs_in_sch(
             continue
 
         attrs_by_parent = _group_attrs_by_parent(main_doc.records)
-        target_comp_id: str | None = None
+        # 收集同页所有匹配位号的 Part（兼容多 Part 芯片如 U1A/U1B/U1C/U1D），确保全部同步写回
+        target_comp_ids: list[str] = []
         for rec in main_doc.records:
-            if rec.type == "COMPONENT" and rec.id:
+            if rec.type == "COMPONENT" and rec.id and not rec.body_is_empty:
                 des_rec = attrs_by_parent.get(rec.id, {}).get("Designator")
                 if des_rec and str(des_rec.body.get("value")) == designator:
-                    target_comp_id = rec.id
-                    break
+                    target_comp_ids.append(rec.id)
 
-        if target_comp_id is None:
+        if not target_comp_ids:
             continue
 
-        comp_attr_map = attrs_by_parent.setdefault(target_comp_id, {})
-        for key, val in updates.items():
-            _set_or_insert_comp_attr(main_doc, target_comp_id, comp_attr_map, key, val)
+        for target_comp_id in target_comp_ids:
+            comp_attr_map = attrs_by_parent.setdefault(target_comp_id, {})
+            for key, val in updates.items():
+                _set_or_insert_comp_attr(main_doc, target_comp_id, comp_attr_map, key, val)
 
         serialized = serialize_container_documents(docs)
         sf.write_bytes(serialized.encode("utf-8"))
@@ -725,6 +789,53 @@ def move_pcb_component(
     return modified
 
 
+def _stretch_poly_seq(seq: list[Any], delta_w_mil: float, delta_h_mil: float) -> list[Any]:
+    """按 EasyEDA 多边形路径指令状态机安全拉伸最大 X/Y 顶点，不破坏 L / ARC 指令与扫掠角。"""
+    out = list(seq)
+    if not out:
+        return out
+    if isinstance(out[0], str):
+        cmd = out[0].upper()
+        if cmd == "R" and len(out) >= 5 and isinstance(out[3], (int, float)) and isinstance(out[4], (int, float)):
+            out[3] = round(max(100.0, float(out[3]) + delta_w_mil), 4)
+            out[4] = round(max(100.0, float(out[4]) + delta_h_mil), 4)
+            return out
+        if cmd == "CIRCLE" and len(out) >= 4 and isinstance(out[3], (int, float)):
+            out[3] = round(max(50.0, float(out[3]) + max(delta_w_mil, delta_h_mil) / 2.0), 4)
+            return out
+
+    coord_pairs: list[tuple[int, int]] = []
+    i = 0
+    n = len(out)
+    while i < n:
+        tok = out[i]
+        if isinstance(tok, str):
+            up = tok.upper()
+            if up == "ARC" and i + 3 < n and all(isinstance(v, (int, float)) for v in out[i + 1 : i + 4]):
+                # ARC <sweep_deg> <x1> <y1>：跳过扫掠角 out[i+1]，仅记录终点坐标索引
+                coord_pairs.append((i + 2, i + 3))
+                i += 4
+                continue
+            i += 1
+            continue
+        if isinstance(tok, (int, float)) and i + 1 < n and isinstance(out[i + 1], (int, float)):
+            coord_pairs.append((i, i + 1))
+            i += 2
+            continue
+        i += 1
+
+    if not coord_pairs:
+        return out
+    max_x = max(float(out[ix]) for ix, _ in coord_pairs)
+    max_y = max(float(out[iy]) for _, iy in coord_pairs)
+    for ix, iy in coord_pairs:
+        if abs(float(out[ix]) - max_x) < 1e-3:
+            out[ix] = round(float(out[ix]) + delta_w_mil, 4)
+        if abs(float(out[iy]) - max_y) < 1e-3:
+            out[iy] = round(float(out[iy]) + delta_h_mil, 4)
+    return out
+
+
 def resize_board_outline(
     project_dir: Path,
     delta_w_mil: float,
@@ -743,67 +854,21 @@ def resize_board_outline(
 
         hit = False
         for rec in main_doc.records:
-            if rec.type != "POLY":
+            if rec.type != "POLY" or rec.body_is_empty:
                 continue
             if rec.body.get("polyType") != "BOARD_OUTLINE" and rec.body.get("layerId") != 11:
                 continue
             path = list(rec.body.get("path", []))
-            if len(path) >= 5 and path[0] == "R" and isinstance(path[3], (int, float)):
-                path[3] = round(max(100.0, float(path[3]) + delta_w_mil), 4)
-                path[4] = round(max(100.0, float(path[4]) + delta_h_mil), 4)
-                rec.body["path"] = path
-                rec.raw_line = None
-                hit = True
-                break
-            elif len(path) >= 1 and isinstance(path[0], list):
-                # 兼容嵌套二维轮廓路径 [[x0, y0, ...], ...]
-                sub = list(path[0])
-                xs = [float(sub[i]) for i in range(0, len(sub) - 1, 2) if isinstance(sub[i], (int, float))]
-                ys = [float(sub[i + 1]) for i in range(0, len(sub) - 1, 2) if isinstance(sub[i + 1], (int, float))]
-                max_x = max(xs) if xs else 0.0
-                max_y = max(ys) if ys else 0.0
-                for i in range(0, len(sub) - 1, 2):
-                    if isinstance(sub[i], (int, float)) and abs(float(sub[i]) - max_x) < 1e-3:
-                        sub[i] = round(float(sub[i]) + delta_w_mil, 4)
-                    if isinstance(sub[i + 1], (int, float)) and abs(float(sub[i + 1]) - max_y) < 1e-3:
-                        sub[i + 1] = round(float(sub[i + 1]) + delta_h_mil, 4)
-                path[0] = sub
-                rec.body["path"] = path
-                rec.raw_line = None
-                hit = True
-                break
-            elif len(path) >= 2 and isinstance(path[0], (int, float)):
-                # 多边形路径点列 [x0, y0, ...]：整体拉伸最大 X / Y
-                xs = [float(path[i]) for i in range(0, len(path), 2) if isinstance(path[i], (int, float))]
-                ys = [float(path[i + 1]) for i in range(0, len(path) - 1, 2) if isinstance(path[i + 1], (int, float))]
-                max_x = max(xs) if xs else 0.0
-                max_y = max(ys) if ys else 0.0
-                for i in range(0, len(path) - 1, 2):
-                    if isinstance(path[i], (int, float)) and abs(float(path[i]) - max_x) < 1e-3:
-                        path[i] = round(float(path[i]) + delta_w_mil, 4)
-                    if isinstance(path[i + 1], (int, float)) and abs(float(path[i + 1]) - max_y) < 1e-3:
-                        path[i + 1] = round(float(path[i + 1]) + delta_h_mil, 4)
-                rec.body["path"] = path
-                rec.raw_line = None
-                hit = True
-                break
-            elif len(path) >= 1 and isinstance(path[0], list):
-                # 兼容嵌套二维轮廓路径 [[x0, y0, ...], ...]
-                sub = list(path[0])
-                xs = [float(sub[i]) for i in range(0, len(sub) - 1, 2) if isinstance(sub[i], (int, float))]
-                ys = [float(sub[i + 1]) for i in range(0, len(sub) - 1, 2) if isinstance(sub[i + 1], (int, float))]
-                max_x = max(xs) if xs else 0.0
-                max_y = max(ys) if ys else 0.0
-                for i in range(0, len(sub) - 1, 2):
-                    if isinstance(sub[i], (int, float)) and abs(float(sub[i]) - max_x) < 1e-3:
-                        sub[i] = round(float(sub[i]) + delta_w_mil, 4)
-                    if isinstance(sub[i + 1], (int, float)) and abs(float(sub[i + 1]) - max_y) < 1e-3:
-                        sub[i + 1] = round(float(sub[i + 1]) + delta_h_mil, 4)
-                path[0] = sub
-                rec.body["path"] = path
-                rec.raw_line = None
-                hit = True
-                break
+            if not path:
+                continue
+            if isinstance(path[0], list):
+                path[0] = _stretch_poly_seq(path[0], delta_w_mil, delta_h_mil)
+            else:
+                path = _stretch_poly_seq(path, delta_w_mil, delta_h_mil)
+            rec.body["path"] = path
+            rec.raw_line = None
+            hit = True
+            break
 
         if hit:
             pf.write_bytes(serialize_container_documents(docs).encode("utf-8"))

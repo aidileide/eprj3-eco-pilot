@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f4229'/%3E%3Cpath d='M7 16h6l3-6 4 12 2-6h3' stroke='%2334d399' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E" />
   <title>EPRJ3-ECO-Pilot Studio | 嘉立创投产前体检与受控改版工作台</title>
   <style>
     :root {
@@ -46,6 +47,9 @@
       display: grid;
       grid-template-rows: 50px 1fr;
       height: 100vh;
+      width: 100vw;
+      max-width: 100vw;
+      min-width: 0;
       overflow: hidden;
     }
 
@@ -54,8 +58,10 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      padding: 0 14px;
+      gap: 10px;
+      padding: 0 12px;
+      min-width: 0;
+      max-width: 100vw;
       background: var(--bg-surface);
       border-bottom: 1px solid var(--border);
       z-index: 30;
@@ -63,8 +69,21 @@
     .top-left, .top-right {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
       min-width: 0;
+    }
+    #top-status-text {
+      max-width: 215px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #engine-badge {
+      display: inline-block;
+      max-width: 82px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      vertical-align: bottom;
+      white-space: nowrap;
     }
     .brand {
       display: inline-flex;
@@ -277,7 +296,8 @@
     /* 主两栏工作区 */
     .main {
       display: grid;
-      grid-template-columns: 1fr 405px;
+      grid-template-columns: minmax(0, 1fr) 405px;
+      min-width: 0;
       min-height: 0;
       overflow: hidden;
     }
@@ -573,10 +593,10 @@
 
     .ins-tabs {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       border-bottom: 1px solid var(--border);
       background: var(--bg-subtle);
-      padding: 0 8px;
+      padding: 0 6px;
       flex-shrink: 0;
     }
     .tab-btn {
@@ -585,9 +605,12 @@
       border-radius: 0;
       background: transparent;
       color: var(--text-3);
-      padding: 9px 6px;
+      padding: 9px 2px;
       font-weight: 600;
-      font-size: 12.5px;
+      font-size: 12px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .tab-btn:hover { background: transparent; color: var(--text); }
     .tab-btn.active { color: var(--text); border-bottom-color: var(--ink); }
@@ -769,6 +792,26 @@
       text-decoration: underline;
     }
     .link-btn:hover { background: none; }
+
+    /* 1280x720 / 1366x768 常见笔记本窄屏紧凑适配（防止顶栏溢出或底栏挤压） */
+    @media (max-width: 1380px) {
+      .topbar { gap: 6px; padding: 0 10px; }
+      .top-left, .top-right { gap: 5px; }
+      .picker-btn { max-width: 215px; padding: 4px 8px; font-size: 12px; }
+      .status-chip { padding: 3px 8px; font-size: 11.5px; }
+      #top-status-text { max-width: 185px; }
+      button { padding: 4px 8px; font-size: 12px; }
+      button.primary { padding: 4px 10px; }
+      .check-inline { font-size: 11.5px; gap: 4px; }
+      #engine-badge { max-width: 72px; }
+      .main { grid-template-columns: minmax(0, 1fr) 372px; }
+      .viewport-bar { gap: 3px; padding: 4px 8px; }
+      #pcb-controls { gap: 3px; }
+      .seg-btn { padding: 3px 6px; font-size: 11.5px; }
+      .vsep { margin: 0 1px; }
+      .swatch-btn { width: 13px; height: 13px; }
+      .cad-status { font-size: 10.5px; padding-left: 6px; }
+    }
   </style>
 </head>
 <body>
@@ -777,7 +820,7 @@
     <div class="top-left">
       <div class="brand">
         <span class="app-title">EPRJ3-ECO-Pilot</span>
-        <span class="ver-tag">v2.6</span>
+        <span class="ver-tag">v2.7</span>
       </div>
       <div class="picker-wrap">
         <button class="picker-btn" id="picker-btn" type="button" title="切换 6 套基准/挑战工程或打开本机 .eprj3 目录">
@@ -837,10 +880,6 @@
               <span class="viewer-status">正在初始化官方原理图 / PCB 引擎...</span>
             </div>
             <div class="doc-right">
-              <span id="rev-switch-wrap" style="display:none;gap:4px;align-items:center;">
-                <button type="button" class="seg-btn" id="btn-rev-base" title="切换查看改版前原基线图纸与PCB">基线</button>
-                <button type="button" class="seg-btn active" id="btn-rev-healed" title="切换查看改版后工作副本图纸与PCB">改版后</button>
-              </span>
               <span class="viewer-status" id="viewer-status">等待工程归档...</span>
               <button type="button" class="seg-btn" id="btn-viewer-fit" title="适配当前官方图纸">适应图纸</button>
             </div>
@@ -879,6 +918,11 @@
         <button class="seg-btn active" id="view-viewer">官方图纸</button>
         <button class="seg-btn" id="view-pcb">物理仿真</button>
         <button class="seg-btn" id="view-topo">拓扑子图</button>
+        <span id="rev-switch-wrap" style="display:none;gap:4px;align-items:center;margin-left:4px;">
+          <span class="vsep"></span>
+          <button type="button" class="seg-btn" id="btn-rev-base" title="切换查看改版前原基线图纸与PCB">基线</button>
+          <button type="button" class="seg-btn active" id="btn-rev-healed" title="切换查看改版后工作副本图纸与PCB">改版后</button>
+        </span>
         <div id="pcb-controls">
           <span class="vsep"></span>
           <button class="swatch-btn active" data-theme="green" style="background:#105232" title="经典阻焊绿"></button>
@@ -905,7 +949,7 @@
           <div><span class="score-num" id="ov-score">--</span><span class="score-denom">/100</span></div>
           <div class="mini-stats">
             <span>致命雷 <b id="ov-crit">-</b></span>
-            <span>可省 <b id="ov-save">-</b></span>
+            <span><span id="ov-save-label">可省</span> <b id="ov-save">-</b></span>
             <span>锁定 <b id="ov-lock">-</b></span>
           </div>
         </div>
@@ -1025,6 +1069,7 @@
         <div class="field">
           <label for="llm-key">API Key（仅当前会话内存使用，若 .env 已配好请留空）</label>
           <input type="password" id="llm-key" placeholder="sk-...（本机 .env 已就绪时无需重复填写）" />
+          <div id="llm-key-warn" style="display:none;color:var(--crit);font-size:11px;margin-top:4px;">检测到你填入了 URL（http/https），请将其粘贴至上方「自定义 Base URL」，此处仅填写 API Key（如 sk-...）。</div>
         </div>
         <div class="field" style="margin-bottom:8px;">
           <label for="llm-model">生效模型名称（留空自动采用 .env 模型）</label>
@@ -1077,6 +1122,8 @@ const S = {
   overview: null,
   impact: null,
   dfm: null,
+  dfmBefore: null,
+  dfmAfter: null,
   aiReview: null,
   signoffBefore: null,
   signoffAfter: null,
@@ -1098,6 +1145,12 @@ const S = {
   viewerDocs: [],
   activeDocNodeId: null,
   viewerQueue: Promise.resolve(),
+  viewerReqSeq: 0,
+  projectEpoch: 0,
+  loadAbortCtrl: null,
+  impactAbortCtrl: null,
+  sseAbortCtrl: null,
+  autoSwitchedForLlm: false,
 };
 
 function esc(v) {
@@ -1114,10 +1167,37 @@ async function fetchJson(url, opts = undefined) {
   const r = await fetch(url, opts);
   if (!r.ok) {
     let msg = `HTTP ${r.status}`;
-    try { const j = await r.json(); msg = j.detail || msg; } catch { msg = await r.text() || msg; }
+    const raw = await r.text().catch(() => "");
+    if (raw) {
+      try { const j = JSON.parse(raw); msg = j.detail || msg; } catch { msg = raw.slice(0, 300) || msg; }
+    }
     throw new Error(msg);
   }
   return r.json();
+}
+
+function activeProjectDir() {
+  if (!S.showingBaseline && S.loadedProjectDir) return S.loadedProjectDir;
+  return S.customProjectDir || null;
+}
+
+function currentSignoff() {
+  return S.showingBaseline ? S.signoffBefore : (S.signoffAfter || S.signoffBefore);
+}
+
+function currentDfm() {
+  return S.showingBaseline ? (S.dfmBefore || S.dfm) : (S.dfmAfter || S.dfm);
+}
+
+function beginProjectSwitch() {
+  S.projectEpoch += 1;
+  if (S.loadAbortCtrl) { try { S.loadAbortCtrl.abort(); } catch {} S.loadAbortCtrl = null; }
+  if (S.impactAbortCtrl) { try { S.impactAbortCtrl.abort(); } catch {} S.impactAbortCtrl = null; }
+  if (S.sseAbortCtrl) { try { S.sseAbortCtrl.abort(); } catch {} S.sseAbortCtrl = null; }
+  S.running = false;
+  const btn = document.getElementById("btn-run");
+  if (btn) btn.disabled = false;
+  return S.projectEpoch;
 }
 
 function getActionButtonLabel(spec) {
@@ -1146,28 +1226,37 @@ async function getViewerApi() {
   return null;
 }
 
-function loadOfficialViewerProject(projDirOverride = null, revision = "R0") {
+function loadOfficialViewerProject(projDirOverride = null, revision = "R0", expectedEpoch = S.projectEpoch) {
+  const reqId = ++S.viewerReqSeq;
+  const q = projectQueryParam(projDirOverride);
+  const projLabel = S.overview?.project_name || S.activeCaseId || "eprj3_board";
+  const projId = S.activeCaseId || S.customProjectDir || projLabel;
+  const primaryPcbFile = S.overview?.primary_pcb_file || "";
+
   S.viewerQueue = S.viewerQueue.then(async () => {
+    if (reqId !== S.viewerReqSeq || expectedEpoch !== S.projectEpoch) return;
     const st = document.getElementById("viewer-status");
     const pillsHost = document.getElementById("doc-pills");
     st.textContent = "加载官方图纸中...";
     try {
       const api = await getViewerApi();
+      if (reqId !== S.viewerReqSeq || expectedEpoch !== S.projectEpoch) return;
       if (!api) {
         st.textContent = "官方查看器未就绪";
         return;
       }
-      const q = projectQueryParam(projDirOverride);
       const resp = await fetch(`/api/project/archive.zip?${q}&_ts=${Date.now()}`);
+      if (reqId !== S.viewerReqSeq || expectedEpoch !== S.projectEpoch) return;
       if (!resp.ok) throw new Error(`归档失败 HTTP ${resp.status}`);
       const blob = await resp.blob();
-      const projLabel = S.overview?.project_name || S.activeCaseId || "eprj3_board";
+      if (reqId !== S.viewerReqSeq || expectedEpoch !== S.projectEpoch) return;
       const file = new File([blob], `${projLabel}.zip`, { type: "application/zip" });
       await api.loadProject([file], {
-        projectId: S.activeCaseId || S.customProjectDir || projLabel,
+        projectId: projId,
         revision,
         user: { id: "eco-pilot", name: "EPRJ3-ECO-Pilot" },
       });
+      if (reqId !== S.viewerReqSeq || expectedEpoch !== S.projectEpoch) return;
 
       const docs = api.listDocuments() || [];
       S.viewerDocs = docs;
@@ -1176,12 +1265,13 @@ function loadOfficialViewerProject(projDirOverride = null, revision = "R0") {
       const shownDocs = mainDocs.length ? mainDocs : docs;
 
       // 默认定位主 PCB，没有 PCB 则选首张原理图
-      const primaryPcbStem = (S.overview?.primary_pcb_file || "").split("/").pop()?.replace(/\.epcb2$/i, "").toLowerCase();
+      const primaryPcbStem = primaryPcbFile.split("/").pop()?.replace(/\.epcb2$/i, "").toLowerCase();
       const pcbDocs = shownDocs.filter((d) => d.docType === "PCB");
       const targetDoc = pcbDocs.find((d) => d.title.toLowerCase() === primaryPcbStem) || pcbDocs[0] || shownDocs[0];
 
       if (targetDoc) {
         await api.open(targetDoc.nodeId);
+        if (reqId !== S.viewerReqSeq || expectedEpoch !== S.projectEpoch) return;
         S.activeDocNodeId = targetDoc.nodeId;
         api.fit();
       }
@@ -1191,6 +1281,7 @@ function loadOfficialViewerProject(projDirOverride = null, revision = "R0") {
         api.selectByDesignators([S.selectedDes]);
       }
     } catch (err) {
+      if (reqId !== S.viewerReqSeq || expectedEpoch !== S.projectEpoch) return;
       st.textContent = `查看器加载受限 (${err.message})`;
       pillsHost.innerHTML = `<span class="viewer-status">请切换「物理仿真」查看本板（${esc(err.message)}）</span>`;
     }
@@ -1205,10 +1296,25 @@ function renderDocPills(docs) {
     return;
   }
   const tagOf = (t) => (t === "PCB" ? "PCB" : t === "SCH_PAGE" ? "SCH" : t === "PANEL" ? "拼板" : t);
-  host.innerHTML = docs.map((d) => `
-    <button type="button" class="doc-pill ${d.nodeId === S.activeDocNodeId ? "active" : ""}" data-node="${esc(d.nodeId)}">
-      <span class="doc-kind">${esc(tagOf(d.docType))}</span>${esc(d.title)}
-    </button>`).join("");
+  const titleCounts = {};
+  docs.forEach((d) => {
+    const key = `${d.docType}::${d.title}`;
+    titleCounts[key] = (titleCounts[key] || 0) + 1;
+  });
+  const titleSeen = {};
+  host.innerHTML = docs.map((d) => {
+    const key = `${d.docType}::${d.title}`;
+    let displayTitle = d.title;
+    if (titleCounts[key] > 1) {
+      titleSeen[key] = (titleSeen[key] || 0) + 1;
+      const parentTag = d.parentTitle || d.boardTitle || d.schematicTitle || "";
+      displayTitle = parentTag ? `${parentTag} / ${d.title}` : `${d.title} (#${titleSeen[key]})`;
+    }
+    return `
+    <button type="button" class="doc-pill ${d.nodeId === S.activeDocNodeId ? "active" : ""}" data-node="${esc(d.nodeId)}" title="${esc(displayTitle)}">
+      <span class="doc-kind">${esc(tagOf(d.docType))}</span>${esc(displayTitle)}
+    </button>`;
+  }).join("");
   host.querySelectorAll(".doc-pill").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const nid = btn.dataset.node;
@@ -1271,7 +1377,7 @@ function updateTopAndOverview() {
   const ov = S.overview;
   if (!b || !ov) return;
 
-  const curSo = a || b;
+  const curSo = currentSignoff();
   const chip = document.getElementById("top-status");
   const dot = document.getElementById("top-dot");
   const txt = document.getElementById("top-status-text");
@@ -1279,25 +1385,50 @@ function updateTopAndOverview() {
   const scoreEl = document.getElementById("ov-score");
   const fill = document.getElementById("score-fill");
   const critEl = document.getElementById("ov-crit");
+  const saveLabelEl = document.getElementById("ov-save-label");
   const saveEl = document.getElementById("ov-save");
   const lockEl = document.getElementById("ov-lock");
 
   let savedAmt = curSo.total_potential_savings_rmb;
-  if (a && res && res.status === "PASSED") {
+  if (S.showingBaseline) {
+    const isCrit = b.critical_count > 0;
+    chip.className = isCrit ? "status-chip crit" : "status-chip ok";
+    dot.className = isCrit ? "dot crit" : "dot ok";
+    txt.textContent =
+      `[基线] ${b.health_score}/100 · ${b.critical_count} 雷` +
+      (b.total_potential_savings_rmb > 0 ? ` · 可省 ¥${b.total_potential_savings_rmb}` : "");
+    scoreEl.textContent = String(b.health_score);
+    saveLabelEl.textContent = "可省";
+    saveEl.textContent = `¥${b.total_potential_savings_rmb}`;
+    lockEl.textContent = `${S.impact?.constraint_lock?.locked_designators?.length ?? ov.pcb_parts_count} 项`;
+  } else if (a && res && res.status === "PASSED") {
     const feeB = res.bom_before?.estimated_extended_fee_rmb ?? b.extended_fee_before_rmb;
     const feeA = res.bom_after?.estimated_extended_fee_rmb ?? a.extended_fee_before_rmb;
     savedAmt = Math.max(0, feeB - feeA);
+    const remainSav = Number(a.total_potential_savings_rmb || 0);
     chip.className = "status-chip ok";
     dot.className = "dot ok";
-    txt.textContent = `${b.health_score} → ${a.health_score}/100 · ${a.critical_count} 雷` + (savedAmt > 0 ? ` · 已省 ¥${savedAmt}` : "");
+    txt.textContent =
+      `${b.health_score} → ${a.health_score}/100 · ${a.critical_count} 雷` +
+      (savedAmt > 0 ? ` · 已省 ¥${savedAmt}` : (remainSav > 0 ? ` · 可省 ¥${remainSav}` : ""));
     scoreEl.textContent = `${b.health_score} → ${a.health_score}`;
-    saveEl.textContent = savedAmt > 0 ? `已省¥${savedAmt}` : "¥0";
+    if (savedAmt > 0) {
+      saveLabelEl.textContent = "已省";
+      saveEl.textContent = `¥${savedAmt}`;
+    } else if (remainSav > 0) {
+      saveLabelEl.textContent = "可省";
+      saveEl.textContent = `¥${remainSav}`;
+    } else {
+      saveLabelEl.textContent = "可省";
+      saveEl.textContent = "¥0";
+    }
     lockEl.textContent = `${res.constraint_lock.locked_designators.length} 项`;
   } else if (res && res.status === "ROLLED_BACK") {
     chip.className = "status-chip ok";
     dot.className = "dot ok";
     txt.textContent = "越界已拦截 · SHA-256 100%";
     scoreEl.textContent = String(curSo.health_score);
+    saveLabelEl.textContent = "状态";
     saveEl.textContent = "已复原";
     lockEl.textContent = `${res.constraint_lock.locked_designators.length} 项`;
   } else if (b.critical_count > 0) {
@@ -1305,6 +1436,7 @@ function updateTopAndOverview() {
     dot.className = "dot crit";
     txt.textContent = `${b.health_score}/100 · ${b.critical_count} 雷` + (b.total_potential_savings_rmb > 0 ? ` · 可省 ¥${b.total_potential_savings_rmb}` : "");
     scoreEl.textContent = String(b.health_score);
+    saveLabelEl.textContent = "可省";
     saveEl.textContent = `¥${b.total_potential_savings_rmb}`;
     lockEl.textContent = `${S.impact?.constraint_lock?.locked_designators?.length ?? ov.pcb_parts_count} 项`;
   } else {
@@ -1312,6 +1444,7 @@ function updateTopAndOverview() {
     dot.className = "dot ok";
     txt.textContent = `${b.health_score}/100` + (b.total_potential_savings_rmb > 0 ? ` · 可省 ¥${b.total_potential_savings_rmb}` : " · 0 致命雷");
     scoreEl.textContent = String(b.health_score);
+    saveLabelEl.textContent = "可省";
     saveEl.textContent = `¥${b.total_potential_savings_rmb}`;
     lockEl.textContent = `${S.impact?.constraint_lock?.locked_designators?.length ?? ov.pcb_parts_count} 项`;
   }
@@ -1333,11 +1466,15 @@ function updateTopAndOverview() {
 function updateCadStatus() {
   const ov = S.overview;
   if (!ov) return;
+  const revTag = S.loadedProjectDir ? (S.showingBaseline ? "[基线] " : "[改版后] ") : "";
   const cursorPart = S.viewMode === "pcb" && S.cursorWorld
     ? `X ${S.cursorWorld[0].toFixed(1)} · Y ${S.cursorWorld[1].toFixed(1)} mm (${Math.round(S.cursorWorld[0] / 0.0254)} mil)  |  `
     : "";
-  document.getElementById("cad-status").textContent =
-    `${cursorPart}${ov.board_width_mm} × ${ov.board_height_mm} mm · ${ov.layers_count} 层 · ${ov.sch_parts_count} 器件 · ${ov.nets_count} 网络 · ${ov.tracks_count} 走线 · ${ov.vias_count} 过孔`;
+  const statusText =
+    `${revTag}${cursorPart}${ov.board_width_mm} × ${ov.board_height_mm} mm · ${ov.layers_count} 层 · ${ov.sch_parts_count} 器件 · ${ov.nets_count} 网络 · ${ov.tracks_count} 走线 · ${ov.vias_count} 过孔`;
+  const statusEl = document.getElementById("cad-status");
+  statusEl.textContent = statusText;
+  statusEl.title = statusText;
 }
 
 function showComponentCard(des) {
@@ -1390,6 +1527,7 @@ function fitBoardToCanvas() {
 }
 
 function focusOnDesignator(des) {
+  S.selectedNets = [];
   S.selectedDes = des;
   showComponentCard(des);
   highlightInOfficialViewer([des]);
@@ -1434,7 +1572,7 @@ function drawPolyPts(ctx, pts, closePath = false) {
 }
 
 function getOverlayMaps() {
-  const so = S.signoffAfter || S.signoffBefore;
+  const so = currentSignoff();
   const critMap = {};
   const saveMap = {};
   if (so) {
@@ -1511,8 +1649,9 @@ function drawPcb() {
   fillOutlines(true);
 
   // 1.5) 工程物理尺寸标注条（置于板框正上方）
-  if (S.dfm) {
-    const dimTag = `${S.dfm.board_width_mm.toFixed(2)} × ${S.dfm.board_height_mm.toFixed(2)} mm · ${S.dfm.layers_count}L · ${S.dfm.free_prototype_eligible ? "符合免费打样" : "超出 100mm"}`;
+  const dfmDraw = currentDfm();
+  if (dfmDraw) {
+    const dimTag = `${dfmDraw.board_width_mm.toFixed(2)} × ${dfmDraw.board_height_mm.toFixed(2)} mm · ${dfmDraw.layers_count}L · ${dfmDraw.free_prototype_eligible ? "符合免费打样" : "超出 100mm"}`;
     ctx.save();
     ctx.translate((bd.x_min + bd.x_max) / 2, bd.y_max + 12 * pxWorld);
     ctx.scale(xSign * pxWorld, -pxWorld);
@@ -1524,22 +1663,24 @@ function drawPcb() {
     ctx.restore();
   }
 
-  // 2) 铺铜（POUR）
-  (rd.pours || []).forEach((p) => {
-    if ((p.layer === 1 && !S.showTop) || (p.layer === 2 && !S.showBot)) return;
-    drawPolyPts(ctx, p.pts, true);
-    ctx.fillStyle = th.pour;
-    ctx.fill();
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
-    ctx.lineWidth = 1 * pxWorld;
-    ctx.stroke();
-  });
-
   const focusDes = S.hoveredDes || S.selectedDes;
   const highlightNets = new Set([
     ...((focusDes && rd.component_signal_nets?.[focusDes]) || []).map((n) => String(n).toUpperCase()),
     ...(S.selectedNets || []).map((n) => String(n).toUpperCase()),
   ]);
+
+  // 2) 铺铜（POUR）
+  (rd.pours || []).forEach((p) => {
+    if ((p.layer === 1 && !S.showTop) || (p.layer === 2 && !S.showBot)) return;
+    if (p.layer !== 1 && p.layer !== 2 && !S.showTop && !S.showBot) return;
+    const isPourHi = p.net && highlightNets.has(String(p.net).toUpperCase());
+    drawPolyPts(ctx, p.pts, true);
+    ctx.fillStyle = isPourHi ? "rgba(251, 191, 36, 0.28)" : th.pour;
+    ctx.fill();
+    ctx.strokeStyle = isPourHi ? "rgba(251, 191, 36, 0.85)" : "rgba(255, 255, 255, 0.08)";
+    ctx.lineWidth = (isPourHi ? 1.8 : 1) * pxWorld;
+    ctx.stroke();
+  });
 
   // 3) 铜皮走线（依据是否背面翻转动态调整遮挡层序）
   const tracks = rd.tracks_detailed || {};
@@ -1609,10 +1750,13 @@ function drawPcb() {
     const sinA = Math.sin(rad);
 
     const lb = fp?.bbox || [-25, -25, 25, 25];
-    const corners = [[lb[0], lb[1]], [lb[2], lb[1]], [lb[2], lb[3]], [lb[0], lb[3]]].map(([lx, ly]) => [
-      comp.x + lx * cosA - ly * sinA,
-      comp.y + lx * sinA + ly * cosA,
-    ]);
+    const corners = [[lb[0], lb[1]], [lb[2], lb[1]], [lb[2], lb[3]], [lb[0], lb[3]]].map(([lx, ly]) => {
+      const my = isBot ? -ly : ly;
+      return [
+        comp.x + lx * cosA - my * sinA,
+        comp.y + lx * sinA + my * cosA,
+      ];
+    });
     const bMinX = Math.min(...corners.map((p) => p[0]));
     const bMaxX = Math.max(...corners.map((p) => p[0]));
     const bMinY = Math.min(...corners.map((p) => p[1]));
@@ -1622,6 +1766,7 @@ function drawPcb() {
     ctx.save();
     ctx.translate(comp.x, comp.y);
     ctx.rotate(rad);
+    if (isBot) ctx.scale(1, -1);
     if (isOppositeSide) ctx.globalAlpha = 0.5;
 
     if (fp) {
@@ -1700,13 +1845,17 @@ function drawPcb() {
 
   // 6) 丝印文字
   if (S.showSilk) {
-    ctx.fillStyle = "rgba(248, 250, 252, 0.9)";
     ctx.textBaseline = "middle";
     for (const s of rd.strings || []) {
+      const isBotStr = s.layer === 4;
+      if (isBotStr && !S.showBot) continue;
+      if (!isBotStr && !S.showTop) continue;
+      const oppStr = (isBotStr && !S.flipBack) || (!isBotStr && S.flipBack);
       ctx.save();
       ctx.translate(s.x, s.y);
       ctx.scale(xSign, -1);
       if (s.angle) ctx.rotate((-s.angle * Math.PI) / 180);
+      ctx.fillStyle = oppStr ? "rgba(226, 232, 240, 0.28)" : "rgba(248, 250, 252, 0.9)";
       ctx.font = `600 ${Math.max(12, s.font_size * 0.85)}px Consolas, sans-serif`;
       ctx.textAlign = "center";
       ctx.fillText(s.text, 0, 0);
@@ -1716,13 +1865,16 @@ function drawPcb() {
     if (showAllLabels) {
       for (const box of newBboxes) {
         const lbl = rd.component_labels?.[box.des];
+        const isForceShow = Boolean(critMap[box.des] || S.selectedDes === box.des || S.hoveredDes === box.des);
+        if (lbl && lbl.visible === false && !isForceShow) continue;
         const lx = lbl ? lbl.x : (box.minX + box.maxX) / 2;
         const ly = lbl ? lbl.y : box.maxY + 14;
         const sizeWorld = lbl ? Math.max(22, lbl.size * 0.72) : 26;
-        if (sizeWorld * S.cam.scale < 6.5 && !critMap[box.des] && S.selectedDes !== box.des) continue;
+        if (sizeWorld * S.cam.scale < 6.5 && !isForceShow) continue;
         ctx.save();
         ctx.translate(lx, ly);
         ctx.scale(xSign, -1);
+        if (lbl && lbl.angle) ctx.rotate((-lbl.angle * Math.PI) / 180);
         ctx.font = `600 ${sizeWorld}px Consolas, monospace`;
         ctx.textAlign = "center";
         ctx.fillStyle = critMap[box.des] ? "#fca5a5" : (saveMap[box.des] ? "#fde68a" : "rgba(241, 245, 249, 0.84)");
@@ -1761,7 +1913,8 @@ function drawPcb() {
     if (critMap[box.des]) drawFocusFrame(box, "#ef4444", `${box.des} 隐患`, "#dc2626");
     else if (saveMap[box.des]) {
       const showTag = S.selectedDes === box.des || S.hoveredDes === box.des || zoomRatio >= 1.85;
-      drawFocusFrame(box, "#f59e0b", showTag ? `${box.des} 省¥20` : "", "#b45309");
+      const saveAmt = Number(saveMap[box.des].estimated_savings_rmb ?? 20);
+      drawFocusFrame(box, "#f59e0b", showTag ? `${box.des} 省¥${saveAmt}` : "", "#b45309");
     }
     if (S.selectedDes === box.des || S.hoveredDes === box.des) drawFocusFrame(box, "#38bdf8", "", "");
   }
@@ -1849,15 +2002,17 @@ function switchView(mode) {
 /* ==================== 右侧面板渲染 ==================== */
 function renderIssuesPane() {
   const host = document.getElementById("issues-host");
-  const so = S.signoffAfter || S.signoffBefore;
+  const so = currentSignoff();
   if (!so) return;
 
   let summaryHtml = "";
-  if (S.signoffAfter && S.signoffBefore && S.lastRun?.status === "PASSED") {
+  if (S.showingBaseline) {
+    summaryHtml = `<div class="summary-box ${so.critical_count > 0 ? "crit" : ""}"><div class="summary-title">[改版前基线] 检出 ${so.critical_count} 项漏报雷 + 可省换料费 ¥${so.total_potential_savings_rmb}</div><div class="summary-sub">当前正在对比查看改版前原始基线；点击底部「改版后」可切回自愈版本。</div></div>`;
+  } else if (S.signoffAfter && S.signoffBefore && S.lastRun?.status === "PASSED") {
     const feeB = S.lastRun.bom_before.estimated_extended_fee_rmb;
     const feeA = S.lastRun.bom_after ? S.lastRun.bom_after.estimated_extended_fee_rmb : S.signoffAfter.extended_fee_before_rmb;
     const saved = Math.max(0, feeB - feeA);
-    summaryHtml = `<div class="summary-box ok"><div class="summary-title">自愈与复验通过 · ${S.signoffBefore.health_score} → ${S.signoffAfter.health_score}/100</div><div class="summary-sub">致命隐患 ${S.signoffBefore.critical_count} → 0，SMT 扩展换料费 ¥${feeB} → ¥${feeA}${saved > 0 ? `（立省 ¥${saved}）` : ""}，锁定 ${S.lastRun.constraint_lock.locked_designators.length} 颗封装 0.00 mil。</div></div>`;
+    summaryHtml = `<div class="summary-box ok"><div class="summary-title">自愈与复验通过 · ${S.signoffBefore.health_score} → ${S.signoffAfter.health_score}/100</div><div class="summary-sub">致命隐患 ${S.signoffBefore.critical_count} → ${S.signoffAfter.critical_count}，SMT 扩展换料费 ¥${feeB} → ¥${feeA}${saved > 0 ? `（立省 ¥${saved}）` : ""}，锁定 ${S.lastRun.constraint_lock.locked_designators.length} 颗封装 0.00 mil。</div></div>`;
   } else if (S.lastRun?.status === "ROLLED_BACK") {
     summaryHtml = `<div class="summary-box ok"><div class="summary-title">安全护栏已阻断越界改版</div><div class="summary-sub">物理边界校验失败，已触发 SnapshotManager 将全部工程文件复原（SHA-256 100% 字节一致）。</div></div>`;
   } else if (so.critical_count > 0 || so.total_potential_savings_rmb > 0) {
@@ -1930,8 +2085,8 @@ function renderIssuesPane() {
     });
   }
 
-  if (S.dfm) {
-    const dfmRep = S.dfm;
+  const dfmRep = currentDfm();
+  if (dfmRep) {
     const freeChip = dfmRep.free_prototype_eligible
       ? `<span class="badge ok">免费打样</span>`
       : `<span class="badge warn">超出 100mm</span>`;
@@ -2023,7 +2178,8 @@ function renderExecSteps(stateMap = {}) {
   ];
   document.getElementById("exec-steps").innerHTML = defs.map((d, i) => {
     const st = stateMap[d.id] || { cls: "", msg: d.defMsg };
-    return `<div class="step-row ${st.cls}"><div class="step-num">${i + 1}</div><div><div class="step-title">${d.title}</div><div class="step-msg">${esc(st.msg)}</div></div></div>`;
+    const safeCls = ["running", "passed", "rolled_back", "failed"].includes(st.cls) ? st.cls : "";
+    return `<div class="step-row ${safeCls}"><div class="step-num">${i + 1}</div><div><div class="step-title">${d.title}</div><div class="step-msg">${esc(st.msg)}</div></div></div>`;
   }).join("");
 }
 
@@ -2090,7 +2246,7 @@ function focusOnNets(netList) {
 }
 
 function renderBomPane() {
-  const bom = S.lastRun?.bom_after || S.overview?.bom;
+  const bom = S.showingBaseline ? S.overview?.bom : (S.lastRun?.bom_after || S.overview?.bom);
   if (!bom) return;
   let groups = bom.groups || [];
   if (S.bomFilter === "ext") groups = groups.filter((g) => g.jlcpcb_part_class === "Extended Part");
@@ -2109,8 +2265,11 @@ function renderBomPane() {
   }).join("");
 
   const host = document.getElementById("bom-host");
+  const revHint = S.loadedProjectDir
+    ? (S.showingBaseline ? ` <span class="badge warn">当前查看：改版前基线</span>` : ` <span class="badge ok">当前查看：改版后</span>`)
+    : "";
   host.innerHTML =
-    `<div style="font-size:12px;color:var(--text-2);margin-bottom:6px">共 <b>${bom.total_parts}</b> 颗物理器件（唯一 <b>${bom.unique_parts}</b> 种），基础库 <b>${bom.basic_part_refs}</b> / 扩展库 <b>${bom.extended_part_refs}</b>，预估换料费 <b>¥${bom.estimated_extended_fee_rmb}</b></div>` +
+    `<div style="font-size:12px;color:var(--text-2);margin-bottom:6px">共 <b>${bom.total_parts}</b> 颗物理器件（唯一 <b>${bom.unique_parts}</b> 种），基础库 <b>${bom.basic_part_refs}</b> / 扩展库 <b>${bom.extended_part_refs}</b>，预估换料费 <b>¥${bom.estimated_extended_fee_rmb}</b>${revHint}</div>` +
     `<table class="clean-tbl"><thead><tr><th>立创号</th><th>规格与封装</th><th>数量</th><th>库别</th></tr></thead><tbody>${rows}</tbody></table>`;
   host.querySelectorAll(".bom-row").forEach((tr) => {
     tr.addEventListener("click", () => {
@@ -2123,15 +2282,31 @@ function renderBomPane() {
 }
 
 /* ==================== 工程加载与 SSE 执行流 ==================== */
-async function refreshImpact(redraw = true) {
+async function refreshImpact(redraw = true, expectedEpoch = S.projectEpoch) {
+  if (S.impactAbortCtrl) { try { S.impactAbortCtrl.abort(); } catch {} }
+  const ctrl = new AbortController();
+  S.impactAbortCtrl = ctrl;
   const targets = document.getElementById("inp-targets").value.trim() || "R1";
   const hops = Number(document.getElementById("inp-hops").value || 1);
-  S.impact = await fetchJson(`/api/project/impact?${projectQueryParam()}&targets=${encodeURIComponent(targets)}&hops=${hops}`);
-  if (S.viewMode === "topo") renderTopoView();
-  else if (redraw && S.viewMode === "pcb") drawPcb();
+  try {
+    const data = await fetchJson(
+      `/api/project/impact?${projectQueryParam(activeProjectDir())}&targets=${encodeURIComponent(targets)}&hops=${hops}`,
+      { signal: ctrl.signal }
+    );
+    if (expectedEpoch !== S.projectEpoch) return;
+    S.impact = data;
+    if (S.viewMode === "topo") renderTopoView();
+    else if (redraw && S.viewMode === "pcb") drawPcb();
+  } catch (err) {
+    if (err?.name === "AbortError" || expectedEpoch !== S.projectEpoch) return;
+    S.impact = null;
+    if (S.viewMode === "topo") {
+      document.getElementById("topo-svg").innerHTML = "";
+    }
+  }
 }
 
-async function loadCurrentProjectViews(instruction, targets, hops, liveRecommended, actionLabel) {
+async function loadCurrentProjectViews(instruction, targets, hops, liveRecommended, actionLabel, expectedEpoch = S.projectEpoch) {
   S.signoffAfter = null;
   S.lastRun = null;
   S.aiReview = null;
@@ -2141,6 +2316,8 @@ async function loadCurrentProjectViews(instruction, targets, hops, liveRecommend
   S.loadedProjectDir = null;
   S.baselineOverview = null;
   S.healedOverview = null;
+  S.dfmBefore = null;
+  S.dfmAfter = null;
   S.showingBaseline = false;
   S.qaHistory = [];
   document.getElementById("rev-switch-wrap").style.display = "none";
@@ -2156,27 +2333,41 @@ async function loadCurrentProjectViews(instruction, targets, hops, liveRecommend
   document.getElementById("exec-diff-host").innerHTML = `<div style="color:var(--text-3);font-size:12px">点击右上角「${esc(actionLabel)}」启动 4-Agent 检查与自愈。</div>`;
   document.getElementById("raw-logs").textContent = "暂无日志";
 
+  const ctrl = new AbortController();
+  S.loadAbortCtrl = ctrl;
   const q = projectQueryParam();
-  const [ov, so, dfmRep] = await Promise.all([
-    fetchJson(`/api/project/overview?${q}`),
-    fetchJson(`/api/project/signoff?${q}`),
-    fetchJson(`/api/project/dfm?${q}`),
-  ]);
-  S.overview = ov;
-  S.baselineOverview = ov;
-  S.signoffBefore = so;
-  S.dfm = dfmRep;
+  try {
+    const [ov, so, dfmRep] = await Promise.all([
+      fetchJson(`/api/project/overview?${q}`, { signal: ctrl.signal }),
+      fetchJson(`/api/project/signoff?${q}`, { signal: ctrl.signal }),
+      fetchJson(`/api/project/dfm?${q}`, { signal: ctrl.signal }),
+    ]);
+    if (expectedEpoch !== S.projectEpoch) return;
+    S.overview = ov;
+    S.baselineOverview = ov;
+    S.signoffBefore = so;
+    S.dfmBefore = dfmRep;
+    S.dfmAfter = null;
+    S.dfm = dfmRep;
 
-  await refreshImpact(false);
-  renderBoardPickerList();
-  renderIssuesPane();
-  renderBomPane();
-  updateTopAndOverview();
-  if (S.viewMode === "pcb") fitBoardToCanvas();
-  loadOfficialViewerProject(null, "baseline");
+    await refreshImpact(false, expectedEpoch);
+    if (expectedEpoch !== S.projectEpoch) return;
+    renderBoardPickerList();
+    renderIssuesPane();
+    renderBomPane();
+    updateTopAndOverview();
+    if (S.viewMode === "pcb") fitBoardToCanvas();
+    loadOfficialViewerProject(null, "baseline", expectedEpoch);
+  } catch (err) {
+    if (err?.name === "AbortError" || expectedEpoch !== S.projectEpoch) return;
+    document.getElementById("top-status-text").textContent = "工程加载失败";
+    document.getElementById("issues-host").innerHTML =
+      `<div class="summary-box crit"><div class="summary-title">工程载入失败</div><div class="summary-sub">${esc(err?.message || "未知网络或解析错误")}</div></div>`;
+  }
 }
 
 async function selectCase(caseId) {
+  const epoch = beginProjectSwitch();
   S.customProjectDir = null;
   S.activeCaseId = caseId;
   const spec = S.cases.find((c) => c.case_id === caseId);
@@ -2187,27 +2378,37 @@ async function selectCase(caseId) {
       document.getElementById("sel-engine").value = "custom";
       document.getElementById("custom-llm-box").style.display = "block";
       document.getElementById("llm-provider").value = readyProv.id;
+      S.autoSwitchedForLlm = true;
       syncProviderPlaceholders();
     }
+  } else if (!spec.requires_llm_reasoning && S.autoSwitchedForLlm) {
+    document.getElementById("sel-engine").value = "deterministic";
+    document.getElementById("custom-llm-box").style.display = "none";
+    S.autoSwitchedForLlm = false;
+    syncEngineBadge();
   }
   await loadCurrentProjectViews(
     spec.instruction,
     (spec.target_designators || ["R1"]).join(","),
     spec.hops ?? 1,
     spec.live_recommended,
-    getActionButtonLabel(spec)
+    getActionButtonLabel(spec),
+    epoch
   );
 }
 
 async function loadLocalProject(rawDir) {
   const errEl = document.getElementById("local-err");
   errEl.style.display = "none";
+  const inspectEpoch = S.projectEpoch;
   try {
     const info = await fetchJson("/api/project/inspect-local", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ project_dir: rawDir.trim() }),
     });
+    if (inspectEpoch !== S.projectEpoch) return;
+    const epoch = beginProjectSwitch();
     S.activeCaseId = null;
     S.customProjectDir = info.project_dir;
     document.getElementById("board-picker").classList.remove("open");
@@ -2216,7 +2417,8 @@ async function loadLocalProject(rawDir) {
       (info.default_targets || ["R1"]).join(","),
       1,
       false,
-      info.critical_count > 0 || info.potential_savings_rmb > 0 ? "一键排雷并自愈" : "运行全板体检审计"
+      info.critical_count > 0 || info.potential_savings_rmb > 0 ? "一键排雷并自愈" : "运行全板体检审计",
+      epoch
     );
   } catch (err) {
     errEl.textContent = err.message;
@@ -2226,41 +2428,68 @@ async function loadLocalProject(rawDir) {
 
 async function bootstrap() {
   try {
-    const h = await fetchJson("/api/health");
-    document.getElementById("cli-dot").className = (h.lceda_available && h.lceda_doctor && !h.lceda_doctor.error) ? "dot ok" : "dot";
-  } catch { /* ignore */ }
+    try {
+      const h = await fetchJson("/api/health");
+      document.getElementById("cli-dot").className = (h.lceda_available && h.lceda_doctor && !h.lceda_doctor.error) ? "dot ok" : "dot";
+    } catch { /* ignore */ }
 
-  const [casesRes, benchRes, provRes] = await Promise.all([
-    fetchJson("/api/cases"),
-    fetchJson("/api/benchmark"),
-    fetchJson("/api/providers"),
-  ]);
-  S.cases = casesRes.cases || [];
-  S.providers = provRes.providers || [];
-  const provSel = document.getElementById("llm-provider");
-  if (S.providers.length) {
-    const preferred = S.providers.find((p) => p.id === "deepseek" && p.configured) || S.providers.find((p) => p.configured) || S.providers[0];
-    provSel.innerHTML = S.providers.map((p) => {
-      const tag = p.configured ? (p.uses_relay ? " [已就绪·网关]" : " [已就绪]") : "";
-      return `<option value="${esc(p.id)}">${esc(p.id)} · ${esc(p.vendor)} (${esc(p.effective_model)})${esc(tag)}</option>`;
-    }).join("");
-    provSel.value = preferred.id;
-    syncProviderPlaceholders();
+    const [casesRes, benchRes, provRes] = await Promise.all([
+      fetchJson("/api/cases"),
+      fetchJson("/api/benchmark"),
+      fetchJson("/api/providers"),
+    ]);
+    S.cases = casesRes.cases || [];
+    S.providers = provRes.providers || [];
+    const provSel = document.getElementById("llm-provider");
+    if (S.providers.length) {
+      const preferred = S.providers.find((p) => p.id === "deepseek" && p.configured) || S.providers.find((p) => p.configured) || S.providers[0];
+      provSel.innerHTML = S.providers.map((p) => {
+        const tag = p.configured ? (p.uses_relay ? " [已就绪·网关]" : " [已就绪]") : "";
+        return `<option value="${esc(p.id)}">${esc(p.id)} · ${esc(p.vendor)} (${esc(p.effective_model)})${esc(tag)}</option>`;
+      }).join("");
+      provSel.value = preferred.id;
+      syncProviderPlaceholders();
+    }
+    const rows = benchRes.rows || [];
+    document.getElementById("bench-mini").innerHTML = rows.length
+      ? rows.filter((r) => r.status !== "SKIPPED" || ["deepseek", "qwen", "gemini", "openai", "ollama"].includes(r.provider_id))
+          .map((r) => {
+            const tcNum = Number(r.tool_calls_total || 0);
+            const tc = tcNum ? ` · 工具${tcNum}次` : "";
+            const statTxt = r.status === "SKIPPED"
+              ? "未设密钥"
+              : `${Number(r.passed_cases || 0)}/${Number(r.total_cases || 0)} (${Number(r.avg_duration_ms || 0)}ms${tc})`;
+            return `<div style="display:flex;justify-content:space-between;padding:2px 0;"><span class="mono">${esc(r.provider_id)}</span><span>${esc(statTxt)}</span></div>`;
+          }).join("")
+      : "暂无评测记录";
+
+    if (S.cases.length) {
+      await selectCase(S.cases[0].case_id);
+    } else {
+      document.getElementById("picker-name").textContent = "未发现示例工程";
+      document.getElementById("issues-host").innerHTML =
+        `<div class="summary-box"><div class="summary-title">示例目录为空</div><div class="summary-sub">请在左上角工程切换器中输入本机 .eprj3 目录打开工程。</div></div>`;
+    }
+  } catch (err) {
+    document.getElementById("picker-name").textContent = "服务端连接异常";
+    document.getElementById("top-status-text").textContent = "初始化失败";
+    document.getElementById("issues-host").innerHTML =
+      `<div class="summary-box crit"><div class="summary-title">工作台初始化失败</div><div class="summary-sub">${esc(err?.message || "无法连接后端服务，请刷新重试")}</div></div>`;
   }
-  const rows = benchRes.rows || [];
-  document.getElementById("bench-mini").innerHTML = rows.length
-    ? rows.filter((r) => r.status !== "SKIPPED" || ["deepseek", "qwen", "gemini", "openai", "ollama"].includes(r.provider_id))
-        .map((r) => {
-          const tc = r.tool_calls_total ? ` · 工具${r.tool_calls_total}次` : "";
-          return `<div style="display:flex;justify-content:space-between;padding:2px 0;"><span class="mono">${esc(r.provider_id)}</span><span>${r.status === "SKIPPED" ? "未设密钥" : `${r.passed_cases}/${r.total_cases} (${r.avg_duration_ms}ms${tc})`}</span></div>`;
-        }).join("")
-    : "暂无评测记录";
-
-  if (S.cases.length) await selectCase(S.cases[0].case_id);
 }
 
 async function runWorkflow() {
   if (S.running || (!S.activeCaseId && !S.customProjectDir)) return;
+  if (document.getElementById("sel-engine").value === "custom" && !validateApiKeyNotUrl()) {
+    mask.classList.add("open");
+    document.getElementById("llm-key").focus();
+    return;
+  }
+  const epoch = S.projectEpoch;
+  if (S.sseAbortCtrl) { try { S.sseAbortCtrl.abort(); } catch {} }
+  const ctrl = new AbortController();
+  S.sseAbortCtrl = ctrl;
+
   S.running = true;
   const btn = document.getElementById("btn-run");
   const prevLabel = btn.textContent;
@@ -2271,6 +2500,7 @@ async function runWorkflow() {
   const stepState = {};
   const logs = [];
   let toolCallCount = 0;
+  let gotTerminal = false;
   renderExecSteps(stepState);
   document.getElementById("raw-logs").textContent = "";
 
@@ -2291,90 +2521,142 @@ async function runWorkflow() {
     lock_board_outline: true,
   };
 
+  const processBlock = async (blk) => {
+    if (!blk.trim() || epoch !== S.projectEpoch) return;
+    let evName = "message", dataLines = [];
+    for (const ln of blk.split(/\r?\n/)) {
+      if (ln.startsWith(":")) continue;
+      if (ln.startsWith("event:")) evName = ln.slice(6).trim();
+      else if (ln.startsWith("data:")) dataLines.push(ln.slice(5).trim());
+    }
+    const dataStr = dataLines.join("\n");
+    if (!dataStr) return;
+    const parsed = JSON.parse(dataStr);
+    if (epoch !== S.projectEpoch) return;
+
+    if (evName === "agent_event") {
+      logs.push(`[${parsed.timestamp}] [${parsed.agent}:${parsed.phase}] ${parsed.message}`);
+      document.getElementById("raw-logs").textContent = logs.join("\n");
+      if (parsed.agent === "planner" && parsed.phase === "tool_call") {
+        toolCallCount += 1;
+        stepState.planner = { cls: "running", msg: `[工具探索 #${toolCallCount}] ${parsed.message}` };
+        renderExecSteps(stepState);
+      } else if (parsed.agent === "orchestrator" && parsed.phase === "self_correction") {
+        stepState.planner = { cls: "running", msg: parsed.message };
+        renderExecSteps(stepState);
+      } else if (["topology", "planner", "executor", "auditor"].includes(parsed.agent)) {
+        const cls = (parsed.status === "started" || parsed.status === "info") ? "running" : parsed.status;
+        stepState[parsed.agent] = { cls, msg: parsed.message };
+        renderExecSteps(stepState);
+      }
+    } else if (evName === "result") {
+      gotTerminal = true;
+      S.lastRun = parsed;
+      if (parsed.ai_review) S.aiReview = parsed.ai_review;
+      if (parsed.signoff_before) S.signoffBefore = parsed.signoff_before;
+      if (parsed.signoff_after) S.signoffAfter = parsed.signoff_after;
+      if (parsed.dfm_before) S.dfmBefore = parsed.dfm_before;
+      if (parsed.dfm_after) {
+        S.dfmAfter = parsed.dfm_after;
+        S.dfm = parsed.dfm_after;
+      } else if (parsed.status === "PASSED" && parsed.work_project_dir) {
+        try {
+          const dfmAfter = await fetchJson(`/api/project/dfm?${projectQueryParam(parsed.work_project_dir)}`, { signal: ctrl.signal });
+          if (epoch !== S.projectEpoch) return;
+          S.dfmAfter = dfmAfter;
+          S.dfm = dfmAfter;
+        } catch { /* ignore */ }
+      }
+      const hasChanges = Boolean(parsed.eco_diff?.modified_components?.length || parsed.eco_diff?.widened_net_tracks?.length);
+      if (parsed.status === "PASSED" && parsed.work_project_dir && hasChanges) {
+        S.loadedProjectDir = parsed.work_project_dir;
+        S.showingBaseline = false;
+        try {
+          const healedOv = await fetchJson(`/api/project/overview?${projectQueryParam(parsed.work_project_dir)}`, { signal: ctrl.signal });
+          if (epoch !== S.projectEpoch) return;
+          S.healedOverview = healedOv;
+          S.overview = healedOv;
+        } catch { /* ignore */ }
+        document.getElementById("rev-switch-wrap").style.display = "inline-flex";
+        document.getElementById("btn-rev-base").classList.remove("active");
+        document.getElementById("btn-rev-healed").classList.add("active");
+        loadOfficialViewerProject(parsed.work_project_dir, `healed_${Date.now()}`, epoch);
+      }
+      renderExecResult(parsed);
+      renderIssuesPane();
+      renderBomPane();
+      updateTopAndOverview();
+      if (S.viewMode === "pcb") drawPcb();
+      if (
+        (parsed.signoff_after && parsed.signoff_before &&
+          (parsed.signoff_after.critical_count < parsed.signoff_before.critical_count ||
+           parsed.signoff_after.health_score > parsed.signoff_before.health_score)) ||
+        (parsed.dfm_after && parsed.dfm_before &&
+          parsed.dfm_after.dfm_score > parsed.dfm_before.dfm_score)
+      ) {
+        document.querySelector('.tab-btn[data-tab="pane-issues"]').click();
+      }
+    } else if (evName === "error") {
+      gotTerminal = true;
+      document.getElementById("exec-diff-host").innerHTML = `<div class="summary-box crit"><div class="summary-title">运行出错</div><div class="summary-sub">${esc(parsed.message)}</div></div>`;
+    }
+  };
+
   try {
     const resp = await fetch("/api/eco/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      signal: ctrl.signal,
     });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    if (!resp.ok) {
+      let msg = `HTTP ${resp.status}`;
+      const raw = await resp.text().catch(() => "");
+      if (raw) {
+        try { const j = JSON.parse(raw); msg = j.detail || msg; } catch { msg = raw.slice(0, 300) || msg; }
+      }
+      throw new Error(msg);
+    }
     const reader = resp.body.getReader();
     const decoder = new TextDecoder("utf-8");
     let buf = "";
 
     while (true) {
       const { value, done } = await reader.read();
+      if (epoch !== S.projectEpoch) {
+        try { await reader.cancel(); } catch {}
+        return;
+      }
       if (done) break;
       buf += decoder.decode(value, { stream: true });
-      const blocks = buf.split("\n\n");
+      const blocks = buf.split(/\r?\n\r?\n/);
       buf = blocks.pop() || "";
       for (const blk of blocks) {
-        if (!blk.trim()) continue;
-        let evName = "message", dataStr = "";
-        for (const ln of blk.split("\n")) {
-          if (ln.startsWith("event:")) evName = ln.slice(6).trim();
-          else if (ln.startsWith("data:")) dataStr += ln.slice(5).trim();
-        }
-        if (!dataStr) continue;
-        const parsed = JSON.parse(dataStr);
-        if (evName === "agent_event") {
-          logs.push(`[${parsed.timestamp}] [${parsed.agent}:${parsed.phase}] ${parsed.message}`);
-          document.getElementById("raw-logs").textContent = logs.join("\n");
-          if (parsed.agent === "planner" && parsed.phase === "tool_call") {
-            toolCallCount += 1;
-            stepState.planner = { cls: "running", msg: `[工具探索 #${toolCallCount}] ${parsed.message}` };
-            renderExecSteps(stepState);
-          } else if (parsed.agent === "orchestrator" && parsed.phase === "self_correction") {
-            stepState.planner = { cls: "running", msg: parsed.message };
-            renderExecSteps(stepState);
-          } else if (["topology", "planner", "executor", "auditor"].includes(parsed.agent)) {
-            const cls = (parsed.status === "started" || parsed.status === "info") ? "running" : parsed.status;
-            stepState[parsed.agent] = { cls, msg: parsed.message };
-            renderExecSteps(stepState);
-          }
-        } else if (evName === "result") {
-          S.lastRun = parsed;
-          if (parsed.ai_review) S.aiReview = parsed.ai_review;
-          if (parsed.signoff_before) S.signoffBefore = parsed.signoff_before;
-          if (parsed.signoff_after) S.signoffAfter = parsed.signoff_after;
-          if (parsed.dfm_after) S.dfm = parsed.dfm_after;
-          else if (parsed.status === "PASSED" && parsed.work_project_dir) {
-            try { S.dfm = await fetchJson(`/api/project/dfm?${projectQueryParam(parsed.work_project_dir)}`); } catch { /* ignore */ }
-          }
-          const hasChanges = Boolean(parsed.eco_diff?.modified_components?.length || parsed.eco_diff?.widened_net_tracks?.length);
-          if (parsed.status === "PASSED" && parsed.work_project_dir && hasChanges) {
-            S.loadedProjectDir = parsed.work_project_dir;
-            S.showingBaseline = false;
-            try {
-              S.healedOverview = await fetchJson(`/api/project/overview?${projectQueryParam(parsed.work_project_dir)}`);
-              S.overview = S.healedOverview;
-            } catch { /* ignore */ }
-            document.getElementById("rev-switch-wrap").style.display = "inline-flex";
-            document.getElementById("btn-rev-base").classList.remove("active");
-            document.getElementById("btn-rev-healed").classList.add("active");
-            loadOfficialViewerProject(parsed.work_project_dir, `healed_${Date.now()}`);
-          }
-          renderExecResult(parsed);
-          renderIssuesPane();
-          renderBomPane();
-          updateTopAndOverview();
-          if (S.viewMode === "pcb") drawPcb();
-          if (parsed.signoff_after && parsed.signoff_before &&
-              (parsed.signoff_after.critical_count < parsed.signoff_before.critical_count ||
-               parsed.signoff_after.health_score > parsed.signoff_before.health_score)) {
-            document.querySelector('.tab-btn[data-tab="pane-issues"]').click();
-          }
-        } else if (evName === "error") {
-          document.getElementById("exec-diff-host").innerHTML = `<div class="summary-box crit"><div class="summary-title">运行出错</div><div class="summary-sub">${esc(parsed.message)}</div></div>`;
-        }
+        await processBlock(blk);
       }
     }
+    buf += decoder.decode();
+    if (buf.trim() && epoch === S.projectEpoch) {
+      await processBlock(buf);
+    }
+    if (!gotTerminal && epoch === S.projectEpoch) {
+      for (const k of Object.keys(stepState)) {
+        if (stepState[k]?.cls === "running") stepState[k] = { cls: "failed", msg: "连接意外中断" };
+      }
+      renderExecSteps(stepState);
+      document.getElementById("exec-diff-host").innerHTML =
+        `<div class="summary-box crit"><div class="summary-title">推送连接意外中断</div><div class="summary-sub">服务端事件流在返回最终结果前关闭，请检查网络连接后重试。</div></div>`;
+    }
   } catch (err) {
+    if (err?.name === "AbortError" || epoch !== S.projectEpoch) return;
     document.getElementById("exec-diff-host").innerHTML = `<div class="summary-box crit"><div class="summary-title">请求失败</div><div class="summary-sub">${esc(err.message)}</div></div>`;
   } finally {
-    S.running = false;
-    btn.disabled = false;
-    btn.textContent = prevLabel;
+    if (S.sseAbortCtrl === ctrl) S.sseAbortCtrl = null;
+    if (epoch === S.projectEpoch) {
+      S.running = false;
+      btn.disabled = false;
+      btn.textContent = prevLabel;
+    }
   }
 }
 
@@ -2439,7 +2721,7 @@ window.addEventListener("mousemove", (e) => {
       const c = hit.comp;
       const { critMap, saveMap } = getOverlayMaps();
       const warnTag = critMap[c.designator] ? ` · <b style="color:var(--crit)">${esc(critMap[c.designator].title)}</b>`
-        : (saveMap[c.designator] ? ` · <b style="color:var(--warn)">可省 ¥20 (${esc(saveMap[c.designator].new_lcsc)})</b>` : "");
+        : (saveMap[c.designator] ? ` · <b style="color:var(--warn)">可省 ¥${Number(saveMap[c.designator].estimated_savings_rmb ?? 20)} (${esc(saveMap[c.designator].new_lcsc)})</b>` : "");
       hud.innerHTML = `<span class="mono"><b>${esc(c.designator)}</b> ${esc(c.value || "-")} · ${esc(c.footprint || "-")} · ${esc(c.lcsc_part || "未绑料号")}</span>${warnTag}`;
       hud.style.display = "block";
       canvas.style.cursor = "pointer";
@@ -2458,6 +2740,7 @@ window.addEventListener("mouseup", (e) => {
     const rect = canvas.getBoundingClientRect();
     const [wx, wy] = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
     const hit = hitTestComponent(wx, wy);
+    S.selectedNets = [];
     S.selectedDes = hit ? hit.des : null;
     showComponentCard(S.selectedDes);
     if (hit) {
@@ -2491,16 +2774,34 @@ document.getElementById("btn-viewer-fit").addEventListener("click", async () => 
 
 async function switchRevisionView(showBase) {
   if (!S.lastRun?.work_project_dir) return;
+  const changed = S.showingBaseline !== showBase;
   S.showingBaseline = showBase;
   document.getElementById("btn-rev-base").classList.toggle("active", showBase);
   document.getElementById("btn-rev-healed").classList.toggle("active", !showBase);
   if (showBase && S.baselineOverview) {
     S.overview = S.baselineOverview;
-    loadOfficialViewerProject(null, "baseline_cmp");
+    S.dfm = S.dfmBefore || S.dfm;
+    loadOfficialViewerProject(null, "baseline_cmp", S.projectEpoch);
   } else if (!showBase && S.healedOverview) {
     S.overview = S.healedOverview;
-    loadOfficialViewerProject(S.lastRun.work_project_dir, "healed_cmp");
+    S.dfm = S.dfmAfter || S.dfmBefore || S.dfm;
+    loadOfficialViewerProject(S.lastRun.work_project_dir, "healed_cmp", S.projectEpoch);
   }
+  if (changed && S.qaHistory.length) {
+    S.qaHistory = [];
+    const box = document.getElementById("qa-messages");
+    const note = document.createElement("div");
+    note.className = "summary-box";
+    note.innerHTML = `<div class="summary-sub">已切换至「${showBase ? "改版前基线" : "改版后副本"}」，已自动重置多轮问答上下文以避免跨版本混淆。</div>`;
+    box.appendChild(note);
+    box.scrollTop = box.scrollHeight;
+  }
+  updateTopAndOverview();
+  renderIssuesPane();
+  renderBomPane();
+  showComponentCard(S.selectedDes);
+  refreshImpact(false);
+  updateCadStatus();
   drawPcb();
 }
 document.getElementById("btn-rev-base").addEventListener("click", () => switchRevisionView(true));
@@ -2509,6 +2810,13 @@ document.getElementById("btn-rev-healed").addEventListener("click", () => switch
 async function sendCircuitQuestion(rawQ) {
   const q = (rawQ ?? document.getElementById("inp-qa").value).trim();
   if (!q) return;
+  if (document.getElementById("sel-engine").value === "custom" && !validateApiKeyNotUrl()) {
+    mask.classList.add("open");
+    document.getElementById("llm-key").focus();
+    return;
+  }
+  const epoch = S.projectEpoch;
+  const revAtAsk = S.showingBaseline;
   const box = document.getElementById("qa-messages");
   const btn = document.getElementById("btn-send-qa");
   document.getElementById("inp-qa").value = "";
@@ -2528,7 +2836,7 @@ async function sendCircuitQuestion(rawQ) {
   btn.disabled = true;
 
   const isCustomLlm = document.getElementById("sel-engine").value === "custom";
-  const targetOverride = (!S.showingBaseline && S.loadedProjectDir) ? S.loadedProjectDir : (S.customProjectDir || null);
+  const targetOverride = activeProjectDir();
   try {
     const res = await fetchJson("/api/project/ask", {
       method: "POST",
@@ -2544,6 +2852,7 @@ async function sendCircuitQuestion(rawQ) {
         custom_base_url: isCustomLlm ? (document.getElementById("llm-url").value.trim() || null) : null,
       }),
     });
+    if (epoch !== S.projectEpoch || revAtAsk !== S.showingBaseline) return;
     S.qaHistory.push({ role: "user", content: q }, { role: "assistant", content: res.answer || "" });
     const tcLen = (res.tool_calls_trace || []).length;
     const desPills = (res.referenced_designators || []).map((d) => `<span class="des-pill" data-qa-des="${esc(d)}">${esc(d)}</span>`).join("");
@@ -2552,7 +2861,7 @@ async function sendCircuitQuestion(rawQ) {
       ? `<button type="button" class="mini-edit-btn" data-qa-eco="${esc(res.suggested_eco_instruction)}">送入 ECO 执行</button>`
       : "";
     botDiv.innerHTML =
-      `<div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-3);margin-bottom:4px;"><span class="mono">${esc(res.model || "advisor")}${tcLen ? ` · 工具${tcLen}次` : ""}</span><span class="mono">${res.duration_ms || 0}ms</span></div>` +
+      `<div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-3);margin-bottom:4px;"><span class="mono">${esc(res.model || "advisor")}${tcLen ? ` · 工具${tcLen}次` : ""}</span><span class="mono">${Number(res.duration_ms || 0)}ms</span></div>` +
       `<div style="white-space:pre-wrap;line-height:1.55;">${formatLiteMd(res.answer || "")}</div>` +
       ((desPills || netPills || ecoBtn) ? `<div style="margin-top:6px;display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;"><div class="des-pills" style="margin-top:0;">${desPills}${netPills}</div>${ecoBtn}</div>` : "");
     botDiv.querySelectorAll("[data-qa-des]").forEach((el) => el.addEventListener("click", () => focusOnDesignator(el.getAttribute("data-qa-des"))));
@@ -2568,6 +2877,7 @@ async function sendCircuitQuestion(rawQ) {
       });
     }
   } catch (err) {
+    if (epoch !== S.projectEpoch) return;
     botDiv.innerHTML = `<span style="color:var(--crit)">问答请求失败：${esc(err.message)}</span>`;
   } finally {
     btn.disabled = false;
@@ -2592,7 +2902,7 @@ document.getElementById("export-pop").querySelectorAll("button[data-export]").fo
   btn.addEventListener("click", () => {
     const kind = btn.getAttribute("data-export");
     const ep = kind === "bom" ? "bom.csv" : (kind === "cpl" ? "cpl.csv" : "report.html");
-    const targetDir = (S.lastRun?.status === "PASSED" && S.lastRun?.work_project_dir) ? S.lastRun.work_project_dir : null;
+    const targetDir = activeProjectDir();
     const url = `/api/project/export/${ep}?${projectQueryParam(targetDir)}`;
     const a = document.createElement("a");
     a.href = url;
@@ -2632,6 +2942,7 @@ document.getElementById("inp-instruction").addEventListener("input", (e) => {
 
 document.getElementById("cc-close").addEventListener("click", () => {
   S.selectedDes = null;
+  S.selectedNets = [];
   showComponentCard(null);
   drawPcb();
 });
@@ -2724,35 +3035,53 @@ async function runAiSemanticReview() {
     document.getElementById("custom-llm-box").style.display = "block";
     syncEngineBadge();
   }
+  if (!validateApiKeyNotUrl()) {
+    mask.classList.add("open");
+    document.getElementById("llm-key").focus();
+    return;
+  }
+  const epoch = S.projectEpoch;
+  const targetDir = activeProjectDir();
   if (btn) { btn.disabled = true; btn.textContent = "审图中..."; }
   try {
     const res = await fetchJson("/api/project/ai-review", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        case_id: S.customProjectDir ? null : S.activeCaseId,
-        project_dir: S.customProjectDir || null,
+        case_id: targetDir ? null : S.activeCaseId,
+        project_dir: targetDir,
         provider: document.getElementById("llm-provider").value || "deepseek",
         model: document.getElementById("llm-model").value.trim() || null,
         custom_api_key: document.getElementById("llm-key").value.trim() || null,
         custom_base_url: document.getElementById("llm-url").value.trim() || null,
       }),
     });
+    if (epoch !== S.projectEpoch) return;
     S.aiReview = res.ai_review;
     renderIssuesPane();
   } catch (e) {
+    if (epoch !== S.projectEpoch) return;
     alert("运行方向 9 AI 深度审图前，请先在右上角 ⚙ 填写 API Key（或配置本机 .env）：\n" + e.message);
     mask.classList.add("open");
     loadMcpConfigPreview();
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "运行深度审图"; }
+    if (btn && epoch === S.projectEpoch) { btn.disabled = false; btn.textContent = "运行深度审图"; }
   }
 }
 document.getElementById("btn-open-settings").addEventListener("click", () => { mask.classList.add("open"); loadMcpConfigPreview(); });
 document.getElementById("btn-close-settings").addEventListener("click", () => mask.classList.remove("open"));
 mask.addEventListener("click", (e) => { if (e.target === mask) mask.classList.remove("open"); });
 
+function validateApiKeyNotUrl() {
+  const keyVal = document.getElementById("llm-key").value.trim();
+  const warnEl = document.getElementById("llm-key-warn");
+  const isUrl = /^https?:\/\//i.test(keyVal);
+  if (warnEl) warnEl.style.display = isUrl ? "block" : "none";
+  return !isUrl;
+}
+document.getElementById("llm-key").addEventListener("input", validateApiKeyNotUrl);
 document.getElementById("sel-engine").addEventListener("change", (e) => {
+  S.autoSwitchedForLlm = false;
   document.getElementById("custom-llm-box").style.display = e.target.value === "custom" ? "block" : "none";
   syncEngineBadge();
 });
@@ -2780,6 +3109,11 @@ document.querySelectorAll(".link-btn").forEach((b) => {
 });
 document.getElementById("btn-test-llm").addEventListener("click", async () => {
   const st = document.getElementById("llm-test-status");
+  if (!validateApiKeyNotUrl()) {
+    st.style.color = "var(--crit)";
+    st.textContent = "API Key 不可填写 http(s) URL，请填入上方 Base URL 框";
+    return;
+  }
   const btn = document.getElementById("btn-test-llm");
   btn.disabled = true;
   st.style.color = "var(--text-3)";
@@ -2806,11 +3140,28 @@ document.getElementById("btn-test-llm").addEventListener("click", async () => {
 });
 document.getElementById("btn-copy-mcp").addEventListener("click", async () => {
   const txt = document.getElementById("mcp-cfg-pre").textContent;
+  const msgEl = document.getElementById("mcp-copy-msg");
   try {
-    await navigator.clipboard.writeText(txt);
-    document.getElementById("mcp-copy-msg").textContent = "已复制到剪贴板";
-    setTimeout(() => { document.getElementById("mcp-copy-msg").textContent = ""; }, 2000);
-  } catch { /* ignore */ }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(txt);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = txt;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      if (!ok) throw new Error("copy unavailable");
+    }
+    msgEl.style.color = "var(--ok)";
+    msgEl.textContent = "已复制到剪贴板";
+    setTimeout(() => { msgEl.textContent = ""; }, 2000);
+  } catch {
+    msgEl.style.color = "var(--crit)";
+    msgEl.textContent = "自动复制受限，请手动选中上方 JSON 复制";
+  }
 });
 
 document.getElementById("btn-activate-eda").addEventListener("click", async () => {

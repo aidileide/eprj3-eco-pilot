@@ -18,14 +18,111 @@ from eprj3_eco_pilot.signoff import SignoffReport, run_hardware_signoff
 EventCallback = Callable[[AgentEvent], None]
 
 
+_EXPLICIT_DES_PREFIXES: frozenset[str] = frozenset(
+    {
+        "R",
+        "C",
+        "U",
+        "D",
+        "L",
+        "Q",
+        "J",
+        "Y",
+        "F",
+        "K",
+        "SW",
+        "LED",
+        "FB",
+        "RN",
+        "CN",
+        "CON",
+        "IC",
+        "LDO",
+        "BAT",
+        "BZ",
+        "BT",
+    }
+)
+_SMD_CODE_DIGITS: frozenset[str] = frozenset(
+    {"0201", "0402", "0603", "0805", "1206", "1210", "2010", "2512"}
+)
+_NON_DES_HW_TOKENS: frozenset[str] = frozenset(
+    {
+        "BAT54",
+        "BT4",
+        "BT5",
+        "LDO18",
+        "LDO25",
+        "LDO33",
+        "LDO5",
+        "F030",
+        "F103",
+        "F407",
+        "F411",
+        "F429",
+        "R0",
+        "R00",
+        "R000",
+        "R01",
+        "R010",
+        "R050",
+        "R100",
+        "R220",
+        "R330",
+        "R470",
+        "IC1",
+        "IC2",
+    }
+)
+# 允许 / 与 - 分隔多个位号（如 R999/R998、R998-R999），并覆盖 1~4 位位号数字；排除小数点及字母数字黏连
+_DES_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_.])([A-Za-z]{1,4})(\d{1,4})(?![A-Za-z0-9_.])")
+_INFER_DES_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z]{1,4}\d{1,4})(?![A-Za-z0-9_])")
+
+
+def extract_missing_designators_from_instruction(project: ProjectModel, instruction: str) -> list[str]:
+    """检测自然语言指令中显式指向、但在当前工程内并不存在的元器件位号（如 R999、U99、R9999）。"""
+    all_des = {
+        c.designator.upper() for c in project.pcb_components if c.designator
+    } | {
+        c.designator.upper() for c in project.sch_components if not c.is_power_or_port and c.designator
+    }
+    nets_upper = {n.strip().upper() for n in project.nets if n and n.strip()}
+    missing: list[str] = []
+    for m in _DES_TOKEN_RE.finditer(instruction):
+        prefix = m.group(1).upper()
+        num_str = m.group(2)
+        tok = f"{prefix}{num_str}"
+        if prefix not in _EXPLICIT_DES_PREFIXES:
+            continue
+        if tok in all_des or tok in nets_upper:
+            continue
+        # 排除立创 C 料号（如 C1525 / C23162）与片式阻容封装码（如 R0603 / C0402）
+        if prefix == "C" and len(num_str) >= 4:
+            continue
+        if prefix in ("R", "C", "L") and num_str in _SMD_CODE_DIGITS:
+            continue
+        # 排除常见芯片/型号/丝印阻值简写（仅在工程无此位号时生效）
+        if tok in _NON_DES_HW_TOKENS:
+            continue
+        if prefix == "R" and num_str.startswith("0"):
+            continue
+        # 排除 PCB 层数简称（如 L1层 / L2层 / L4层 / L2 层 / L4 layer），不使用 \b 防汉字边界失效
+        if prefix == "L" and num_str in ("1", "2", "3", "4", "6", "8"):
+            if re.search(rf"(?<![A-Za-z0-9]){re.escape(tok)}\s*(?:层|板|layer)", instruction, re.I):
+                continue
+        if tok not in missing:
+            missing.append(tok)
+    return missing
+
+
 def _infer_targets_from_instruction(project: ProjectModel, instruction: str) -> list[str]:
-    """当用户未显式指定 --targets 时，从自然语言指令中提取工程里存在的真实位号。"""
+    """当用户未显式指定 --targets 时，从自然语言指令中提取工程里存在的真实位号（兼容紧凑无空格中文）。"""
     all_des = sorted(
         {c.designator for c in project.pcb_components if c.designator}
         | {c.designator for c in project.sch_components if not c.is_power_or_port and c.designator}
     )
     valid_upper = {d.upper(): d for d in all_des}
-    tokens = re.findall(r"\b([A-Za-z]{1,4}\d{1,4})\b", instruction)
+    tokens = _INFER_DES_RE.findall(instruction)
     found: list[str] = []
     for tok in tokens:
         up = tok.upper()
@@ -33,6 +130,10 @@ def _infer_targets_from_instruction(project: ProjectModel, instruction: str) -> 
             found.append(valid_upper[up])
     if found:
         return found
+
+    # 若指令显式指向了工程中不存在的位号（如 R999 / U99 / R9999），禁止静默回退到 R1
+    if extract_missing_designators_from_instruction(project, instruction):
+        return []
 
     for prefix in ("R", "C", "U", "D", "LED"):
         for d in all_des:
@@ -57,26 +158,65 @@ class TopologyImpactAgent:
         project = load_project(request.project_dir)
         sch_real_count = sum(1 for c in project.sch_components if not c.is_power_or_port and c.designator)
 
-        targets = list(request.target_designators) or _infer_targets_from_instruction(project, request.instruction)
-        if not targets:
+        all_real_des = sorted(
+            {c.designator for c in project.pcb_components if c.designator}
+            | {c.designator for c in project.sch_components if not c.is_power_or_port and c.designator}
+        )
+        all_real_upper = {d.upper(): d for d in all_real_des}
+
+        missing_explicit = [
+            t.strip() for t in request.target_designators if t.strip() and t.strip().upper() not in all_real_upper
+        ]
+        valid_explicit = [
+            all_real_upper[t.strip().upper()]
+            for t in request.target_designators
+            if t.strip() and t.strip().upper() in all_real_upper
+        ]
+        missing_in_inst = (
+            missing_explicit
+            if request.target_designators
+            else extract_missing_designators_from_instruction(project, request.instruction)
+        )
+        targets = (
+            valid_explicit
+            if request.target_designators
+            else _infer_targets_from_instruction(project, request.instruction)
+        )
+        if not targets and not missing_in_inst:
             raise ValueError("工程内未找到可供分析的器件位号")
 
-        log(
-            "impact_subgraph",
-            "info",
-            f"已载入 {sch_real_count} 颗原理图器件 / {len(project.pcb_components)} 颗 PCB 封装 / {len(project.nets)} 条网络，正在切割 {targets} 的 {request.hops}-hop 影响子图。",
-            sch_parts=sch_real_count,
-            pcb_parts=len(project.pcb_components),
-            nets=len(project.nets),
-            targets=targets,
-        )
-
-        impact = compute_impact_subgraph(
-            project,
-            target_designators=targets,
-            hops=request.hops,
-            ignore_power_nets=True,
-        )
+        if missing_in_inst and not targets:
+            log(
+                "impact_subgraph",
+                "failed",
+                f"指令显式指向不存在的器件位号 {missing_in_inst}，已拒绝静默回退至默认位号。",
+                missing_designators=missing_in_inst,
+            )
+            impact = ImpactAnalysis(
+                target_designators=list(missing_in_inst),
+                hops=request.hops,
+                ignored_global_nets=[],
+                affected_designators=[],
+                affected_signal_nets=[],
+                boundary_nets=[],
+                untouched_designators=all_real_des,
+            )
+        else:
+            log(
+                "impact_subgraph",
+                "info",
+                f"已载入 {sch_real_count} 颗原理图器件 / {len(project.pcb_components)} 颗 PCB 封装 / {len(project.nets)} 条网络，正在切割 {targets} 的 {request.hops}-hop 影响子图。",
+                sch_parts=sch_real_count,
+                pcb_parts=len(project.pcb_components),
+                nets=len(project.nets),
+                targets=targets,
+            )
+            impact = compute_impact_subgraph(
+                project,
+                target_designators=targets,
+                hops=request.hops,
+                ignore_power_nets=True,
+            )
         bom_report = audit_bom_and_supply_chain(project)
         signoff_before = run_hardware_signoff(project)
 

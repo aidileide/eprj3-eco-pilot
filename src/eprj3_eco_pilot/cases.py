@@ -94,7 +94,11 @@ def evaluate_case_expectation(spec: CaseSpec, result: AgentRunResult, provider: 
         return False
     if spec.semantic_checks:
         after_proj = load_project(result.work_project_dir)
-        sem_ok, _ = verify_semantic_eco_checks(after_proj, spec.semantic_checks)
+        sem_ok, _ = verify_semantic_eco_checks(
+            after_proj,
+            spec.semantic_checks,
+            modified_count=len(result.eco_diff.modified_components),
+        )
         if not sem_ok:
             return False
     return True

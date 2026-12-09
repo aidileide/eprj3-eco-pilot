@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 import re
+from typing import Any
 
 from eprj3_eco_pilot.agents.executor_agent import sha256_project_tree
 from eprj3_eco_pilot.agents.schemas import (
@@ -16,11 +17,12 @@ from eprj3_eco_pilot.agents.schemas import (
     ElectricalAuditItem,
 )
 from eprj3_eco_pilot.diff import compute_eco_diff, render_eco_diff_markdown
-from eprj3_eco_pilot.graph import audit_bom_and_supply_chain
+from eprj3_eco_pilot.graph import _normalize_jlcpcb_class, audit_bom_and_supply_chain
 from eprj3_eco_pilot.models import BomAuditReport, ConstraintLock, ImpactAnalysis, ProjectModel
 from eprj3_eco_pilot.parser import load_project
 from eprj3_eco_pilot.pcb_dfm import run_pcb_dfm_audit, verify_track_widening_clearance
 from eprj3_eco_pilot.signoff import (
+    ALL_VERIFIED_PARTS,
     SignoffReport,
     parse_capacitance_farads,
     parse_resistance_ohms,
@@ -53,7 +55,124 @@ def _check_bat_n_isolation(project: ProjectModel) -> ElectricalAuditItem | None:
     )
 
 
-_SMD_PKG_RE = re.compile(r"(?<!\d)(0201|0402|0603|0805|1206|1210)(?!\d)")
+_SMD_PKG_RE = re.compile(r"(?<!\d)(0201|0402|0603|0805|1206|1210|2010|2512)(?!\d)")
+
+_VERIFIED_KIND_BY_LCSC: dict[str, str] = {
+    str(item["lcsc_part"]).upper(): str(item["kind"]).upper()
+    for item in ALL_VERIFIED_PARTS
+    if item.get("lcsc_part") and item.get("kind")
+}
+
+_GENERIC_FP_TOKENS: frozenset[str] = frozenset(
+    {"SMD", "SMT", "TH", "THT", "PLUGIN", "THROUGHHOLE", "插件", "贴片", "直插"}
+)
+_CUSTOM_FP_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "SMD",
+        "SMT",
+        "THT",
+        "TH",
+        "MM",
+        "BL",
+        "TL",
+        "BR",
+        "TR",
+        "RD",
+        "FD",
+        "EP",
+        "CAP",
+        "RES",
+        "IND",
+        "OSC",
+        "CONN",
+        "LED",
+        "DIODE",
+        "SW",
+        "TYPE",
+        "P",
+        "L",
+        "W",
+        "LS",
+        "BD",
+    }
+)
+
+
+def _norm_qfn_family(prefix: str, pins: str) -> str:
+    up = prefix.upper()
+    if up in ("HWQFN", "WQFN", "UQFN", "VQFN"):
+        up = "QFN"
+    return f"{up}-{pins}"
+
+
+# 使用 (?<![A-Za-z0-9]) / (?![0-9]) 代替 \b，兼容立创封装中广泛使用的 `_` 尺寸后缀/前缀及 L/FL/AB 字母后缀
+_IC_SEMI_PATTERNS: tuple[tuple[re.Pattern[str], Any], ...] = (
+    # SOT 族（优先精确匹配带脚数的 SOT-23-3/5/6/8 及其 L/_ 变体，防止 5/6 脚跌落成 3 脚 SOT-23）
+    (
+        re.compile(r"(?<![A-Za-z0-9])SOT[-_ ]?23[-_ ]([3568])L?(?![0-9])", re.I),
+        lambda m: "SOT-23" if m.group(1) == "3" else f"SOT-23-{m.group(1)}",
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9])SOT[-_ ]?223(?:[-_ ]\d+L?)?(?![0-9])", re.I),
+        lambda _: "SOT-223",
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9])SOT[-_ ]?(23|89|323|353|363|523)(?:[-_ ]3L?)?(?![-_ ]?\d)", re.I),
+        lambda m: f"SOT-{m.group(1)}",
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9])SC[-_ ]?(70|88)(?:[-_ ](\d+)L?)?(?![0-9])", re.I),
+        lambda m: f"SC-{m.group(1)}" if m.group(2) in (None, "3") else f"SC-{m.group(1)}-{m.group(2)}",
+    ),
+    # SOP / SOIC / ESOP / TSSOP / MSOP / SSOP 族
+    (
+        re.compile(r"(?<![A-Za-z0-9])(ESOP|HTSSOP|TSSOP|MSOP|SSOP|VSOP|SOIC|SOP)[-_ ]?(\d+)(?![0-9])", re.I),
+        lambda m: f"{'SOIC' if m.group(1).upper() == 'SOP' else m.group(1).upper()}-{m.group(2)}",
+    ),
+    # QFN / HWQFN / WQFN / UQFN / VQFN / DFN / WSON / LGA / LQFP / TQFP / QFP / BGA / WLCSP 族
+    (
+        re.compile(
+            r"(?<![A-Za-z0-9])(HWQFN|WQFN|UQFN|VQFN|QFN|DFN|WSON|LGA|LQFP|TQFP|QFP|BGA|WLCSP)[-_ ]?(\d+)(?![0-9])",
+            re.I,
+        ),
+        lambda m: _norm_qfn_family(m.group(1), m.group(2)),
+    ),
+    # TO / DPAK / D2PAK 族（兼容 TO-220AB / TO-252-2L / TO-263-2）
+    (
+        re.compile(r"(?<![A-Za-z0-9])(?:D2PAK|TO[-_ ]?263(?:[-_ ]\d+L?)?)(?![0-9])", re.I),
+        lambda _: "TO-263",
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9])(?:DPAK|TO[-_ ]?252(?:[-_ ]\d+L?)?)(?![0-9])", re.I),
+        lambda _: "TO-252",
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9])TO[-_ ]?(220|92|247)(?:[A-Z]{0,2}|[-_ ]\d+L?)?(?![0-9])", re.I),
+        lambda m: f"TO-{m.group(1)}",
+    ),
+    # 二极管 DO-214 / SMA / SMB / SMC / SMAF / SMBF / SOD 族（兼容 SOD-123FL / DIODE_SOD-123）
+    (
+        re.compile(r"(?<![A-Za-z0-9])(?:DO[-_ ]?214AC|SMAF?)(?![A-Za-z0-9])", re.I),
+        lambda _: "DO-214AC",
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9])(?:DO[-_ ]?214AA|SMBF?)(?![A-Za-z0-9])", re.I),
+        lambda _: "DO-214AA",
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9])(?:DO[-_ ]?214AB|SMCF?)(?![A-Za-z0-9])", re.I),
+        lambda _: "DO-214AB",
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9])SOD[-_ ]?(123|323|523|923)(?:FL|F|W|H)?(?![0-9])", re.I),
+        lambda m: f"SOD-{m.group(1)}",
+    ),
+    # 直插 DIP / PDIP / SIP 族
+    (
+        re.compile(r"(?<![A-Za-z0-9])P?(DIP|SIP)[-_ ]?(\d+)(?![0-9])", re.I),
+        lambda m: f"{m.group(1).upper()}-{m.group(2)}",
+    ),
+)
 
 
 def _extract_smd_pkg(footprint: str | None) -> str | None:
@@ -64,11 +183,114 @@ def _extract_smd_pkg(footprint: str | None) -> str | None:
     return m.group(1) if m else None
 
 
+def _extract_package_family(footprint: str | None) -> tuple[str, str] | None:
+    """提取通用封装类别与归一化名称：(category, canonical_name)，覆盖 SMD 阻容与主流 IC/半导体封装族。"""
+    if not footprint:
+        return None
+    raw = str(footprint).strip().upper()
+    if not raw:
+        return None
+    for pat, builder in _IC_SEMI_PATTERNS:
+        m = pat.search(raw)
+        if m:
+            return ("IC_SEMI", str(builder(m)))
+    smd = _extract_smd_pkg(raw)
+    if smd:
+        return ("SMD_CHIP", smd)
+    return None
+
+
+def _custom_fp_signature_tokens(fp: str) -> set[str]:
+    """提取异形封装中的实质性特征标识（剔除泛称与通用几何尺寸段）。"""
+    tokens = re.findall(r"[A-Z0-9]+", fp.upper())
+    sig: set[str] = set()
+    for t in tokens:
+        if t in _CUSTOM_FP_STOPWORDS:
+            continue
+        if re.match(r"^(?:L|W|P|LS|BD)\d+$", t) or t.isdigit():
+            continue
+        if len(t) >= 2:
+            sig.add(t)
+    return sig
+
+
+def _check_footprint_match(orig_fp: str | None, cand_fp: str | None) -> tuple[bool, str]:
+    """校验候选封装与原焊盘封装是否同族兼容，严防 0603↔SOT-223、SOT-23-5↔SOT-23、异形错配等。"""
+    orig_txt = (orig_fp or "").strip()
+    cand_txt = (cand_fp or "").strip()
+    if not orig_txt or not cand_txt:
+        return True, ""
+
+    orig_fam = _extract_package_family(orig_txt)
+    cand_fam = _extract_package_family(cand_txt)
+
+    if orig_fam and cand_fam:
+        if orig_fam[0] != cand_fam[0]:
+            return (
+                False,
+                f"跨类封装错配：原焊盘为 {orig_fam[1]} ({orig_txt})，禁止替换为异类封装 {cand_fam[1]} ({cand_txt})",
+            )
+        if orig_fam[1] != cand_fam[1]:
+            return (
+                False,
+                f"焊盘封装错配：原板封装为 {orig_fam[1]} ({orig_txt})，但所选封装为 {cand_fam[1]} ({cand_txt})",
+            )
+        return True, ""
+
+    # 若一侧明确为片式阻容/标准 IC 族而另一侧为无法归类的异形非空封装，仍应拦截
+    if orig_fam and not cand_fam:
+        return (
+            False,
+            f"封装族不兼容：原焊盘为 {orig_fam[1]} ({orig_txt})，但所选封装为不兼容/异形封装 ({cand_txt})",
+        )
+    if cand_fam and not orig_fam:
+        return (
+            False,
+            f"封装族不兼容：原焊盘为 ({orig_txt})，但所选封装为 {cand_fam[1]} ({cand_txt})",
+        )
+
+    # 两侧均为非标准异形封装：排除纯泛称（如 SMD / 插件）后做归一化与核心标识比对
+    norm_a = re.sub(r"[\s_\-(),，]+", "", orig_txt.upper())
+    norm_b = re.sub(r"[\s_\-(),，]+", "", cand_txt.upper())
+    if norm_a in _GENERIC_FP_TOKENS or norm_b in _GENERIC_FP_TOKENS:
+        return True, ""
+    if norm_a == norm_b or (min(len(norm_a), len(norm_b)) >= 4 and (norm_a in norm_b or norm_b in norm_a)):
+        return True, ""
+    sig_a = _custom_fp_signature_tokens(orig_txt)
+    sig_b = _custom_fp_signature_tokens(cand_txt)
+    if sig_a and sig_b and (sig_a & sig_b):
+        return True, ""
+    return (
+        False,
+        f"异形封装不兼容：原焊盘为 ({orig_txt})，但所选封装为 ({cand_txt})",
+    )
+
+
+def _infer_passive_kind_from_designator(designator: str) -> str | None:
+    up = designator.strip().upper()
+    if re.match(r"^R\d", up):
+        return "R"
+    if re.match(r"^C\d", up):
+        return "C"
+    return None
+
+
+def _infer_passive_kind_from_value(val: str | None) -> str | None:
+    if not val:
+        return None
+    s = str(val).strip().replace("\u00b5", "u").replace("μ", "u")
+    if re.search(r"\d+(?:\.\d+)?\s*(?:uF|nF|pF|mF)(?![A-Za-z])", s, re.I):
+        return "C"
+    if re.search(r"(?:\d+(?:\.\d+)?\s*(?:[kKmM]?Ω|ohm|[kKmM](?![A-Za-z0-9])|R(?![A-Za-z0-9]))|\d+[kKmMrR]\d+)", s, re.I):
+        return "R"
+    return None
+
+
 def _check_lcsc_and_footprint_integrity(
     before_project: ProjectModel,
     plan: EcoPlan,
 ) -> ElectricalAuditItem | None:
-    """严格核查改版涉及的新增立创 C 编号真实在库，且与原工程焊盘封装尺寸零错配。"""
+    """严格核查改版涉及的新增立创 C 编号真实在库，且与原工程焊盘封装族及器件类别 100% 匹配。"""
     sch_updates = [a for a in plan.actions if a.action_type == "update_sch_attrs" and a.designator]
     if not sch_updates:
         return None
@@ -78,6 +300,17 @@ def _check_lcsc_and_footprint_integrity(
     }
     before_pcb = {c.designator: c for c in before_project.pcb_components if c.designator}
     verif_by_id = {v.lcsc_id.upper(): v for v in plan.lcsc_verifications}
+
+    # 为断网 offline_unverified 豁免的原 BOM 既有料号补全真实封装，杜绝把电阻换成板内芯片绕过封装检查
+    bom_fp_by_lcsc: dict[str, str] = {}
+    for c in before_project.sch_components:
+        if not c.is_power_or_port and c.lcsc_part:
+            cid = c.lcsc_part.strip().upper()
+            fp = (c.footprint_name or "").strip()
+            if not fp and c.designator and c.designator in before_pcb:
+                fp = (before_pcb[c.designator].footprint or "").strip()
+            if cid and fp and cid not in bom_fp_by_lcsc:
+                bom_fp_by_lcsc[cid] = fp
 
     errors: list[str] = []
     checked_cnt = 0
@@ -90,13 +323,21 @@ def _check_lcsc_and_footprint_integrity(
             continue
 
         orig_fp = (orig_sc.footprint_name if orig_sc else "") or (orig_pc.footprint if orig_pc else "")
-        orig_pkg = _extract_smd_pkg(orig_fp)
+        expected_kind = _infer_passive_kind_from_designator(des)
 
         new_fp_attr = act.updates.get("Footprint") or act.updates.get("Supplier Footprint")
-        if new_fp_attr and orig_pkg:
-            attr_pkg = _extract_smd_pkg(new_fp_attr)
-            if attr_pkg and attr_pkg != orig_pkg:
-                errors.append(f"{des} 封装属性篡改违例：原焊盘封装为 {orig_pkg}，禁止改为 {attr_pkg}")
+        if new_fp_attr and orig_fp:
+            ok_attr, attr_reason = _check_footprint_match(orig_fp, new_fp_attr)
+            if not ok_attr:
+                errors.append(f"{des} 封装属性篡改违例：{attr_reason}")
+
+        # 校验写入的 Value 与原阻容类别是否矛盾（防 0603 电容误写入电阻阻值或反之）
+        val_kind = _infer_passive_kind_from_value(act.updates.get("Value"))
+        if expected_kind and val_kind and expected_kind != val_kind:
+            errors.append(
+                f"{des} 跨类器件错配：位号类别为 {'电阻' if expected_kind == 'R' else '电容'}，"
+                f"禁止写入异类数值 {act.updates.get('Value')}"
+            )
 
         sp = (act.updates.get("Supplier Part") or "").strip().upper()
         if sp:
@@ -104,13 +345,20 @@ def _check_lcsc_and_footprint_integrity(
             v = verif_by_id.get(sp)
             if v is None or not v.found:
                 errors.append(
-                    f"{des} 拟替换立创料号 {sp} 未通过实测库核验（疑似大模型幻觉编号，请调用 search_verified_basic_parts 选用真实料号）"
+                    f"{des} 拟替换立创料号 {sp} 未通过实测库核验（疑似大模型幻觉编号或离线未验证新料号，请调用 search_verified_basic_parts 选用真实料号）"
                 )
                 continue
-            cand_pkg = _extract_smd_pkg(v.footprint_name)
-            if orig_pkg and cand_pkg and orig_pkg != cand_pkg:
+            cand_fp = (v.footprint_name or "").strip() or bom_fp_by_lcsc.get(sp, "")
+            ok_fp, fp_reason = _check_footprint_match(orig_fp, cand_fp)
+            if not ok_fp:
+                errors.append(f"{des} 所选料号 {sp} {fp_reason}")
+
+            # 校验 LCSC 料号真实物理类别（电阻 vs 电容），严防 0603 电容替换成 0603 电阻
+            cand_kind = _VERIFIED_KIND_BY_LCSC.get(sp) or _infer_passive_kind_from_value(v.value)
+            if expected_kind and cand_kind and expected_kind != cand_kind:
                 errors.append(
-                    f"{des} 焊盘封装错配：原板封装为 {orig_pkg} ({orig_fp})，但所选料号 {sp} 封装为 {cand_pkg} ({v.footprint_name})"
+                    f"{des} 跨类器件错配：位号为 {'电阻' if expected_kind == 'R' else '电容'}，"
+                    f"但所选料号 {sp} ({v.value or v.name}) 为 {'电阻' if cand_kind == 'R' else '电容'}"
                 )
 
     if errors:
@@ -129,10 +377,13 @@ def _check_lcsc_and_footprint_integrity(
 def verify_semantic_eco_checks(
     after_project: ProjectModel,
     semantic_checks: dict[str, Any],
+    *,
+    modified_count: int | None = None,
 ) -> tuple[bool, str]:
-    """核验开放式电路语义改版（如芯片设定电阻/RC 定时参数计算）是否达成物理规格目标。"""
+    """核验开放式电路语义改版（如芯片设定电阻/RC 定时参数计算与最少变更项数）是否达成物理规格目标。"""
     comp_checks = list(semantic_checks.get("component_checks") or [])
-    if not comp_checks:
+    min_mod = int(semantic_checks.get("min_modified_count") or 0)
+    if not comp_checks and min_mod <= 0:
         return True, "无附加语义规格断言"
 
     sch_by_des = {
@@ -140,6 +391,9 @@ def verify_semantic_eco_checks(
     }
     failures: list[str] = []
     verified_items: list[str] = []
+
+    if min_mod > 0 and modified_count is not None and modified_count < min_mod:
+        failures.append(f"实际改版器件数 {modified_count} 低于语义要求的最小变更数 {min_mod}")
 
     for rule in comp_checks:
         des = str(rule.get("designator") or "").strip()
@@ -154,7 +408,7 @@ def verify_semantic_eco_checks(
             failures.append(f"{des} 当前料号为 {cur_lcsc or '空'}，未命中预期规格基础库 {allowed_lcsc}")
             continue
 
-        if rule.get("require_basic_part") and (sc.jlcpcb_part_class or "").strip() != "Basic Part":
+        if rule.get("require_basic_part") and _normalize_jlcpcb_class(sc.jlcpcb_part_class) != "Basic Part":
             failures.append(f"{des} 库别为 {sc.jlcpcb_part_class}，必须选用嘉立创 Basic Part")
             continue
 
@@ -168,7 +422,8 @@ def verify_semantic_eco_checks(
 
         farads_rng = rule.get("farads_range")
         if farads_rng and len(farads_rng) == 2:
-            farads = parse_capacitance_farads(sc.value)
+            norm_cap = (sc.value or "").replace("\u00b5", "u")
+            farads = parse_capacitance_farads(norm_cap)
             lo, hi = float(farads_rng[0]), float(farads_rng[1])
             if farads is None or not (lo <= farads <= hi):
                 failures.append(f"{des} 当前容值 {sc.value} ({farads}F) 未落入目标定时区间 [{lo:.2e}, {hi:.2e}]F")
@@ -178,7 +433,7 @@ def verify_semantic_eco_checks(
 
     if failures:
         return False, "；".join(failures)
-    return True, f"电路规格计算与选型全部达标：{', '.join(verified_items)}"
+    return True, f"电路规格计算与选型全部达标：{', '.join(verified_items) or f'变更数={modified_count}'}"
 
 
 def _check_single_pin_nets(project: ProjectModel) -> ElectricalAuditItem:
@@ -238,6 +493,15 @@ class HardwareAuditorAgent:
         eco_diff = compute_eco_diff(before_project, after_project, lock=constraint_lock)
 
         audits: list[ElectricalAuditItem] = []
+        target_errors = list(plan.validation_errors) + list(verify.execution_errors)
+        if target_errors:
+            audits.append(
+                ElectricalAuditItem(
+                    check="变更目标合法性与执行完整性",
+                    passed=False,
+                    detail="；".join(target_errors),
+                )
+            )
         audits.append(
             ElectricalAuditItem(
                 check="物理约束锁零漂移回归",
@@ -284,7 +548,11 @@ class HardwareAuditorAgent:
             audits.append(lcsc_pkg_audit)
 
         if request.semantic_checks and request.provider != "deterministic":
-            sem_ok, sem_detail = verify_semantic_eco_checks(after_project, request.semantic_checks)
+            sem_ok, sem_detail = verify_semantic_eco_checks(
+                after_project,
+                request.semantic_checks,
+                modified_count=len(eco_diff.modified_components),
+            )
             audits.append(
                 ElectricalAuditItem(
                     check="开放语义电路规格达标核验",
@@ -313,21 +581,29 @@ class HardwareAuditorAgent:
         if after_project.pad_nets:
             audits.append(_check_single_pin_nets(after_project))
 
-        lenient_ok = verify.format_after_lenient_passed and (
-            verify.format_after_lenient_errors <= verify.format_before_lenient_errors
-        )
-        fmt_ok = lenient_ok and (
-            verify.format_before_strict_errors == 0
-            or verify.format_after_strict_errors <= verify.format_before_strict_errors
-        )
+        if not verify.format_baseline_checked:
+            lenient_ok = verify.format_after_lenient_passed
+            fmt_ok = lenient_ok
+            fmt_detail = (
+                f"基线校验因瞬态异常跳过，改版后宽容模式={'PASS' if lenient_ok else 'FAIL'} "
+                f"(after={verify.format_after_lenient_errors} err, strict={verify.format_after_strict_errors})"
+            )
+        else:
+            lenient_ok = verify.format_after_lenient_passed and (
+                verify.format_after_lenient_errors <= verify.format_before_lenient_errors
+            )
+            fmt_ok = lenient_ok and (
+                verify.format_after_strict_errors <= verify.format_before_strict_errors
+            )
+            fmt_detail = (
+                f"宽容模式={'PASS' if lenient_ok else 'FAIL'} ({verify.format_before_lenient_errors} -> {verify.format_after_lenient_errors} err)；"
+                f"严格模式错误基线对比: {verify.format_before_strict_errors} -> {verify.format_after_strict_errors}"
+            )
         audits.append(
             ElectricalAuditItem(
                 check="lceda-pro format validate 回归",
                 passed=fmt_ok,
-                detail=(
-                    f"宽容模式={'PASS' if lenient_ok else 'FAIL'} ({verify.format_before_lenient_errors} -> {verify.format_after_lenient_errors} err)；"
-                    f"严格模式错误基线对比: {verify.format_before_strict_errors} -> {verify.format_after_strict_errors}"
-                ),
+                detail=fmt_detail,
             )
         )
 

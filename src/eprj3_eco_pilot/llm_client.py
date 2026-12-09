@@ -235,45 +235,205 @@ def _normalize_message_content(raw_content: Any) -> str:
     return str(raw_content or "")
 
 
+def _mask_sensitive_text(
+    text: str,
+    *,
+    api_key: str = "",
+    base_url: str = "",
+    mask_base_url: bool = False,
+) -> str:
+    """对错误日志或探活详情中的密钥与私有中转站地址进行脱敏处理。"""
+    out = str(text or "")
+    if api_key and len(api_key.strip()) >= 4:
+        out = out.replace(api_key.strip(), "***")
+    if mask_base_url and base_url:
+        out = out.replace(base_url.rstrip("/"), "relay://***")
+        host = re.sub(r"^https?://", "", base_url.rstrip("/")).split("/", 1)[0]
+        if host:
+            out = out.replace(host, "***")
+    out = re.sub(r"(?i)(Bearer\s+)[A-Za-z0-9._\-]{6,}", r"\1***", out)
+    out = re.sub(r"\bsk-[A-Za-z0-9._\-]{6,}\b", "sk-***", out)
+    return out
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    """将模型返回的可空/字符串整数安全转为 int。"""
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _ensure_str_list(val: Any) -> list[str]:
+    """容错归一化模型返回的列表字段：防止单字符串被按字符拆解成单字数组。"""
+    if val is None:
+        return []
+    if isinstance(val, str):
+        s = val.strip()
+        return [s] if s else []
+    if isinstance(val, (list, tuple, set)):
+        return [str(x) for x in val if x is not None and str(x).strip()]
+    return [str(val)]
+
+
+def _ensure_dict_list(val: Any) -> list[dict[str, Any]]:
+    """容错归一化模型返回的对象数组：单个 dict 自动包装为单元素列表。"""
+    if isinstance(val, dict):
+        return [val]
+    if isinstance(val, (list, tuple)):
+        return [item for item in val if isinstance(item, dict)]
+    return []
+
+
+def _safe_choice_message(data: Any) -> dict[str, Any]:
+    """安全提取 OpenAI 兼容响应中的 choices[0].message，兼容空 choices / null 元素。"""
+    if not isinstance(data, dict):
+        return {}
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return {}
+    first = choices[0]
+    if not isinstance(first, dict):
+        return {}
+    msg = first.get("message")
+    return msg if isinstance(msg, dict) else {}
+
+
+def _flatten_tool_messages_for_json_only(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """当最终请求不携带 tools 定义时，将历史 tool_calls/role:tool 安全折叠为纯文本上下文避免 400。"""
+    has_tool_proto = any(m.get("role") == "tool" or m.get("tool_calls") for m in messages)
+    if not has_tool_proto:
+        return messages
+    flattened: list[dict[str, Any]] = []
+    for m in messages:
+        role = m.get("role")
+        if role == "tool":
+            tc_id = str(m.get("tool_call_id") or "")
+            body = _normalize_message_content(m.get("content"))
+            flattened.append(
+                {
+                    "role": "user",
+                    "content": f"[工具返回 {tc_id}]: {body}",
+                }
+            )
+        elif role == "assistant" and m.get("tool_calls"):
+            tcs = m.get("tool_calls") or []
+            calls_desc: list[str] = []
+            for tc in tcs:
+                if isinstance(tc, dict):
+                    fn = tc.get("function") or {}
+                    calls_desc.append(f"{fn.get('name', 'tool')}({fn.get('arguments', '{}')})")
+            content_txt = _normalize_message_content(m.get("content")).strip()
+            merged = "\n".join(p for p in [content_txt, f"[已调用工具: {', '.join(calls_desc)}]"] if p)
+            flattened.append({"role": "assistant", "content": merged})
+        else:
+            flattened.append({"role": role, "content": _normalize_message_content(m.get("content"))})
+    return flattened
+
+
+def _strip_json_comments_and_trailing_commas(raw: str) -> str:
+    """字符串感知地移除非标准 JSON 中的单行/块注释与尾随逗号。"""
+    out: list[str] = []
+    n = len(raw)
+    i = 0
+    in_str = False
+    escaped = False
+    while i < n:
+        ch = raw[i]
+        if in_str:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and raw[i + 1] == "/":
+            i += 2
+            while i < n and raw[i] not in ("\n", "\r"):
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and raw[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (raw[i] == "*" and raw[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    no_comments = "".join(out)
+    # 仅在字符串外移除闭合括号前的尾随逗号
+    res: list[str] = []
+    m = len(no_comments)
+    j = 0
+    in_str = False
+    escaped = False
+    while j < m:
+        ch = no_comments[j]
+        if in_str:
+            res.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            j += 1
+            continue
+        if ch == '"':
+            in_str = True
+            res.append(ch)
+            j += 1
+            continue
+        if ch == ",":
+            k = j + 1
+            while k < m and no_comments[k] in " \t\r\n":
+                k += 1
+            if k < m and no_comments[k] in "}]":
+                j += 1
+                continue
+        res.append(ch)
+        j += 1
+    return "".join(res)
+
+
 def _try_parse_json_dict(raw: str) -> dict[str, Any] | None:
-    """尝试以严格与非严格模式解析单个 JSON 对象（允许字符串内含未转义控制字符）。"""
-    for strict in (True, False):
-        try:
-            parsed = json.loads(raw, strict=strict)
-            if isinstance(parsed, dict):
-                return parsed
-        except json.JSONDecodeError:
-            pass
+    """尝试以严格、非严格及去注释/尾随逗号模式解析单个 JSON 对象。"""
+    for candidate in (raw, _strip_json_comments_and_trailing_commas(raw)):
+        for strict in (True, False):
+            try:
+                parsed = json.loads(candidate, strict=strict)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
     return None
 
 
-def extract_json_object(text: str) -> dict[str, Any]:
-    """容错提取模型回复中的 JSON 对象（自动剥离 <think> 思维链与 Markdown 围栏）。"""
-    cleaned = _THINK_TAG_RE.sub("", text or "").strip()
-
-    for m in _FENCE_RE.finditer(cleaned):
-        candidate = m.group(1).strip()
-        if candidate.startswith("{"):
-            parsed = _try_parse_json_dict(candidate)
-            if parsed is not None:
-                return parsed
-
-    parsed = _try_parse_json_dict(cleaned)
-    if parsed is not None:
-        return parsed
-
-    # 通过感知字符串转义的括号匹配提取最外层 JSON 对象
-    n = len(cleaned)
+def _extract_balanced_json_dicts(text: str) -> list[dict[str, Any]]:
+    """通过感知字符串转义的括号匹配提取文本中全部顶层合法 JSON 对象。"""
+    found: list[dict[str, Any]] = []
+    n = len(text)
     idx = 0
     while idx < n:
-        start = cleaned.find("{", idx)
+        start = text.find("{", idx)
         if start == -1:
             break
         depth = 0
         in_str = False
         escaped = False
+        matched_end = -1
         for pos in range(start, n):
-            ch = cleaned[pos]
+            ch = text[pos]
             if in_str:
                 if escaped:
                     escaped = False
@@ -289,12 +449,42 @@ def extract_json_object(text: str) -> dict[str, Any]:
                 elif ch == "}":
                     depth -= 1
                     if depth == 0:
-                        snippet = cleaned[start : pos + 1]
+                        snippet = text[start : pos + 1]
                         obj = _try_parse_json_dict(snippet)
                         if obj is not None:
-                            return obj
+                            found.append(obj)
+                            matched_end = pos + 1
                         break
-        idx = start + 1
+        idx = matched_end if matched_end > start else start + 1
+    return found
+
+
+def extract_json_object(text: str) -> dict[str, Any]:
+    """容错提取模型回复中的 JSON 对象（自动剥离 <think> 思维链、Markdown 围栏、注释与尾随逗号）。"""
+    raw_text = text or ""
+    cleaned = _THINK_TAG_RE.sub("", raw_text).strip()
+    has_unclosed_think = bool(re.search(r"<think>", cleaned, re.I))
+    if has_unclosed_think:
+        cleaned = re.sub(r"</?think>", "", cleaned, flags=re.I).strip()
+
+    fenced_objs: list[dict[str, Any]] = []
+    for m in _FENCE_RE.finditer(cleaned):
+        candidate = m.group(1).strip()
+        if candidate.startswith("{"):
+            parsed = _try_parse_json_dict(candidate)
+            if parsed is not None:
+                fenced_objs.append(parsed)
+    if fenced_objs:
+        return fenced_objs[-1]
+
+    parsed = _try_parse_json_dict(cleaned)
+    if parsed is not None:
+        return parsed
+
+    objs = _extract_balanced_json_dicts(cleaned)
+    if objs:
+        # 若正文前有草稿/示例小花括号或未闭合 <think> 草稿，优先选取最后一个完整顶层对象
+        return objs[-1]
 
     raise ValueError(f"无法从模型回复提取合法 JSON 对象: {cleaned[:200]}")
 
@@ -346,12 +536,13 @@ class UnifiedLLMClient:
             env_key = os.environ.get("ANTHROPIC_COMPAT_API_KEY", "").strip()
 
         resolved_url = (base_url or "").strip() or env_url
-        resolved_key = api_key if api_key is not None else env_key
+        explicit_key = (api_key or "").strip()
+        resolved_key = explicit_key or env_key
 
         # 单中转站多厂商映射：若该厂商未配独立密钥且配置了 RELAY_BASE_URL + RELAY_API_KEY，自动接管路由
         relay_url = os.environ.get("RELAY_BASE_URL", "").strip()
         relay_key = os.environ.get("RELAY_API_KEY", "").strip()
-        if api_key is None and not resolved_key and relay_url and relay_key:
+        if not explicit_key and not resolved_key and relay_url and relay_key:
             relay_raw = os.environ.get("RELAY_PROVIDERS", "").strip()
             relay_targets = (
                 {x.strip().lower() for x in relay_raw.split(",") if x.strip()}
@@ -426,7 +617,19 @@ class UnifiedLLMClient:
                 fallback = {k: v for k, v in payload.items() if k != "response_format"}
                 resp = self._post_with_retry(client, fallback)
             resp.raise_for_status()
-            return resp.json()
+            try:
+                data = resp.json()
+            except Exception as exc:
+                preview = _mask_sensitive_text(
+                    (getattr(resp, "text", "") or "")[:200],
+                    api_key=self.api_key,
+                    base_url=self.base_url,
+                    mask_base_url=self.uses_relay,
+                )
+                raise RuntimeError(f"LLM 网关返回非合法 JSON (HTTP {resp.status_code}): {preview}") from exc
+            if not isinstance(data, dict):
+                raise RuntimeError(f"LLM 网关返回顶层结构非 JSON 对象: {type(data).__name__}")
+            return data
 
     def _apply_provider_payload_defaults(self, payload: dict[str, Any]) -> None:
         """为 Claude / Anthropic 兼容中转补充足够 max_tokens，避免网关按过低默认值截断长 JSON。"""
@@ -443,9 +646,10 @@ class UnifiedLLMClient:
         if not self.is_configured():
             raise RuntimeError(f"厂商 {self.spec.vendor} 未配置环境变量 {self.spec.env_key} 或中转站 RELAY_API_KEY")
 
+        safe_messages = _flatten_tool_messages_for_json_only(messages)
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": messages,
+            "messages": safe_messages,
             "temperature": temperature,
         }
         self._apply_provider_payload_defaults(payload)
@@ -460,17 +664,17 @@ class UnifiedLLMClient:
 
         t0 = time.perf_counter()
         data = self._post_chat(payload)
-        msg_obj = (data.get("choices") or [{}])[0].get("message") or {}
+        msg_obj = _safe_choice_message(data)
         content = _normalize_message_content(msg_obj.get("content"))
-        usage = data.get("usage") or {}
-        prompt_tokens = int(usage.get("prompt_tokens", 0))
-        completion_tokens = int(usage.get("completion_tokens", 0))
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        prompt_tokens = _safe_int(usage.get("prompt_tokens"), 0)
+        completion_tokens = _safe_int(usage.get("completion_tokens"), 0)
 
         try:
             parsed = extract_json_object(content)
         except ValueError:
             retry_messages = [
-                *messages,
+                *safe_messages,
                 {"role": "assistant", "content": content},
                 {
                     "role": "user",
@@ -479,11 +683,11 @@ class UnifiedLLMClient:
             ]
             retry_payload = {**payload, "messages": retry_messages}
             retry_data = self._post_chat(retry_payload)
-            retry_msg = (retry_data.get("choices") or [{}])[0].get("message") or {}
+            retry_msg = _safe_choice_message(retry_data)
             content = _normalize_message_content(retry_msg.get("content"))
-            retry_usage = retry_data.get("usage") or {}
-            prompt_tokens += int(retry_usage.get("prompt_tokens", 0))
-            completion_tokens += int(retry_usage.get("completion_tokens", 0))
+            retry_usage = retry_data.get("usage") if isinstance(retry_data.get("usage"), dict) else {}
+            prompt_tokens += _safe_int(retry_usage.get("prompt_tokens"), 0)
+            completion_tokens += _safe_int(retry_usage.get("completion_tokens"), 0)
             parsed = extract_json_object(content)
 
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
@@ -543,13 +747,33 @@ class UnifiedLLMClient:
                     return parsed, fallback_rec, tool_trace
 
                 resp.raise_for_status()
-                data = resp.json()
-                usage = data.get("usage") or {}
-                total_prompt += int(usage.get("prompt_tokens", 0))
-                total_completion += int(usage.get("completion_tokens", 0))
+                try:
+                    data = resp.json()
+                except Exception as exc:
+                    preview = _mask_sensitive_text(
+                        (getattr(resp, "text", "") or "")[:200],
+                        api_key=self.api_key,
+                        base_url=self.base_url,
+                        mask_base_url=self.uses_relay,
+                    )
+                    raise RuntimeError(f"LLM 网关返回非合法 JSON (HTTP {resp.status_code}): {preview}") from exc
+                if not isinstance(data, dict):
+                    raise RuntimeError(f"LLM 网关返回顶层结构非 JSON 对象: {type(data).__name__}")
+                usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+                total_prompt += _safe_int(usage.get("prompt_tokens"), 0)
+                total_completion += _safe_int(usage.get("completion_tokens"), 0)
 
-                msg = (data.get("choices") or [{}])[0].get("message") or {}
-                tool_calls = msg.get("tool_calls") or []
+                msg = _safe_choice_message(data)
+                raw_tool_calls = msg.get("tool_calls")
+                tool_calls: list[dict[str, Any]] = []
+                if isinstance(raw_tool_calls, list):
+                    for idx, tc in enumerate(raw_tool_calls):
+                        if not isinstance(tc, dict):
+                            continue
+                        tc_copy = dict(tc)
+                        if not tc_copy.get("id"):
+                            tc_copy["id"] = f"call_{round_idx}_{idx}"
+                        tool_calls.append(tc_copy)
                 content_str = _normalize_message_content(msg.get("content"))
 
                 assistant_msg: dict[str, Any] = {"role": "assistant", "content": content_str}
@@ -557,9 +781,9 @@ class UnifiedLLMClient:
                     assistant_msg["tool_calls"] = tool_calls
                 conv.append(assistant_msg)
 
-                if tool_calls and round_idx < max_rounds:
+                if tool_calls:
                     for idx, tc in enumerate(tool_calls):
-                        fn = tc.get("function") or {}
+                        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
                         fn_name = str(fn.get("name") or "")
                         raw_args = fn.get("arguments")
                         if isinstance(raw_args, dict):
@@ -587,11 +811,13 @@ class UnifiedLLMClient:
                         conv.append(
                             {
                                 "role": "tool",
-                                "tool_call_id": str(tc.get("id") or f"call_{round_idx}_{idx}"),
+                                "tool_call_id": str(tc["id"]),
                                 "content": result_text,
                             }
                         )
-                    continue
+                    if round_idx < max_rounds:
+                        continue
+                    break
 
                 if content_str.strip():
                     try:
@@ -608,7 +834,15 @@ class UnifiedLLMClient:
                         )
                         return parsed, rec, tool_trace
                     except ValueError:
-                        pass
+                        # 首轮模型若仅输出纯文本计划而未调工具/未输出 JSON，给一次继续调工具的机会而非直接剥夺
+                        if round_idx == 1 and round_idx < max_rounds:
+                            conv.append(
+                                {
+                                    "role": "user",
+                                    "content": "请先调用所需工具核实工程事实，或直接输出最终严格合法的 JSON 对象（不要仅输出纯文本说明）。",
+                                }
+                            )
+                            continue
                 break
 
         conv.append({"role": "user", "content": "请基于以上工具查询结果，立即仅输出最终严格的 JSON 对象（不要额外解释）。"})
@@ -620,13 +854,14 @@ class UnifiedLLMClient:
 
     def probe_connection(self) -> dict[str, Any]:
         """发送低开销最小探测请求，检查 API Key、中转站或本地 Ollama 连通性。"""
+        safe_base_url = "relay://***" if self.uses_relay else self.base_url
         if not self.is_configured():
             return {
                 "ok": False,
                 "provider_id": self.spec.id,
                 "vendor": self.spec.vendor,
                 "model": self.model,
-                "base_url": self.base_url,
+                "base_url": safe_base_url,
                 "uses_relay": self.uses_relay,
                 "duration_ms": 0,
                 "detail": f"未配置凭据（环境变量 {self.spec.env_key} 或 RELAY_API_KEY）",
@@ -643,31 +878,39 @@ class UnifiedLLMClient:
                 resp = client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=payload)
                 resp.raise_for_status()
                 data = resp.json()
+            if not isinstance(data, dict):
+                raise RuntimeError(f"探活响应结构非 JSON 对象: {type(data).__name__}")
             ms = int((time.perf_counter() - t0) * 1000)
             returned_model = str(data.get("model") or self.model)
-            msg = _normalize_message_content((data.get("choices") or [{}])[0].get("message", {}).get("content"))
+            msg = _normalize_message_content(_safe_choice_message(data).get("content"))
             return {
                 "ok": True,
                 "provider_id": self.spec.id,
                 "vendor": self.spec.vendor,
                 "model": self.model,
                 "returned_model": returned_model,
-                "base_url": self.base_url,
+                "base_url": safe_base_url,
                 "uses_relay": self.uses_relay,
                 "duration_ms": ms,
                 "detail": f"连通成功 ({returned_model}, {ms}ms): {msg.strip()[:40]}",
             }
         except Exception as exc:
             ms = int((time.perf_counter() - t0) * 1000)
+            safe_err = _mask_sensitive_text(
+                str(exc),
+                api_key=self.api_key,
+                base_url=self.base_url,
+                mask_base_url=True,
+            )
             return {
                 "ok": False,
                 "provider_id": self.spec.id,
                 "vendor": self.spec.vendor,
                 "model": self.model,
-                "base_url": self.base_url,
+                "base_url": safe_base_url,
                 "uses_relay": self.uses_relay,
                 "duration_ms": ms,
-                "detail": f"连接失败 ({ms}ms): {exc}",
+                "detail": f"连接失败 ({ms}ms): {safe_err}",
             }
 
     def semantic_circuit_review(self, circuit_context: dict[str, Any]) -> tuple[dict[str, Any], ProviderRunRecord]:
@@ -690,10 +933,8 @@ class UnifiedLLMClient:
         review = {
             "summary": str(raw.get("summary") or "已完成电路语义深度评审"),
             "overall_confidence": str(raw.get("overall_confidence") or "medium"),
-            "architecture_notes": [str(x) for x in (raw.get("architecture_notes") or [])],
-            "semantic_findings": [
-                item for item in (raw.get("semantic_findings") or []) if isinstance(item, dict)
-            ],
+            "architecture_notes": _ensure_str_list(raw.get("architecture_notes")),
+            "semantic_findings": _ensure_dict_list(raw.get("semantic_findings")),
         }
         return review, rec
 

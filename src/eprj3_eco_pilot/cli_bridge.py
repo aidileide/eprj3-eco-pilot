@@ -94,6 +94,7 @@ class LcedaCliBridge:
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
             timeout=timeout_sec,
             check=False,
         )
@@ -180,6 +181,24 @@ class LcedaCliBridge:
             results=results,
         )
 
+    def validate_files_dual(
+        self,
+        file_paths: list[Path],
+    ) -> tuple[dict[Path, int], dict[Path, int]]:
+        """对指定容器文件列表执行 strict/lenient 双层校验（strict=0 时短路推导 lenient=0，省去一半进程启动）。"""
+        strict_map: dict[Path, int] = {}
+        lenient_map: dict[Path, int] = {}
+        for fp in file_paths:
+            resolved = fp.resolve()
+            s_res = self.format_validate(resolved, lenient=False)
+            strict_map[resolved] = s_res.error_count
+            if s_res.error_count == 0:
+                lenient_map[resolved] = 0
+            else:
+                l_res = self.format_validate(resolved, lenient=True)
+                lenient_map[resolved] = l_res.error_count
+        return strict_map, lenient_map
+
     def open_project(self, project_path: Path, headless: bool = False) -> dict[str, Any]:
         """在编辑器中打开指定 `.eprj3` 工程并返回会话信息。"""
         p = project_path.resolve()
@@ -212,14 +231,29 @@ class LcedaCliBridge:
         return self._run_json(["activate"], timeout_sec=15.0).get("value", {})
 
     def close_sessions_for_project(self, project_path: Path) -> int:
-        """关闭指定工程路径下所有存活会话（防止双开写锁冲突）。"""
-        target = str(project_path.resolve()).replace("\\", "/").lower()
+        """关闭指定工程路径下所有存活会话（精准按工程目录归属判定，防止误杀同级或前缀重名工程）。"""
+        target_p = project_path.resolve(strict=False)
+        target_dir = target_p.parent if target_p.suffix.lower() == ".eprj3" else target_p
+        target_norm = os.path.normcase(str(target_p))
+        target_dir_norm = os.path.normcase(str(target_dir))
         closed = 0
         for s in self.session_list():
             if s.get("status") != "alive":
                 continue
-            spath = str(s.get("path") or "").replace("\\", "/").lower()
-            if spath and (spath == target or target in spath or Path(spath).parent == Path(target).parent):
+            raw_spath = str(s.get("path") or "").strip()
+            if not raw_spath:
+                continue
+            sp = Path(raw_spath).resolve(strict=False)
+            sp_dir = sp.parent if sp.suffix.lower() == ".eprj3" else sp
+            sp_norm = os.path.normcase(str(sp))
+            sp_dir_norm = os.path.normcase(str(sp_dir))
+            is_same_or_child = sp_norm == target_norm or sp_dir_norm == target_dir_norm
+            if not is_same_or_child:
+                try:
+                    is_same_or_child = Path(sp_norm).is_relative_to(Path(target_dir_norm))
+                except ValueError:
+                    is_same_or_child = False
+            if is_same_or_child:
                 sid = str(s.get("sessionId") or "")
                 if sid:
                     try:

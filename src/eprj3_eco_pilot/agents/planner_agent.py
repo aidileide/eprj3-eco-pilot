@@ -17,12 +17,27 @@ from eprj3_eco_pilot.agents.schemas import (
     EcoRequest,
     LcscVerification,
 )
+from eprj3_eco_pilot.agents.topology_agent import extract_missing_designators_from_instruction
 from eprj3_eco_pilot.cli_bridge import LcedaCliBridge, LcedaCliError
 from eprj3_eco_pilot.graph import audit_bom_and_supply_chain
-from eprj3_eco_pilot.llm_client import ProviderRunRecord, UnifiedLLMClient
+from eprj3_eco_pilot.llm_client import (
+    ProviderRunRecord,
+    UnifiedLLMClient,
+    _ensure_str_list,
+    _safe_int,
+    sanitize_no_proxy,
+)
 from eprj3_eco_pilot.models import BomAuditReport, ImpactAnalysis, ProjectModel
 from eprj3_eco_pilot.pcb_dfm import run_pcb_dfm_audit
-from eprj3_eco_pilot.signoff import ALL_VERIFIED_PARTS, VERIFIED_BASIC_PARTS, SignoffReport, run_hardware_signoff
+from eprj3_eco_pilot.signoff import (
+    ALL_VERIFIED_PARTS,
+    VERIFIED_BASIC_PARTS,
+    SignoffReport,
+    find_basic_part,
+    parse_capacitance_farads,
+    parse_resistance_ohms,
+    run_hardware_signoff,
+)
 
 EventCallback = Callable[[AgentEvent], None]
 
@@ -53,6 +68,7 @@ def fetch_lcsc_public_part(lcsc_id: str, timeout_sec: float = 3.5) -> dict[str, 
     if cid in _LCSC_PUBLIC_CACHE:
         return _LCSC_PUBLIC_CACHE[cid]
     try:
+        sanitize_no_proxy()
         with httpx.Client(timeout=timeout_sec, headers={"User-Agent": "Mozilla/5.0"}) as cli:
             resp = cli.get("https://wmsc.lcsc.com/ftps/wm/product/detail", params={"productCode": cid})
             if resp.status_code != 200:
@@ -77,6 +93,293 @@ def fetch_lcsc_public_part(lcsc_id: str, timeout_sec: float = 3.5) -> dict[str, 
         return None
 
 
+_NET_NON_TARGET_WORDS: frozenset[str] = frozenset(
+    {
+        "PCB",
+        "SCH",
+        "DFM",
+        "DFM-01",
+        "DFM-02",
+        "DFM-03",
+        "DFM-04",
+        "DFM-05",
+        "SIGNOFF",
+        "SIGNOFF-10",
+        "DRC",
+        "ERC",
+        "ECO",
+        "SMT",
+        "BOM",
+        "CPL",
+        "LCSC",
+        "JLCPCB",
+        "USB",
+        "USB-C",
+        "USBC",
+        "TYPE-C",
+        "MIL",
+        "MM",
+        "TRACK",
+        "TRACKS",
+        "TRACE",
+        "TRACES",
+        "NET",
+        "NETS",
+        "POWER",
+        "WIDTH",
+        "LINE",
+        "LINES",
+        "COPPER",
+        "PASS",
+        "FAIL",
+        "BASIC",
+        "PART",
+        "ALL",
+        "THE",
+        "THIS",
+        "THAT",
+        "THIN",
+        "NARROW",
+        "FINE",
+        "MAIN",
+        "WEAK",
+        "SOME",
+        "KEY",
+        "BOARD",
+        "LAYER",
+        "LAYERS",
+        "BUS",
+        "RAIL",
+        "RAILS",
+        "VIA",
+        "VIAS",
+        "PAD",
+        "PADS",
+        "PIN",
+        "PINS",
+        "WIRE",
+        "WIRES",
+        "SIGNAL",
+        "SIGNALS",
+        "SMD",
+        "SMT",
+        "THT",
+        "MCU",
+        "LDO",
+        "LED",
+        "IC",
+        "DC-DC",
+        "DCDC",
+        "AC-DC",
+        "CH340",
+        "AMS1117",
+        "GPIO",
+        "UART",
+        "I2C",
+        "SPI",
+        "CAN",
+        "PWM",
+        "ADC",
+        "DAC",
+        "BGA",
+        "QFN",
+        "LQFP",
+        "SOIC",
+        "SOP",
+        "SOT",
+        "DIP",
+        "RA6E2",
+        "BREATH-555",
+        "BREATH555",
+        "TLC555",
+        "TP4056",
+        "STM32",
+        "ESP32",
+        "KICAD",
+        "CASE0",
+        "CASE1",
+        "CASE2",
+        "CASE3",
+        "CASE4",
+        "CASE5",
+    }
+)
+_NET_STANDARD_PREFIXES: tuple[str, ...] = (
+    "IPC_",
+    "ISO_",
+    "IEC_",
+    "JLC_",
+    "GB_",
+    "CASE_",
+    "LED_MATRIX",
+    "USB_C",
+)
+_VALUE_UNIT_NON_VOLT_RE = re.compile(
+    r"^\d+(?:\.\d+)?(?:mil|mm|cm|a|ma|ua|k|m|r|uf|nf|pf|s|ms|hz|ω|ohm|l|layer)$",
+    re.I,
+)
+_VOLT_TOKEN_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?V(?:_[A-Z0-9]+)?$", re.I)
+_GUIDED_NET_GROUP_RE = re.compile(
+    r"(?:将|把|对|网络|加粗|(?<![A-Za-z])(?:net|widen)\b)\s*"
+    r"([+-]?[A-Za-z0-9][A-Za-z0-9_+\-.]{1,24}"
+    r"(?:\s*(?:和|与|及|、|,|/|&)\s*[+-]?[A-Za-z0-9][A-Za-z0-9_+\-.]{1,24})*)"
+    r"(?![A-Za-z0-9_.])",
+    re.I,
+)
+
+
+def _find_mentioned_nets(project: ProjectModel, text: str) -> list[str]:
+    """用词边界精确匹配文本中显式提及的工程网络名（防止 SMD 误中 MD、key 误中 KEY、+5V 重复命中 5V）。"""
+    text_up = text.upper()
+    matched: list[str] = []
+    consumed_spans: list[tuple[int, int]] = []
+    common_words = {"KEY", "LED", "SW", "CONT", "DATA", "OUT", "IN", "SET", "RUN", "END", "ON", "OFF"}
+    for net_tok in sorted({n for n in project.nets if n and n.strip()}, key=lambda s: -len(s)):
+        nu = net_tok.strip().upper()
+        if len(nu) <= 2 and nu not in ("5V",):
+            pat = re.compile(rf"(?<![A-Za-z0-9_+\-]){re.escape(nu)}(?![A-Za-z0-9_])")
+            search_src = text
+        else:
+            pat = re.compile(rf"(?<![A-Za-z0-9_+\-]){re.escape(nu)}(?![A-Za-z0-9_])", re.I)
+            search_src = text_up
+        for m in pat.finditer(search_src):
+            sp = (m.start(), m.end())
+            if any(not (sp[1] <= cs[0] or sp[0] >= cs[1]) for cs in consumed_spans):
+                continue
+            if nu in common_words:
+                raw_slice = text[sp[0] : sp[1]]
+                has_net_kw = bool(re.search(rf"(?:网络|(?<![A-Za-z])net\b)\s*{re.escape(nu)}(?![A-Za-z0-9_])", text, re.I))
+                if raw_slice.islower() and not has_net_kw:
+                    continue
+            consumed_spans.append(sp)
+            if net_tok not in matched:
+                matched.append(net_tok)
+            break
+    return matched
+
+
+def _extract_explicit_missing_nets(project: ProjectModel, instruction: str) -> list[str]:
+    """在铜皮加粗指令中检测显式提到、但在工程中并不存在的网络名（如 FAKE_NET / 5V_IN / MYNET / +24V / 3.3V）。"""
+    known_nets = {n.strip().upper() for n in project.nets if n and n.strip()}
+    known_des = {
+        c.designator.upper() for c in project.pcb_components if c.designator
+    } | {
+        c.designator.upper() for c in project.sch_components if not c.is_power_or_port and c.designator
+    }
+    candidates: list[tuple[str, bool]] = []  # (token, from_guided_context)
+    seen_cand: set[str] = set()
+
+    def _add_cand(tok: str, guided: bool) -> None:
+        t = tok.strip().rstrip(".")
+        if len(t) < 2 or t in seen_cand:
+            return
+        seen_cand.add(t)
+        candidates.append((t, guided))
+
+    # 1) 引导词后紧跟的单个或并列网络名（英文 net/widen 强制词边界，支持 . 与并列连接词）
+    for m in _GUIDED_NET_GROUP_RE.finditer(instruction):
+        grp = m.group(1)
+        for part in re.split(r"\s*(?:和|与|及|、|,|/|&)\s*", grp):
+            _add_cand(part, True)
+
+    # 2) 独立的全大写带下划线网络标识符（兼容数字开头如 5V_IN / 3V3_OUT，跳过 IPC_2221 等标准号）
+    for m in re.finditer(
+        r"(?<![A-Za-z0-9_])([A-Z0-9][A-Z0-9]*(?:_[A-Z0-9]+)+)(?![A-Za-z0-9_])",
+        instruction,
+    ):
+        tok = m.group(1).strip()
+        if any(ch.isalpha() for ch in tok):
+            _add_cand(tok, False)
+
+    # 3) 独立的正负电压轨名（如 +12V / +24V / -5V）
+    for m in re.finditer(r"(?<![A-Za-z0-9_])([+-]\d+(?:\.\d+)?V(?:_[A-Z0-9]+)?)(?![A-Za-z0-9_])", instruction, re.I):
+        _add_cand(m.group(1).strip(), True)
+
+    missing: list[str] = []
+    for tok, from_guided in candidates:
+        up = tok.upper()
+        if up in known_nets or up in known_des or up in _NET_NON_TARGET_WORDS:
+            continue
+        if any(up.startswith(pfx) for pfx in _NET_STANDARD_PREFIXES):
+            continue
+        # 剔除纯数字计数与贴片封装码（如 "12" / "0603" / "0402"）及层数前缀（如 "2-layer"）
+        if re.match(r"^\d+(?:\.\d+)?$", tok):
+            continue
+        if re.match(r"^\d+[-_]?layer$", tok, re.I):
+            continue
+        if _VALUE_UNIT_NON_VOLT_RE.match(tok):
+            continue
+        if _VOLT_TOKEN_RE.match(tok) and not from_guided:
+            continue
+        if re.match(r"^C\d{4,9}$", up):
+            continue
+        if tok not in missing:
+            missing.append(tok)
+    return missing
+
+
+_CHANGE_VERB_RE = re.compile(r"(?:改为|换成|替换为|调整为|设为|变更为|换为|调至|调到|(?<![A-Za-z])to\b)", re.I)
+_CAP_SPEC_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?\s*(?:uF|nF|pF|mF))(?![A-Za-z0-9])", re.I)
+_RES_SPEC_RE = re.compile(
+    r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?\s*(?:[kKmM]\s*Ω|[kKmM]Ω|[kKmM](?![A-Za-z0-9])|Ω|ohm|R(?![A-Za-z0-9]))|\d+[kKmMrR]\d+)(?![A-Za-z0-9])",
+    re.I,
+)
+
+
+def _extract_res_or_cap_spec(
+    instruction: str,
+    *,
+    target_designators: list[str] | None = None,
+) -> tuple[str | None, float | None, str | None]:
+    """从自然语言指令中精准提取阻值或容值目标：(kind 'R'|'C', physical_value, raw_text)。
+
+    兼容 MICRO SIGN (µ U+00B5) 与希腊字母 (μ U+03BC)，优先选取修改动词后的目标值而非括号内原值。
+    """
+    norm_inst = instruction.replace("\u00b5", "u").replace("μ", "u")
+
+    # 若指令包含明确修改动词，优先从最后一个修改动词后的子串取首个值（防 "改为 4.7k（原来是 3k）" 错取原值）
+    verb_matches = list(_CHANGE_VERB_RE.finditer(norm_inst))
+    search_slice = norm_inst[verb_matches[-1].end() :] if verb_matches else norm_inst
+    pick_first = bool(verb_matches)
+
+    def _pick(matches: list[str]) -> str | None:
+        if not matches:
+            return None
+        return (matches[0] if pick_first else matches[-1]).strip()
+
+    # 1) 优先匹配电容值（带明确电容单位 uF / nF / pF / mF）
+    raw_c = _pick(_CAP_SPEC_RE.findall(search_slice)) or _pick(_CAP_SPEC_RE.findall(norm_inst))
+    if raw_c:
+        val_c = parse_capacitance_farads(raw_c)
+        if val_c is not None:
+            return "C", val_c, raw_c
+
+    # 2) 匹配明确电阻值（如 4.7k、10kΩ、5.1k、330R、100Ω、4k7、1M、0Ω）
+    raw_r = _pick(_RES_SPEC_RE.findall(search_slice)) or _pick(_RES_SPEC_RE.findall(norm_inst))
+    if raw_r:
+        val_r = parse_resistance_ohms(raw_r)
+        if val_r is not None:
+            return "R", val_r, raw_r
+
+    # 3) 兼容纯欧姆数写法（如 "改为 10000" / "10000 欧" / "0 欧"），禁止电容目标误跌落欧姆推断
+    targets_are_only_caps = bool(target_designators) and all(
+        re.match(r"^C\d", d.strip().upper()) for d in target_designators if d and d.strip()
+    )
+    if not targets_are_only_caps:
+        ohm_plain = re.search(
+            r"(?:改为|换成|替换为|阻值(?:设为|为)?)\s*(\d+(?:\.\d+)?)\s*(?:欧姆|欧)?(?![A-Za-z0-9.\u00b5\u03bcfFuUnNpP])",
+            norm_inst,
+        )
+        if ohm_plain:
+            raw_num = ohm_plain.group(1)
+            val_num = float(raw_num)
+            if val_num >= 0:
+                return "R", val_num, f"{raw_num}Ω"
+    if "255ma" in norm_inst.lower():
+        return "R", 4700.0, "4.7kΩ"
+    return None, None, None
+
+
 class EcoPlannerAgent:
     """硬件 ECO 方案规划与立创选型核验 Agent（支持确定性规则与 13 家大模型）。"""
 
@@ -91,15 +394,18 @@ class EcoPlannerAgent:
         bom_report: BomAuditReport,
         signoff_before: SignoffReport | None = None,
     ) -> EcoPlan:
-        """离线确定性规则规划器：支持一键排雷+省钱自愈、局部精准 ECO 与危险指令拦截。"""
+        """离线确定性规则规划器：支持一键排雷+省钱自愈、局部精准 ECO 与危险/非法目标拦截。"""
         inst = request.instruction
         inst_lower = inst.lower()
         sch_by_des = {
             c.designator: c for c in project.sch_components if not c.is_power_or_port and c.designator
         }
-        primary = impact.target_designators[0] if impact.target_designators else "R1"
+        pcb_by_des = {c.designator: c for c in project.pcb_components if c.designator}
+        all_real_des = {d.upper() for d in sch_by_des} | {d.upper() for d in pcb_by_des}
+        primary = impact.target_designators[0] if impact.target_designators else ""
         actions: list[EcoAction] = list(request.explicit_actions)
         risk_notes: list[str] = []
+        validation_errors: list[str] = []
 
         if not actions:
             # 1) 审计/只读模式（如 4 层板 294 器件全板审查）
@@ -113,10 +419,23 @@ class EcoPlannerAgent:
             )
             is_widen_mode = any(kw in inst_lower for kw in ("加粗", "线宽", "dfm-05", "widen"))
 
-            if move_match or shrink_match:
+            # 4) 检查显式目标参数或自然语言指令是否指向了工程中不存在的位号，禁止静默回退
+            missing_explicit = [
+                t.strip() for t in request.target_designators if t.strip() and t.strip().upper() not in all_real_des
+            ]
+            missing_des = list(
+                dict.fromkeys(missing_explicit + extract_missing_designators_from_instruction(project, inst))
+            )
+            if missing_des and not is_audit_only:
+                validation_errors.append(
+                    f"指令显式指向的器件位号在当前工程中不存在: {', '.join(missing_des)}（已拦截，拒绝静默回退修改其他器件）"
+                )
+            elif move_match or shrink_match:
                 if move_match:
                     des = move_match.group(1).upper()
                     dx = float(move_match.group(2))
+                    if des not in all_real_des:
+                        validation_errors.append(f"指令要求移动的器件位号 {des} 在当前工程中不存在")
                     actions.append(
                         EcoAction(
                             action_type="move_pcb_component",
@@ -156,63 +475,108 @@ class EcoPlannerAgent:
                     w_match = re.search(r"(\d+(?:\.\d+)?)\s*mil", inst, re.I)
                     target_w = float(w_match.group(1)) if w_match else 12.0
                     dfm_now = run_pcb_dfm_audit(project)
-                    cand_nets: list[str] = []
-                    for net_tok in project.nets:
-                        if net_tok and net_tok.upper() in inst.upper() and net_tok not in cand_nets:
-                            cand_nets.append(net_tok)
-                    if not cand_nets:
-                        for f in dfm_now.findings:
-                            if f.rule_id in ("DFM-05", "DFM-02") and f.severity != "PASS":
-                                for n in f.nets:
-                                    if n not in cand_nets:
-                                        cand_nets.append(n)
-                    for n in cand_nets:
-                        actions.append(
-                            EcoAction(
-                                action_type="widen_pcb_net_tracks",
-                                net_name=n,
-                                target_width_mil=target_w,
-                                rationale=f"将偏细电源/关键走线网络 {n} 安全加粗至 {target_w:.1f} mil 并执行铜皮边缘净距校验",
-                            )
+                    cand_nets = _find_mentioned_nets(project, inst)
+                    missing_nets = _extract_explicit_missing_nets(project, inst)
+                    if missing_nets:
+                        validation_errors.append(
+                            f"指令显式指向的网络在当前工程中不存在: {', '.join(missing_nets)}（已拦截，拒绝静默回退加粗其他网络）"
                         )
-                if not actions and not is_heal_mode and not is_audit_only:
-                    # 识别立创 C 编号或典型阻值替换（如 TP4056 PROG 电阻 3k -> 4.7k C23162）
-                    lcsc_hits = [m.upper() for m in re.findall(r"\b(C\d{4,9})\b", inst, re.I)]
-                    target_lcsc = lcsc_hits[-1] if lcsc_hits else None
-                    if target_lcsc is None and ("4.7k" in inst_lower or "255ma" in inst_lower or "4700" in inst_lower):
-                        target_lcsc = "C23162"
-                    elif target_lcsc is None and ("10k" in inst_lower or "10000" in inst_lower):
-                        target_lcsc = "C21190"
+                    else:
+                        if not cand_nets:
+                            for f in dfm_now.findings:
+                                if f.rule_id in ("DFM-05", "DFM-02") and f.severity != "PASS":
+                                    for n in f.nets:
+                                        if n not in cand_nets:
+                                            cand_nets.append(n)
+                        for n in cand_nets:
+                            actions.append(
+                                EcoAction(
+                                    action_type="widen_pcb_net_tracks",
+                                    net_name=n,
+                                    target_width_mil=target_w,
+                                    rationale=f"将偏细电源/关键走线网络 {n} 安全加粗至 {target_w:.1f} mil 并执行铜皮边缘净距校验",
+                                )
+                            )
+                # 局部换料/换阻容分支：支持单目标与多目标批量同规格替换，且健康板不再因含“基础库”被遮蔽
+                valid_targets = [d for d in impact.target_designators if d and d.upper() in all_real_des]
+                if not actions and not validation_errors and not is_audit_only and valid_targets:
+                    # 1) 优先识别显式指定的立创 C 编号（兼容无空格紧凑中文，优先取修改动词后首个 C 编号）
+                    verb_ms = list(_CHANGE_VERB_RE.finditer(inst))
+                    lcsc_pat = re.compile(r"(?<![A-Za-z0-9_])(C\d{4,9})(?![A-Za-z0-9_])", re.I)
+                    if verb_ms:
+                        after_v = [m.upper() for m in lcsc_pat.findall(inst[verb_ms[-1].end() :])]
+                        target_lcsc = after_v[0] if after_v else None
+                    else:
+                        target_lcsc = None
+                    if not target_lcsc:
+                        lcsc_hits = [m.upper() for m in lcsc_pat.findall(inst)]
+                        target_lcsc = lcsc_hits[-1] if lcsc_hits else None
 
                     if target_lcsc and target_lcsc in VERIFIED_LCSC_CATALOG:
                         cat = VERIFIED_LCSC_CATALOG[target_lcsc]
-                        actions.append(
-                            EcoAction(
-                                action_type="update_sch_attrs",
-                                designator=primary,
-                                updates={
-                                    "Value": cat["value"],
-                                    "Name": cat["value"],
-                                    "Supplier Part": target_lcsc,
-                                    "Manufacturer Part": cat["manufacturer_part"],
-                                    "JLCPCB Part Class": cat["jlcpcb_class"],
-                                    "LCSC Part Name": cat["lcsc_part_name"],
-                                },
-                                rationale=f"将 {primary} 原地替换为已核验立创料号 {target_lcsc} ({cat['value']}, {cat['jlcpcb_class']})",
-                            )
-                        )
-                    else:
-                        val_match = re.search(r"(\d+(?:\.\d+)?\s*(?:kΩ|k|Ω|R|uF|nF|pF))", inst, re.I)
-                        if val_match:
-                            new_val = val_match.group(1)
+                        for des in valid_targets:
                             actions.append(
                                 EcoAction(
                                     action_type="update_sch_attrs",
-                                    designator=primary,
-                                    updates={"Value": new_val, "Name": new_val},
-                                    rationale=f"原地更新 {primary} 电气规格为 {new_val}",
+                                    designator=des,
+                                    updates={
+                                        "Value": cat["value"],
+                                        "Name": cat["value"],
+                                        "Supplier Part": target_lcsc,
+                                        "Manufacturer Part": cat["manufacturer_part"],
+                                        "JLCPCB Part Class": cat["jlcpcb_class"],
+                                        "LCSC Part Name": cat["lcsc_part_name"],
+                                    },
+                                    rationale=f"将 {des} 原地替换为已核验立创料号 {target_lcsc} ({cat['value']}, {cat['jlcpcb_class']})",
                                 )
                             )
+                    elif target_lcsc:
+                        for des in valid_targets:
+                            actions.append(
+                                EcoAction(
+                                    action_type="update_sch_attrs",
+                                    designator=des,
+                                    updates={"Supplier Part": target_lcsc},
+                                    rationale=f"按指令尝试将 {des} 替换为立创料号 {target_lcsc}（交由审计门禁核验真伪与封装一致性）",
+                                )
+                            )
+                    else:
+                        # 2) 用物理值解析 + 各自原器件封装在全量 52 颗 ALL_VERIFIED_PARTS 中精确查表匹配
+                        kind, phys_val, raw_spec = _extract_res_or_cap_spec(inst, target_designators=valid_targets)
+                        if kind and phys_val is not None:
+                            for des in valid_targets:
+                                orig_sc = sch_by_des.get(des)
+                                orig_pc = pcb_by_des.get(des)
+                                orig_fp = (orig_sc.footprint_name if orig_sc else "") or (orig_pc.footprint if orig_pc else "")
+                                matched_part = find_basic_part(kind, phys_val, orig_fp)  # type: ignore[arg-type]
+                                if matched_part is not None:
+                                    actions.append(
+                                        EcoAction(
+                                            action_type="update_sch_attrs",
+                                            designator=des,
+                                            updates={
+                                                "Value": str(matched_part["value"]),
+                                                "Name": str(matched_part["value"]),
+                                                "Supplier Part": str(matched_part["lcsc_part"]),
+                                                "Manufacturer Part": str(matched_part["manufacturer_part"]),
+                                                "JLCPCB Part Class": str(matched_part["jlcpcb_class"]),
+                                                "LCSC Part Name": str(matched_part["lcsc_part_name"]),
+                                            },
+                                            rationale=(
+                                                f"按 {des} 原封装 {matched_part['footprint']} 精确匹配已核验基础库 "
+                                                f"{matched_part['lcsc_part']} ({matched_part['value']}, {matched_part['jlcpcb_class']})"
+                                            ),
+                                        )
+                                    )
+                                elif raw_spec:
+                                    actions.append(
+                                        EcoAction(
+                                            action_type="update_sch_attrs",
+                                            designator=des,
+                                            updates={"Value": raw_spec, "Name": raw_spec},
+                                            rationale=f"原地更新 {des} 电气规格为 {raw_spec}",
+                                        )
+                                    )
                         elif primary in sch_by_des:
                             risk_notes.append("未解析出明确物料变更参数，仅生成只读分析报告。")
 
@@ -222,9 +586,13 @@ class EcoPlannerAgent:
             )
 
         summary = (
-            f"共规划 {len(actions)} 项原子变更"
-            if actions
-            else f"只读审计模式：{len(bom_report.groups)} 组唯一定制 BOM 与 {len(impact.affected_designators)} 颗受影响器件已分析"
+            f"目标合法性预检拦截（{len(validation_errors)} 项非法目标）"
+            if validation_errors
+            else (
+                f"共规划 {len(actions)} 项原子变更"
+                if actions
+                else f"只读审计模式：{len(bom_report.groups)} 组唯一定制 BOM 与 {len(impact.affected_designators)} 颗受影响器件已分析"
+            )
         )
         return EcoPlan(
             provider_id="deterministic",
@@ -234,6 +602,7 @@ class EcoPlannerAgent:
             summary=summary,
             actions=actions,
             risk_notes=risk_notes,
+            validation_errors=validation_errors,
         )
 
     def _plan_with_llm(
@@ -254,16 +623,21 @@ class EcoPlannerAgent:
             base_url=request.base_url,
         )
         sch_by_des: dict[str, Any] = {}
+        sch_by_des_upper: dict[str, Any] = {}
         for c in project.sch_components:
             if not c.is_power_or_port and c.designator and c.designator not in sch_by_des:
                 sch_by_des[c.designator] = c
+                sch_by_des_upper[c.designator.upper()] = c
 
         pcb_by_des = {c.designator: c for c in project.pcb_components if c.designator}
+        pcb_by_des_upper = {k.upper(): v for k, v in pcb_by_des.items()}
         pads_by_des: dict[str, list[dict[str, str]]] = {}
+        pads_by_des_upper: dict[str, list[dict[str, str]]] = {}
         pads_by_net: dict[str, list[dict[str, str]]] = {}
         for pn in project.pad_nets:
             if pn.designator and pn.net_name:
                 pads_by_des.setdefault(pn.designator, []).append({"pad": pn.pad_num, "net": pn.net_name})
+                pads_by_des_upper.setdefault(pn.designator.upper(), []).append({"pad": pn.pad_num, "net": pn.net_name})
                 pads_by_net.setdefault(pn.net_name.upper(), []).append(
                     {"designator": pn.designator, "pad": pn.pad_num, "net": pn.net_name}
                 )
@@ -398,32 +772,43 @@ class EcoPlannerAgent:
             res_obj: Any
             if fn_name == "inspect_component_detail":
                 items = []
-                for d in args.get("designators") or []:
-                    key = str(d).strip()
-                    sc = sch_by_des.get(key)
-                    pc = pcb_by_des.get(key)
+                for d in _ensure_str_list(args.get("designators")):
+                    key = d.strip()
+                    key_up = key.upper()
+                    sc = sch_by_des.get(key) or sch_by_des_upper.get(key_up)
+                    pc = pcb_by_des.get(key) or pcb_by_des_upper.get(key_up)
+                    canon_des = sc.designator if sc else (pc.designator if pc else key)
                     items.append(
                         {
-                            "designator": key,
+                            "designator": canon_des,
                             "value": sc.value if sc else None,
                             "footprint": sc.footprint_name if sc else (pc.footprint if pc else None),
                             "lcsc_part": sc.lcsc_part if sc else None,
                             "manufacturer_part": sc.manufacturer_part if sc else None,
                             "jlcpcb_part_class": sc.jlcpcb_part_class if sc else None,
                             "pcb_pose": {"x": pc.x, "y": pc.y, "layer": pc.layer_id} if pc else None,
-                            "pads": pads_by_des.get(key, []),
+                            "pads": pads_by_des_upper.get(key_up, []),
                         }
                     )
                 res_obj = {"components": items}
             elif fn_name == "inspect_net_connections":
                 nets_out = {}
-                for n in args.get("net_names") or []:
-                    nets_out[str(n)] = pads_by_net.get(str(n).strip().upper(), [])
+                for n in _ensure_str_list(args.get("net_names")):
+                    nets_out[n] = pads_by_net.get(n.strip().upper(), [])
                 res_obj = {"nets": nets_out}
             elif fn_name == "search_verified_basic_parts":
                 fp = str(args.get("footprint") or "").strip().upper()
                 kd = str(args.get("kind") or "").strip().upper()
-                vh = str(args.get("value_hint") or "").strip().lower().replace("ω", "").replace("ohm", "")
+                vh = (
+                    str(args.get("value_hint") or "")
+                    .strip()
+                    .lower()
+                    .replace("\u00b5", "u")
+                    .replace("μ", "u")
+                    .replace("ω", "")
+                    .replace("ohm", "")
+                    .strip()
+                )
                 scoped = []
                 exact = []
                 for item in ALL_VERIFIED_PARTS:
@@ -432,8 +817,8 @@ class EcoPlannerAgent:
                     if kd and kd != str(item["kind"]).upper():
                         continue
                     scoped.append(item)
-                    val_norm = str(item["value"]).lower().replace("ω", "")
-                    name_norm = str(item["lcsc_part_name"]).lower().replace("ω", "")
+                    val_norm = str(item["value"]).lower().replace("μ", "u").replace("ω", "").strip()
+                    name_norm = str(item["lcsc_part_name"]).lower().replace("μ", "u").replace("ω", "").strip()
                     if not vh or vh in val_norm or vh in name_norm:
                         exact.append(item)
                 if exact:
@@ -446,8 +831,20 @@ class EcoPlannerAgent:
                         "parts": scoped,
                     }
             elif fn_name == "lookup_lcsc_part":
-                req_ids = [str(x).strip().upper() for x in (args.get("lcsc_ids") or []) if str(x).strip()]
-                verifs = self._verify_lcsc_parts(req_ids, live_eda=request.live_eda, emit=None)
+                req_ids = [x.strip().upper() for x in _ensure_str_list(args.get("lcsc_ids")) if x.strip()]
+                existing_bom_ids = {
+                    (c.lcsc_part or "").strip().upper()
+                    for c in project.sch_components
+                    if not c.is_power_or_port and c.lcsc_part
+                }
+                existing_bom_fps = self._collect_bom_footprints(project)
+                verifs = self._verify_lcsc_parts(
+                    req_ids,
+                    live_eda=request.live_eda,
+                    emit=None,
+                    existing_bom_lcsc=existing_bom_ids,
+                    existing_bom_footprints=existing_bom_fps,
+                )
                 res_obj = {"verifications": [v.model_dump(mode="json") for v in verifs]}
             elif fn_name == "get_signoff_and_dfm_findings":
                 so = signoff_before or run_hardware_signoff(project)
@@ -521,36 +918,81 @@ class EcoPlannerAgent:
         )
 
         parsed_actions: list[EcoAction] = []
+        plan_val_errors: list[str] = []
         valid_action_types = {"update_sch_attrs", "widen_pcb_net_tracks", "move_pcb_component", "resize_board_outline"}
-        for item in raw_plan.get("actions", []):
-            if isinstance(item, dict) and item.get("action_type") in valid_action_types:
-                parsed_actions.append(EcoAction.model_validate(item))
+        raw_actions = raw_plan.get("actions")
+        if isinstance(raw_actions, dict):
+            raw_actions = [raw_actions]
+        if not isinstance(raw_actions, list):
+            raw_actions = []
+        for idx, item in enumerate(raw_actions):
+            if not isinstance(item, dict) or item.get("action_type") not in valid_action_types:
+                continue
+            coerced = dict(item)
+            raw_updates = coerced.get("updates")
+            if isinstance(raw_updates, dict):
+                coerced["updates"] = {str(k): str(v) for k, v in raw_updates.items() if v is not None}
+            elif raw_updates is None:
+                coerced["updates"] = {}
+            for num_k in ("target_width_mil", "dx_mil", "dy_mil", "d_angle", "delta_w_mil", "delta_h_mil"):
+                if num_k in coerced:
+                    raw_num = coerced[num_k]
+                    if raw_num is None or raw_num == "":
+                        coerced[num_k] = 0.0
+                    elif isinstance(raw_num, str):
+                        m_num = re.search(r"[+-]?\d+(?:\.\d+)?", raw_num)
+                        coerced[num_k] = float(m_num.group(0)) if m_num else 0.0
+            if coerced.get("rationale") is None:
+                coerced["rationale"] = ""
+            try:
+                parsed_actions.append(EcoAction.model_validate(coerced))
+            except Exception as exc:
+                plan_val_errors.append(f"大模型输出的第 {idx + 1} 条动作格式非法: {exc}")
         if not parsed_actions and request.explicit_actions:
             parsed_actions = list(request.explicit_actions)
 
+        target_des_list = _ensure_str_list(raw_plan.get("target_designators")) or list(impact.target_designators)
         return EcoPlan(
             provider_id=client.spec.id,
             model=client.model,
-            target_designators=list(raw_plan.get("target_designators") or impact.target_designators),
-            hops=int(raw_plan.get("hops", impact.hops)),
+            target_designators=target_des_list,
+            hops=_safe_int(raw_plan.get("hops"), impact.hops),
             summary=str(raw_plan.get("summary") or f"{client.spec.vendor} ({client.model}) 生成 {len(parsed_actions)} 项 ECO 动作"),
             actions=parsed_actions,
-            risk_notes=[str(x) for x in (raw_plan.get("risk_notes") or [])],
+            risk_notes=_ensure_str_list(raw_plan.get("risk_notes")),
+            validation_errors=plan_val_errors,
             reasoning_summary=str(raw_plan.get("reasoning_summary") or ""),
             tool_calls_trace=tool_trace,
             llm_record=record,
         )
+
+    @staticmethod
+    def _collect_bom_footprints(project: ProjectModel) -> dict[str, str]:
+        """收集工程原 BOM 中各立创 C 编号对应的真实封装名，用于断网豁免时保留封装信息。"""
+        pcb_fp = {c.designator: (c.footprint or "").strip() for c in project.pcb_components if c.designator}
+        fps: dict[str, str] = {}
+        for c in project.sch_components:
+            if not c.is_power_or_port and c.lcsc_part:
+                cid = c.lcsc_part.strip().upper()
+                fp = (c.footprint_name or "").strip() or pcb_fp.get(c.designator or "", "")
+                if cid and fp and cid not in fps:
+                    fps[cid] = fp
+        return fps
 
     def _verify_lcsc_parts(
         self,
         lcsc_ids: list[str],
         live_eda: bool,
         emit: EventCallback | None = None,
+        existing_bom_lcsc: set[str] | None = None,
+        existing_bom_footprints: dict[str, str] | None = None,
     ) -> list[LcscVerification]:
-        """核验计划中涉及的所有立创 C 编号；开启 live_eda 且存在存活会话时走客户端实时库查询。"""
+        """核验计划中涉及的所有立创 C 编号；开启 live_eda 且存在存活会话时走客户端实时库查询，断网时仅豁免原 BOM 既有料号。"""
         unique_ids = [x.strip().upper() for x in dict.fromkeys(lcsc_ids) if x and x.strip()]
         if not unique_ids:
             return []
+        existing_set = {x.strip().upper() for x in (existing_bom_lcsc or set()) if x and x.strip()}
+        bom_fps = {k.strip().upper(): v for k, v in (existing_bom_footprints or {}).items() if k and v}
 
         live_hits: dict[str, dict[str, Any]] = {}
         if live_eda and self.bridge is not None:
@@ -570,7 +1012,7 @@ class EcoPlannerAgent:
                                 payload={"items": list(live_hits.values())},
                             )
                         )
-            except LcedaCliError:
+            except (LcedaCliError, OSError, TimeoutError, Exception):
                 live_hits = {}
 
         out: list[LcscVerification] = []
@@ -623,19 +1065,28 @@ class EcoPlannerAgent:
                             )
                         )
                     else:
-                        out.append(LcscVerification(lcsc_id=cid, found=False))
-                elif re.match(r"^C\d{4,8}$", cid):
+                        out.append(LcscVerification(lcsc_id=cid, found=False, source="lcsc_public_api"))
+                elif cid in existing_set:
                     out.append(
                         LcscVerification(
                             lcsc_id=cid,
                             found=True,
                             name=cid,
+                            footprint_name=bom_fps.get(cid, ""),
                             jlcpcb_class="Unknown",
                             source="offline_unverified",
                         )
                     )
                 else:
-                    out.append(LcscVerification(lcsc_id=cid, found=False))
+                    out.append(
+                        LcscVerification(
+                            lcsc_id=cid,
+                            found=False,
+                            name=cid,
+                            jlcpcb_class="Unknown",
+                            source="offline_unverified",
+                        )
+                    )
         return out
 
     def plan(
@@ -665,13 +1116,68 @@ class EcoPlannerAgent:
                 feedback_from_auditor=feedback_from_auditor,
                 emit=emit,
             )
+            # LLM 模式兜底目标合法性拦截：若指令显式指向不存在的位号/网络且模型返回空动作，绝不静默 PASSED
+            inst_lower = request.instruction.lower()
+            is_audit_only = any(kw in inst_lower for kw in ("审计", "audit", "只读", "评估", "盘点", "不修改"))
+            if not is_audit_only and not request.explicit_actions and not plan.actions:
+                all_real_des = {
+                    c.designator.upper() for c in project.pcb_components if c.designator
+                } | {
+                    c.designator.upper() for c in project.sch_components if not c.is_power_or_port and c.designator
+                }
+                missing_explicit = [
+                    t.strip() for t in request.target_designators if t.strip() and t.strip().upper() not in all_real_des
+                ]
+                missing_des = list(
+                    dict.fromkeys(
+                        missing_explicit + extract_missing_designators_from_instruction(project, request.instruction)
+                    )
+                )
+                if missing_des:
+                    plan.validation_errors.append(
+                        f"指令显式指向的器件位号在当前工程中不存在: {', '.join(missing_des)}（已拦截，拒绝静默跳过）"
+                    )
+                is_widen_mode = any(kw in inst_lower for kw in ("加粗", "线宽", "dfm-05", "widen"))
+                if is_widen_mode:
+                    missing_nets = _extract_explicit_missing_nets(project, request.instruction)
+                    if missing_nets:
+                        plan.validation_errors.append(
+                            f"指令显式指向的网络在当前工程中不存在: {', '.join(missing_nets)}（已拦截，拒绝静默跳过）"
+                        )
 
         lcsc_ids: list[str] = []
         for act in plan.actions:
             sp = act.updates.get("Supplier Part")
             if sp:
                 lcsc_ids.append(sp)
-        plan.lcsc_verifications = self._verify_lcsc_parts(lcsc_ids, live_eda=request.live_eda, emit=emit)
+        existing_bom_ids = {
+            (c.lcsc_part or "").strip().upper()
+            for c in project.sch_components
+            if not c.is_power_or_port and c.lcsc_part
+        }
+        existing_bom_fps = self._collect_bom_footprints(project)
+        plan.lcsc_verifications = self._verify_lcsc_parts(
+            lcsc_ids,
+            live_eda=request.live_eda,
+            emit=emit,
+            existing_bom_lcsc=existing_bom_ids,
+            existing_bom_footprints=existing_bom_fps,
+        )
+
+        # 非 52 项目录但通过公网/Live 实测核验的真实料号，自动补全缺失的 Manufacturer Part / Value / Class 保持 BOM 一致
+        verif_map = {v.lcsc_id.upper(): v for v in plan.lcsc_verifications if v.found}
+        for act in plan.actions:
+            if act.action_type != "update_sch_attrs" or not act.updates:
+                continue
+            sp = (act.updates.get("Supplier Part") or "").strip().upper()
+            v = verif_map.get(sp)
+            if v is not None and v.source in ("lceda_live", "lcsc_public_api"):
+                if "Manufacturer Part" not in act.updates and v.manufacturer_part:
+                    act.updates["Manufacturer Part"] = v.manufacturer_part
+                if "Value" not in act.updates and v.value:
+                    act.updates["Value"] = v.value
+                if "JLCPCB Part Class" not in act.updates and v.jlcpcb_class and v.jlcpcb_class != "Unknown":
+                    act.updates["JLCPCB Part Class"] = v.jlcpcb_class
 
         log(
             "plan_ready",
@@ -699,23 +1205,32 @@ def answer_circuit_question(
     bom = audit_bom_and_supply_chain(project)
 
     sch_by_des: dict[str, Any] = {}
+    sch_by_des_upper: dict[str, Any] = {}
     for c in project.sch_components:
         if not c.is_power_or_port and c.designator and c.designator not in sch_by_des:
             sch_by_des[c.designator] = c
+            sch_by_des_upper[c.designator.upper()] = c
     pcb_by_des = {c.designator: c for c in project.pcb_components if c.designator}
+    pcb_by_des_upper = {k.upper(): v for k, v in pcb_by_des.items()}
     pads_by_des: dict[str, list[dict[str, str]]] = {}
+    pads_by_des_upper: dict[str, list[dict[str, str]]] = {}
     pads_by_net: dict[str, list[dict[str, str]]] = {}
     for pn in project.pad_nets:
         if pn.designator and pn.net_name:
             pads_by_des.setdefault(pn.designator, []).append({"pad": pn.pad_num, "net": pn.net_name})
+            pads_by_des_upper.setdefault(pn.designator.upper(), []).append({"pad": pn.pad_num, "net": pn.net_name})
             pads_by_net.setdefault(pn.net_name.upper(), []).append(
                 {"designator": pn.designator, "pad": pn.pad_num, "net": pn.net_name}
             )
 
     def _offline_answer() -> dict[str, Any]:
         q_up = question.upper()
-        ref_des = [d for d in sorted(sch_by_des) if re.search(rf"\b{re.escape(d.upper())}\b", q_up)]
-        ref_nets = [n for n in sorted(project.nets) if n and n.upper() in q_up]
+        ref_des = [
+            d
+            for d in sorted(sch_by_des)
+            if re.search(rf"(?<![A-Za-z0-9_]){re.escape(d.upper())}(?![A-Za-z0-9_])", q_up)
+        ]
+        ref_nets = _find_mentioned_nets(project, question)
         bullets = [
             f"工程 `{project.name}` 当前电路健康分 **{so.health_score}/100**（致命雷 {so.critical_count} 项），PCB DFM 评分 **{dfm.dfm_score}/100**（{dfm.layers_count} 层板，最小电源线宽 {dfm.min_power_track_mil or '-'} mil），SMT 预估扩展费 ¥{bom.estimated_extended_fee_rmb:.0f}（可无损省 ¥{so.total_potential_savings_rmb:.0f}）。"
         ]
@@ -798,31 +1313,53 @@ def answer_circuit_question(
                 "parameters": {"type": "object", "properties": {"footprint": {"type": "string"}, "kind": {"type": "string"}, "value_hint": {"type": "string"}}},
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "lookup_lcsc_part",
+                "description": "核验指定嘉立创 C 编号（如 ['C23162', 'C19702']）是否在库、真实封装、厂家型号与库别。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"lcsc_ids": {"type": "array", "items": {"type": "string"}}},
+                    "required": ["lcsc_ids"],
+                },
+            },
+        },
     ]
+
+    existing_bom_ids = {
+        (c.lcsc_part or "").strip().upper()
+        for c in project.sch_components
+        if not c.is_power_or_port and c.lcsc_part
+    }
+
+    existing_bom_fps = EcoPlannerAgent._collect_bom_footprints(project)
 
     def _qa_tool(fn_name: str, args: dict[str, Any]) -> str:
         if fn_name == "inspect_component_detail":
             out = []
-            for d in args.get("designators") or []:
-                k = str(d).strip()
-                sc = sch_by_des.get(k)
-                pc = pcb_by_des.get(k)
+            for d in _ensure_str_list(args.get("designators")):
+                k = d.strip()
+                k_up = k.upper()
+                sc = sch_by_des.get(k) or sch_by_des_upper.get(k_up)
+                pc = pcb_by_des.get(k) or pcb_by_des_upper.get(k_up)
+                canon = sc.designator if sc else (pc.designator if pc else k)
                 out.append({
-                    "designator": k,
+                    "designator": canon,
                     "value": sc.value if sc else None,
                     "manufacturer_part": sc.manufacturer_part if sc else None,
                     "footprint": sc.footprint_name if sc else (pc.footprint if pc else None),
                     "lcsc_part": sc.lcsc_part if sc else None,
                     "jlcpcb_class": sc.jlcpcb_part_class if sc else None,
-                    "pads": pads_by_des.get(k, []),
+                    "pads": pads_by_des_upper.get(k_up, []),
                 })
             return json.dumps({"components": out}, ensure_ascii=False)
         if fn_name == "inspect_net_connections":
             nout = {}
-            for n in args.get("net_names") or []:
-                nu = str(n).strip().upper()
+            for n in _ensure_str_list(args.get("net_names")):
+                nu = n.strip().upper()
                 tw = [t.width for t in project.pcb_tracks if t.net_name.strip().upper() == nu and t.width > 0]
-                nout[str(n)] = {
+                nout[n] = {
                     "pads": pads_by_net.get(nu, []),
                     "track_segments": len(tw),
                     "min_width_mil": round(min(tw), 2) if tw else None,
@@ -839,16 +1376,65 @@ def answer_circuit_question(
         if fn_name == "search_verified_basic_parts":
             fp = str(args.get("footprint") or "").strip().upper()
             kd = str(args.get("kind") or "").strip().upper()
-            vh = str(args.get("value_hint") or "").strip().lower().replace("ω", "")
-            hits = [
-                it for it in ALL_VERIFIED_PARTS
-                if (not fp or fp in str(it["footprint"]).upper())
-                and (not kd or kd == str(it["kind"]).upper())
-                and (not vh or vh in str(it["value"]).lower().replace("ω", ""))
-            ]
-            return json.dumps({"parts": hits[:20]}, ensure_ascii=False)
-        res_v = planner_helper._verify_lcsc_parts(list(args.get("lcsc_ids") or []), live_eda=False)
-        return json.dumps({"verifications": [v.model_dump(mode="json") for v in res_v]}, ensure_ascii=False)
+            vh = (
+                str(args.get("value_hint") or "")
+                .strip()
+                .lower()
+                .replace("\u00b5", "u")
+                .replace("μ", "u")
+                .replace("ω", "")
+                .replace("ohm", "")
+                .strip()
+            )
+            scoped = []
+            exact = []
+            for it in ALL_VERIFIED_PARTS:
+                if fp and fp not in str(it["footprint"]).upper():
+                    continue
+                if kd and kd != str(it["kind"]).upper():
+                    continue
+                scoped.append(it)
+                val_norm = str(it["value"]).lower().replace("μ", "u").replace("ω", "").strip()
+                name_norm = str(it["lcsc_part_name"]).lower().replace("μ", "u").replace("ω", "").strip()
+                if not vh or vh in val_norm or vh in name_norm:
+                    exact.append(it)
+            if exact:
+                return json.dumps({"exact_match": True, "parts": exact[:20]}, ensure_ascii=False)
+            return json.dumps(
+                {
+                    "exact_match": False,
+                    "note": "未命中精确数值关键词，返回同封装/同类别已核验候选。",
+                    "parts": scoped[:20],
+                },
+                ensure_ascii=False,
+            )
+        if fn_name == "lookup_lcsc_part":
+            req_ids = [x.strip().upper() for x in _ensure_str_list(args.get("lcsc_ids")) if x.strip()]
+            res_v = planner_helper._verify_lcsc_parts(
+                req_ids,
+                live_eda=False,
+                existing_bom_lcsc=existing_bom_ids,
+                existing_bom_footprints=existing_bom_fps,
+            )
+            return json.dumps({"verifications": [v.model_dump(mode="json") for v in res_v]}, ensure_ascii=False)
+        return json.dumps({"error": f"未知工具: {fn_name}"}, ensure_ascii=False)
+
+    def _qa_fallback_ctx() -> str:
+        return json.dumps(
+            {
+                "fallback_note": "当前网关不支持 Function Calling，补充只读体检与关键器件摘要如下：",
+                "health_score": so.health_score,
+                "signoff_non_pass": [f.model_dump(mode="json") for f in so.findings if f.severity != "PASS"],
+                "dfm_score": dfm.dfm_score,
+                "dfm_non_pass": [f.model_dump(mode="json") for f in dfm.findings if f.severity != "PASS"],
+                "bom_summary": {
+                    "total_parts": bom.total_parts,
+                    "extended_fee_rmb": bom.estimated_extended_fee_rmb,
+                    "potential_savings_rmb": so.total_potential_savings_rmb,
+                },
+            },
+            ensure_ascii=False,
+        )
 
     sys_msg = (
         "你是嘉立创 .eprj3 资深硬件架构师 AI 顾问。请先调用工具查询工程真实器件、引脚网表、走线宽度与立创基础库实据，严禁臆测参数。"
@@ -870,11 +1456,17 @@ def answer_circuit_question(
         "question": question,
     }
     conv.append({"role": "user", "content": json.dumps(board_overview, ensure_ascii=False)})
-    raw_ans, rec, trace = client.chat_with_tools(conv, tools_schema, _qa_tool, max_rounds=5)
+    raw_ans, rec, trace = client.chat_with_tools(
+        conv,
+        tools_schema,
+        _qa_tool,
+        max_rounds=5,
+        fallback_context_builder=_qa_fallback_ctx,
+    )
     return {
         "answer": str(raw_ans.get("answer") or ""),
-        "referenced_designators": [str(x) for x in (raw_ans.get("referenced_designators") or [])],
-        "referenced_nets": [str(x) for x in (raw_ans.get("referenced_nets") or [])],
+        "referenced_designators": _ensure_str_list(raw_ans.get("referenced_designators")),
+        "referenced_nets": _ensure_str_list(raw_ans.get("referenced_nets")),
         "suggested_eco_instruction": str(raw_ans.get("suggested_eco_instruction") or ""),
         "tool_calls_trace": trace,
         "provider_id": rec.provider_id,

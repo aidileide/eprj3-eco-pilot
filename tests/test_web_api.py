@@ -28,7 +28,7 @@ def test_web_studio_v22_viewer_five_boards_and_local_inspect(tmp_path: Path) -> 
     res_health = client.get("/api/health")
     assert res_health.status_code == 200
     health_data = res_health.json()
-    assert health_data["version"] == "2.6.0"
+    assert health_data["version"] == "2.7.0"
     assert health_data["cases_count"] == 6
     assert health_data["viewer_available"] is True
     if health_data["lceda_available"]:
@@ -64,10 +64,10 @@ def test_web_studio_v22_viewer_five_boards_and_local_inspect(tmp_path: Path) -> 
         assert any(n.endswith("RA6E2.eprj3") for n in znames)
         assert any(n.endswith("PCB1.epcb2") for n in znames)
 
-    # 校验 Case 4 (294 器件 4 层板) 大板坐标、BOM 与 4 层真实几何
+    # 校验 Case 4 (294 器件 4 层板) 大板坐标、BOM 与 4 层真实几何（已剔除 body_is_empty 幽灵占位）
     ov4 = client.get("/api/project/overview?case_id=case4-4layer-294part-audit").json()
     assert ov4["sch_parts_count"] == 294
-    assert ov4["pcb_parts_count"] == 301
+    assert ov4["pcb_parts_count"] == 295
     assert ov4["bounds"]["y_min"] == -1950.0
     assert ov4["bounds"]["y_max"] == 0.0
     assert ov4["layers_count"] == 4
@@ -77,7 +77,7 @@ def test_web_studio_v22_viewer_five_boards_and_local_inspect(tmp_path: Path) -> 
     # 实时影响子图重计算接口与本机任意目录加载接口
     imp = client.get("/api/project/impact?case_id=case4-4layer-294part-audit&targets=R1&hops=1").json()
     assert imp["impact"]["affected_designators"] == ["J1", "R1"]
-    assert len(imp["constraint_lock"]["locked_designators"]) == 300
+    assert len(imp["constraint_lock"]["locked_designators"]) == 294
 
     clean_555 = Path(__file__).resolve().parents[1] / "examples" / "_fixtures" / "breath555-clean"
     loc = client.post("/api/project/inspect-local", json={"project_dir": str(clean_555)})

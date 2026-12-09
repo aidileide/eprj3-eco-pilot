@@ -91,10 +91,10 @@ def test_parse_4layer_294_part_crlf_industrial_board() -> None:
     sch_real = [c for c in project.sch_components if not c.is_power_or_port and c.designator]
 
     assert len(sch_real) == 294
-    assert len(project.pcb_components) == 301
+    assert len(project.pcb_components) == 295
     assert len(project.nets) == 74
     assert len(project.pcb_tracks) == 2475
-    assert len(project.pcb_vias) == 2900
+    assert len(project.pcb_vias) == 380
     assert len(project.board_outlines) == 1
 
     bom = audit_bom_and_supply_chain(project)
@@ -108,4 +108,4 @@ def test_parse_4layer_294_part_crlf_industrial_board() -> None:
     assert impact.affected_designators == ["J1", "R1"]
     assert set(impact.ignored_global_nets) >= {"3V3", "5V", "GND", "VBUS"}
     lock = suggest_constraint_locks(project, impact, lock_untouched=True)
-    assert len(lock.locked_designators) == 300
+    assert len(lock.locked_designators) == 294

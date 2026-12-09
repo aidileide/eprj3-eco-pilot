@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from eprj3_eco_pilot.graph import audit_bom_and_supply_chain
+from eprj3_eco_pilot.graph import audit_bom_and_supply_chain, is_global_power_net
 from eprj3_eco_pilot.models import ProjectModel, SchComponent
 
 # 已通过本机嘉立创客户端 eda.lib_Device.getByLcscIds 实时核验的 Basic Part 替代目录
@@ -425,20 +425,86 @@ def normalize_footprint(raw: str | None) -> str:
     return text.strip()
 
 
-def parse_resistance_ohms(text: str | None) -> float | None:
-    """解析电阻规格字符串（如 5.1kΩ、4.7k、330R、100Ω、1M）为欧姆数。"""
+_PKG_CODES = frozenset({"0201", "0402", "0603", "0805", "1206", "1210", "2010", "2512"})
+_R_EXCLUDED_PREFIX_RE = re.compile(r"^(?:RN|RP|RV|RT|RL|RY|RF|RST)(?:\d|$)", re.I)
+_C_EXCLUDED_PREFIX_RE = re.compile(r"^(?:CN|CON|CONN|CR|CS|CLK|CPU)(?:\d|$)", re.I)
+_VOLTAGE_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*V(?![A-Za-z0-9])", re.I)
+_TOLERANCE_RE = re.compile(r"(?:±|\+/-)?\s*(\d+(?:\.\d+)?)\s*%")
+
+
+def _extract_voltage_v(text: str | None) -> float | None:
     if not text:
         return None
-    s = text.strip().replace(" ", "")
-    # 若明显为电容单位，避免误判
-    if re.search(r"(?:uF|nF|pF|μF|mF|V|Hz)\b", s, re.I):
+    matches = [float(m.group(1)) for m in _VOLTAGE_RE.finditer(text)]
+    return max(matches) if matches else None
+
+
+def _extract_tolerance_pct(text: str | None) -> float | None:
+    if not text:
+        return None
+    matches = [float(m.group(1)) for m in _TOLERANCE_RE.finditer(text)]
+    return min(matches) if matches else None
+
+
+def _infer_net_voltage_v(net_name: str) -> float | None:
+    up = net_name.strip().upper()
+    if up in ("GND", "AGND", "DGND", "PGND", "VSS", "BAT_N"):
+        return 0.0
+    if up in ("3V3", "+3V3", "3.3V", "VDD_3V3", "VCC_3V3", "3V3_SYS", "V3V3"):
+        return 3.3
+    if up in ("5V", "+5V", "VBUS", "USB_VBUS", "5V_USB", "VCC_5V", "V5V"):
+        return 5.0
+    if up in ("BAT_P", "VBAT", "VCC_SYS"):
+        return 4.2
+    if up in ("VCC", "VDD"):
+        return 5.0
+    if up in ("12V", "+12V", "VIN_12V"):
+        return 12.0
+    if up in ("24V", "+24V", "VIN_24V"):
+        return 24.0
+    m = re.search(r"(?:^|[+_\-])(\d+(?:\.\d+)?)V(?:$|[_\-])", up)
+    if m:
+        return float(m.group(1))
+    m2 = re.search(r"(?:^|[+_\-])(\d+)V(\d+)(?:$|[_\-])", up)
+    if m2:
+        return float(f"{m2.group(1)}.{m2.group(2)}")
+    return None
+
+
+def _is_gnd_net(net_name: str) -> bool:
+    up = net_name.strip().upper()
+    if up == "BAT_N":
+        return False
+    return up in ("GND", "AGND", "DGND", "PGND", "VSS", "GND_ISO", "SGND") or up.endswith("_GND") or up.startswith("GND_")
+
+
+def parse_resistance_ohms(text: str | None) -> float | None:
+    """解析电阻规格字符串（兼容 4R7/4R7Ω/2k2/0R/10M/10mR/R05/100 及精度耐压后缀如 10k 1%、10kΩ 1%、5.1k 1% 0603）。"""
+    if not text:
+        return None
+    raw = text.strip().replace("\u00a0", " ")
+    if not raw:
         return None
 
-    # 匹配如 4.7kΩ / 5.1k / 330Ω / 1MΩ / 47R / 100
-    m = re.search(r"(\d+(?:\.\d+)?)\s*([kKmM]?)\s*(?:Ω|ohm|R)?\b", s)
-    if m and (m.group(2) or "Ω" in s or "ohm" in s.lower() or s.endswith(("R", "r"))):
-        val = float(m.group(1))
-        unit = m.group(2)
+    # 明显为电容/电感/晶振频率且不含 Ω/ohm 标记时，拒绝误判为电阻
+    if re.search(r"(?<![A-Za-z])(?:uF|nF|pF|μF|µF|mF|uH|nH|mH|Hz)\b", raw, re.I) and not re.search(
+        r"Ω|ohm", raw, re.I
+    ):
+        return None
+
+    # 1) 前导 R 小数记法（如 R05 -> 0.05Ω, R1 -> 0.1Ω）
+    m_lead = re.search(r"(?<![A-Za-z0-9.])([rR])(\d+)(?:Ω|ohm)?(?![A-Za-z0-9.])", raw)
+    if m_lead:
+        frac_str = m_lead.group(2)
+        return int(frac_str) / (10 ** len(frac_str))
+
+    # 2) RKM 记法（4R7 / 4R7Ω / 2k2 / 2k2 1% / 1m5 / 0R1）：保留空格边界并区分 m(毫欧) 与 M(兆欧)
+    m_rkm = re.search(r"(?<![A-Za-z0-9.])(\d+)([kKmMrR])(\d+)(?:Ω|ohm)?(?![A-Za-z0-9.])", raw)
+    if m_rkm:
+        whole = int(m_rkm.group(1))
+        unit = m_rkm.group(2)
+        frac_str = m_rkm.group(3)
+        val = whole + int(frac_str) / (10 ** len(frac_str))
         if unit in ("k", "K"):
             return val * 1_000.0
         if unit == "M":
@@ -447,50 +513,107 @@ def parse_resistance_ohms(text: str | None) -> float | None:
             return val * 1e-3
         return val
 
-    # 处理 4k7 / 5k1 / 3R3 记法
-    m2 = re.search(r"(\d+)\s*([kKmMrR])\s*(\d+)", s)
-    if m2:
-        whole = int(m2.group(1))
-        unit = m2.group(2).upper()
-        frac_str = m2.group(3)
-        val = whole + int(frac_str) / (10 ** len(frac_str))
-        if unit == "K":
+    # 3) 常规数值 + 显式电阻单位（如 10k 1% / 10kΩ 1% / 5.1kΩ 1% 0603 / 330R ±5% / 50mR 1% / 10k 50V）
+    m_std = re.search(
+        r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(m(?:Ω|ohm|[rR])|[kKM](?:Ω|ohm)?|Ω|ohm|[rR])(?![A-Za-z0-9])",
+        raw,
+    )
+    if m_std:
+        val = float(m_std.group(1))
+        u_raw = m_std.group(2)
+        if u_raw.startswith(("k", "K")):
             return val * 1_000.0
-        if unit == "M":
+        if u_raw.startswith("M"):
             return val * 1_000_000.0
+        if u_raw.startswith("m"):
+            return val * 1e-3
         return val
+
+    # 4) 纯数字裸阻值（如 "100" / "330" / "0"），显式排除四位贴片封装代码
+    if re.fullmatch(r"\d+(?:\.\d+)?", raw) and raw not in _PKG_CODES:
+        return float(raw)
+
     return None
 
 
 def parse_capacitance_farads(text: str | None) -> float | None:
-    """解析电容规格字符串（如 100nF、0.1uF、10uF、20pF）为法拉数。"""
+    """解析电容规格字符串（兼容 0.1uF/0.1µF/0.1μF/100nF 50V/100n/100p/0.1u/4u7/2n2/10uF 10%）。"""
     if not text:
         return None
-    s = text.strip().replace(" ", "").replace("μ", "u")
-    m = re.search(r"(\d+(?:\.\d+)?)\s*(uF|nF|pF|mF|F)\b", s, re.I)
-    if not m:
+    raw = text.strip().replace("\u00a0", " ").replace("\u03bc", "u").replace("\u00b5", "u")
+    if not raw:
         return None
-    val = float(m.group(1))
-    unit = m.group(2).lower()
-    scale = {"f": 1.0, "mf": 1e-3, "uf": 1e-6, "nf": 1e-9, "pf": 1e-12}.get(unit)
-    return val * scale if scale else None
+
+    # 明显为电阻或电感时拒绝误判
+    if re.search(r"Ω|ohm|(?<![A-Za-z])(?:uH|nH|mH)\b", raw, re.I):
+        return None
+
+    # 1) RKM 电容记法（4u7 / 2n2 / 1p5 / 0u1 / 4u7F）
+    m_rkm = re.search(r"(?<![A-Za-z0-9.])(\d+)([unpUNP])(\d+)[fF]?(?![A-Za-z0-9.])", raw)
+    if m_rkm:
+        whole = int(m_rkm.group(1))
+        unit = m_rkm.group(2).lower()
+        frac_str = m_rkm.group(3)
+        val = whole + int(frac_str) / (10 ** len(frac_str))
+        scale = {"u": 1e-6, "n": 1e-9, "p": 1e-12}.get(unit)
+        return val * scale if scale else None
+
+    # 2) 标准完整单位（uF / nF / pF / mF / F），保留空格边界以兼容 "100nF 50V"、"10uF 10%"
+    m_full = re.search(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(uF|nF|pF|mF|F)(?![A-Za-z0-9])", raw, re.I)
+    if m_full:
+        val = float(m_full.group(1))
+        unit = m_full.group(2).lower()
+        scale = {"f": 1.0, "mf": 1e-3, "uf": 1e-6, "nf": 1e-9, "pf": 1e-12}.get(unit)
+        return val * scale if scale else None
+
+    # 3) 工程无 F 简写（100n / 100p / 22p / 0.1u / 10u），词尾负向断言自动排除 uA/ns/um/uH 等非电容单位
+    m_short = re.search(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*([unp])(?![A-Za-z0-9])", raw, re.I)
+    if m_short:
+        val = float(m_short.group(1))
+        unit = m_short.group(2).lower()
+        scale = {"u": 1e-6, "n": 1e-9, "p": 1e-12}.get(unit)
+        return val * scale if scale else None
+
+    return None
 
 
-def find_basic_part(kind: Literal["R", "C"], target_val: float, footprint: str | None) -> dict[str, Any] | None:
-    """在已核验 Basic Part 库中寻找同物理量、严格同封装的替代料号（禁止异形封装跨档匹配）。"""
+def find_basic_part(
+    kind: Literal["R", "C"],
+    target_val: float,
+    footprint: str | None,
+    *,
+    min_voltage_v: float | None = None,
+    max_tolerance_pct: float | None = None,
+) -> dict[str, Any] | None:
+    """在全量 52 颗已核验 Basic Part 库中寻找同物理量（误差 <=1%）、严格同封装且满足耐压/精度下限的替代料号。"""
     fp = normalize_footprint(footprint)
     if fp not in ("0402", "0603", "0805"):
         return None
     candidates: list[dict[str, Any]] = []
-    for item in VERIFIED_BASIC_PARTS:
+    for item in ALL_VERIFIED_PARTS:
         if item["kind"] != kind or item["footprint"] != fp:
             continue
         ref_val = item.get("ohms") if kind == "R" else item.get("farads")
-        if ref_val is None or ref_val <= 0:
+        if ref_val is None:
             continue
-        rel_err = abs(ref_val - target_val) / max(target_val, 1e-15)
-        if rel_err <= 0.03:
-            candidates.append(item)
+        if target_val == 0.0:
+            if ref_val != 0.0:
+                continue
+        else:
+            if ref_val <= 0:
+                continue
+            rel_err = abs(ref_val - target_val) / max(target_val, 1e-15)
+            if rel_err > 0.01:
+                continue
+        if kind == "C" and min_voltage_v is not None:
+            cat_v = _extract_voltage_v(item.get("lcsc_part_name"))
+            if cat_v is not None and cat_v + 1e-6 < min_voltage_v:
+                continue
+        if kind == "R" and max_tolerance_pct is not None and target_val > 0.0:
+            cat_tol = _extract_tolerance_pct(item.get("lcsc_part_name"))
+            if cat_tol is not None and cat_tol > max_tolerance_pct + 1e-6:
+                continue
+        candidates.append(item)
     return candidates[0] if candidates else None
 
 
@@ -507,20 +630,20 @@ def _build_updates(cat: dict[str, Any]) -> dict[str, str]:
 
 def _find_by_lcsc(lcsc_id: str) -> dict[str, Any] | None:
     target = lcsc_id.strip().upper()
-    for item in VERIFIED_BASIC_PARTS:
+    for item in ALL_VERIFIED_PARTS:
         if item["lcsc_part"].upper() == target:
             return item
     return None
 
 
 def _is_resistor_comp(comp: SchComponent) -> bool:
-    des = (comp.designator or "").upper()
-    return des.startswith("R") and not des.startswith("RN")
+    des = (comp.designator or "").strip().upper()
+    return des.startswith("R") and not _R_EXCLUDED_PREFIX_RE.match(des)
 
 
 def _is_capacitor_comp(comp: SchComponent) -> bool:
-    des = (comp.designator or "").upper()
-    return des.startswith("C") and not des.startswith("CN")
+    des = (comp.designator or "").strip().upper()
+    return des.startswith("C") and not _C_EXCLUDED_PREFIX_RE.match(des)
 
 
 def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
@@ -530,6 +653,7 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
     for c in sch_real:
         if c.designator and c.designator not in sch_by_des:
             sch_by_des[c.designator] = c
+    sch_unique = list(sch_by_des.values())
 
     pcb_fp_by_des = {c.designator: (c.footprint or "") for c in project.pcb_components if c.designator}
 
@@ -544,6 +668,7 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
             des_to_nets[pn.designator].add(pn.net_name)
             net_to_pads[pn.net_name].add((pn.designator, pn.pad_num))
 
+    has_pad_topology = bool(project.pad_nets)
     findings: list[SignoffFinding] = []
 
     def _fp_for(des: str) -> str:
@@ -551,11 +676,15 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
         return normalize_footprint((c.footprint_name if c else None) or pcb_fp_by_des.get(des))
 
     # =========================================================================
-    # SIGNOFF-01: USB-C CC1 / CC2 下拉 5.1kΩ 握手检查
+    # SIGNOFF-01: USB-C CC1 / CC2 下拉 5.1kΩ 握手检查（验证阻值且另一端接地）
     # =========================================================================
-    cc_nets = [n for n in project.nets if n.upper() in ("CC1", "CC2", "USB_CC1", "USB_CC2")]
-    if cc_nets:
+    cc_nets = [
+        n for n in project.nets
+        if re.search(r"(?:^|_)(?:USB[C\d]*_|TYPEC_)?CC[12](?:$|_)", n, re.I)
+    ]
+    if cc_nets and has_pad_topology:
         bad_cc_des: list[str] = []
+        wrong_pull_des: list[str] = []
         missing_cc_nets: list[str] = []
         cc_fixes: list[SignoffFixAction] = []
         ok_cc_des: list[str] = []
@@ -565,24 +694,33 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
                 missing_cc_nets.append(cn)
                 continue
             for rdes in res_on_net:
+                other_nets = {on for on in des_to_nets.get(rdes, set()) if on != cn}
+                pulls_to_gnd = any(_is_gnd_net(on) for on in other_nets)
                 ohms = parse_resistance_ohms(sch_by_des[rdes].value)
-                if ohms is not None and 4500.0 <= ohms <= 5600.0:
+                if not pulls_to_gnd:
+                    wrong_pull_des.append(rdes)
+                    bad_cc_des.append(rdes)
+                elif ohms is not None and 4500.0 <= ohms <= 5600.0:
                     ok_cc_des.append(rdes)
                 else:
                     bad_cc_des.append(rdes)
                     fp = _fp_for(rdes)
-                    repl_id = "C25905" if fp == "0402" else "C23186"
-                    cat = _find_by_lcsc(repl_id)
+                    cat = find_basic_part("R", 5100.0, fp)
                     if cat:
                         cc_fixes.append(
                             SignoffFixAction(
                                 designator=rdes,
                                 updates=_build_updates(cat),
-                                rationale=f"将 USB-C {cn} 下拉电阻 {rdes} ({sch_by_des[rdes].value}) 修正为标准 5.1kΩ 基础库 ({repl_id})",
+                                rationale=f"将 USB-C {cn} 下拉电阻 {rdes} ({sch_by_des[rdes].value}) 修正为标准 5.1kΩ 基础库 ({cat['lcsc_part']})",
                                 source_rule="SIGNOFF-01",
                             )
                         )
         if bad_cc_des or missing_cc_nets:
+            wrong_pull_hint = (
+                f"（其中 {', '.join(sorted(set(wrong_pull_des)))} 另一端未接地而是接至非地网，属错误上拉/悬空）"
+                if wrong_pull_des
+                else ""
+            )
             findings.append(
                 SignoffFinding(
                     rule_id="SIGNOFF-01",
@@ -592,11 +730,11 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
                     designators=sorted(set(bad_cc_des)),
                     nets=sorted(cc_nets),
                     detail=(
-                        f"检测到 CC 电阻 {', '.join(bad_cc_des) or '缺失'} 阻值未落入标准 4.5kΩ–5.6kΩ 区间"
-                        f"（当前：{', '.join(f'{d}={sch_by_des[d].value}' for d in bad_cc_des) or ', '.join(missing_cc_nets)}），"
+                        f"检测到 CC 电阻 {', '.join(sorted(set(bad_cc_des))) or '缺失'} 未正确下拉至 GND 或阻值未落入标准 4.5kΩ–5.6kΩ 区间"
+                        f"（当前：{', '.join(f'{d}={sch_by_des[d].value}' for d in sorted(set(bad_cc_des))) or ', '.join(missing_cc_nets)}）{wrong_pull_hint}，"
                         "传统 DRC 不报任何错误，但接入 PD/Type-C 双头线时主机不会输出 VBUS 供电。"
                     ),
-                    suggestion="原地替换为 5.1kΩ Basic Part（0603→C23186 / 0402→C25905）。",
+                    suggestion="确保 CC1/CC2 各自独立经 5.1kΩ Basic Part 下拉至 GND（0603→C23186 / 0402→C25905）。",
                     auto_fixes=cc_fixes,
                 )
             )
@@ -609,18 +747,18 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
                     title="USB-C CC1/CC2 5.1kΩ 下拉配置合规",
                     designators=sorted(set(ok_cc_des)),
                     nets=sorted(cc_nets),
-                    detail=f"已确认 {', '.join(sorted(set(ok_cc_des)))} 为 5.1kΩ 合法下拉，兼容 C-to-C 5V 受电握手。",
+                    detail=f"已确认 {', '.join(sorted(set(ok_cc_des)))} 为 5.1kΩ 合法接地(GND)下拉，兼容 C-to-C 5V 受电握手。",
                 )
             )
 
     # =========================================================================
-    # SIGNOFF-02: TP4056 / 4056 PROG 恒流充电安全校验
+    # SIGNOFF-02: TP4056 / 4056 PROG 恒流充电安全校验（严格按原封装选型）
     # =========================================================================
     tp4056_ics = [
-        c for c in sch_real
-        if any(k in f"{c.value or ''} {c.manufacturer_part or ''} {c.name or ''}".upper() for k in ("TP4056", "TC4056", "4056"))
+        c for c in sch_unique
+        if re.search(r"(?:^|[^A-Z0-9])(?:TP|TC|ME|LP)?4056(?:[^0-9]|$)", f"{c.value or ''} {c.manufacturer_part or ''} {c.name or ''}".upper())
     ]
-    if tp4056_ics:
+    if tp4056_ics and has_pad_topology:
         prog_bad: list[str] = []
         prog_ok: list[str] = []
         prog_fixes: list[SignoffFixAction] = []
@@ -629,7 +767,6 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
             for n in sorted(des_to_nets.get(ic.designator or "", set())):
                 parts_on_n = net_to_des.get(n, set())
                 r_cands = [d for d in sorted(parts_on_n) if d in sch_by_des and _is_resistor_comp(sch_by_des[d])]
-                # 仅检查 PROG / ISET / RPROG 恒流编程引脚网络，避免误把 CHRG_N / STDBY_N 状态灯电阻当成 PROG
                 n_up = n.upper()
                 is_prog_net = any(k in n_up for k in ("PROG", "ISET", "RPROG"))
                 if is_prog_net and len(r_cands) == 1:
@@ -641,13 +778,14 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
                     prog_nets_hit.append(n)
                     if ichg_ma > 1000.0 or ohms < 1200.0:
                         prog_bad.append(rdes)
-                        cat = _find_by_lcsc("C23162")
+                        fp = _fp_for(rdes)
+                        cat = find_basic_part("R", 4700.0, fp)
                         if cat:
                             prog_fixes.append(
                                 SignoffFixAction(
                                     designator=rdes,
                                     updates=_build_updates(cat),
-                                    rationale=f"将 {ic.designator} PROG 电阻 {rdes} ({sch_by_des[rdes].value}, 约 {ichg_ma:.0f}mA 超限) 修正为 4.7kΩ 基础库 C23162 (~255mA)",
+                                    rationale=f"将 {ic.designator} PROG 电阻 {rdes} ({sch_by_des[rdes].value}, 约 {ichg_ma:.0f}mA 超限) 修正为同封装 4.7kΩ 基础库 {cat['lcsc_part']} (~255mA)",
                                     source_rule="SIGNOFF-02",
                                 )
                             )
@@ -664,10 +802,10 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
                     severity="CRITICAL",
                     category="锂电充电安全",
                     title="TP4056 PROG 恒流电阻过小导致充电电流超标过热",
-                    designators=prog_bad,
+                    designators=sorted(set(prog_bad)),
                     nets=sorted(set(prog_nets_hit)),
                     detail=f"检测到 PROG 电阻 {detail_vals}，远超 1000mA 单节安全阈值（易导致小容量锂电过充发热与芯片热保护失效），而常规 DRC 全绿放行。",
-                    suggestion="替换为 4.7kΩ 基础库 (C23162，约 255mA 安全恒流)。",
+                    suggestion="替换为同封装 4.7kΩ 基础库（0603→C23162 / 0402→C25900 / 0805→C17673，约 255mA 安全恒流）。",
                     auto_fixes=prog_fixes,
                 )
             )
@@ -678,31 +816,48 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
                     severity="PASS",
                     category="锂电充电安全",
                     title="TP4056 PROG 充电电流安全边界合规",
-                    designators=prog_ok,
+                    designators=sorted(set(prog_ok)),
                     nets=sorted(set(prog_nets_hit)),
-                    detail=f"PROG 电阻 {', '.join(f'{d}={sch_by_des[d].value}' for d in prog_ok)} 对应恒流 <= 1000mA，处于安全区间。",
+                    detail=f"PROG 电阻 {', '.join(f'{d}={sch_by_des[d].value}' for d in sorted(set(prog_ok)))} 对应恒流 <= 1000mA，处于安全区间。",
                 )
             )
 
     # =========================================================================
-    # SIGNOFF-03: 锂电保护负极 BAT_N 与系统 GND 电气隔离检查
+    # SIGNOFF-03: 锂电保护负极 BAT_N 与系统地网电气隔离检查（大小写无关 + 0Ω 桥接检测）
     # =========================================================================
     bat_n_name = next((n for n in project.nets if n.upper() in ("BAT_N", "B-", "BATT_N")), None)
-    if bat_n_name is not None:
+    if bat_n_name is not None and has_pad_topology:
         bat_pads = net_to_pads.get(bat_n_name, set())
-        gnd_pads = net_to_pads.get("GND", set())
+        gnd_net_names = [n for n in net_to_pads if _is_gnd_net(n)]
+        gnd_pads: set[tuple[str, str]] = set()
+        for gn in gnd_net_names:
+            gnd_pads.update(net_to_pads.get(gn, set()))
         overlap = sorted(bat_pads & gnd_pads)
-        if overlap:
+        zero_ohm_bridges = [
+            d
+            for d in sorted(net_to_des.get(bat_n_name, set()))
+            if d in sch_by_des
+            and _is_resistor_comp(sch_by_des[d])
+            and (parse_resistance_ohms(sch_by_des[d].value) == 0.0)
+            and any(_is_gnd_net(on) for on in des_to_nets.get(d, set()) if on != bat_n_name)
+        ]
+        if overlap or zero_ohm_bridges:
+            bad_des = sorted({d for d, _ in overlap} | set(zero_ohm_bridges))
+            reason = (
+                f"发现 {bat_n_name} 与系统地共用焊盘 {overlap}"
+                if overlap
+                else f"发现 0Ω 电阻 {', '.join(zero_ohm_bridges)} 直接桥接 {bat_n_name} 与系统地"
+            )
             findings.append(
                 SignoffFinding(
                     rule_id="SIGNOFF-03",
                     severity="CRITICAL",
                     category="电池保护拓扑",
                     title=f"电池保护负极 {bat_n_name} 与系统地 GND 短路（保护板失效）",
-                    designators=sorted({d for d, _ in overlap}),
-                    nets=[bat_n_name, "GND"],
-                    detail=f"发现 {bat_n_name} 与 GND 共用焊盘 {overlap}，会旁路 DW01A/FS8205A 充放电 MOS，导致过放/短路保护彻底失效。",
-                    suggestion="在原理图移除 BAT_N 到 GND 的直接连线并确保保留采样开关环路。",
+                    designators=bad_des,
+                    nets=[bat_n_name, *(gnd_net_names[:2] or ["GND"])],
+                    detail=f"{reason}，会旁路 DW01A/FS8205A 充放电 MOS，导致过放/短路保护彻底失效。",
+                    suggestion="在原理图移除 BAT_N 到系统地的直接连线或 0Ω 短接，确保保留保护开关环路。",
                 )
             )
         else:
@@ -714,24 +869,29 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
                     title=f"电池保护负极 {bat_n_name} 与系统 GND 严格隔离",
                     designators=sorted(net_to_des.get(bat_n_name, set())),
                     nets=[bat_n_name, "GND"],
-                    detail=f"{bat_n_name}（{len(bat_pads)} 焊盘）与 GND（{len(gnd_pads)} 焊盘）完全隔离，充放电保护环路有效。",
+                    detail=f"{bat_n_name}（{len(bat_pads)} 焊盘）与系统地（{len(gnd_pads)} 焊盘）完全隔离，充放电保护环路有效。",
                 )
             )
 
     # =========================================================================
-    # SIGNOFF-04: I2C 总线 (SDA / SCL) 上拉电阻核验
+    # SIGNOFF-04: I2C 总线 (SDA / SCL) 上拉电阻核验（验证另一端非接地拉低）
     # =========================================================================
-    i2c_nets = [n for n in project.nets if re.search(r"(?:^|_)(?:I2C\d*_)?(?:SDA|SCL)\d*(?:$|_)", n, re.I)]
-    if i2c_nets:
+    i2c_nets = [n for n in project.nets if re.search(r"(?:^|[_\-])(?:I2C\d*[_\-])?(?:SDA|SCL)\d*(?:$|[_\-])", n, re.I)]
+    if i2c_nets and has_pad_topology:
         missing_pullup_nets: list[str] = []
         ok_pullups: list[str] = []
         for iname in sorted(i2c_nets):
-            res_ok = [
-                d for d in net_to_des.get(iname, set())
-                if d in sch_by_des and _is_resistor_comp(sch_by_des[d])
-                and (parse_resistance_ohms(sch_by_des[d].value) or 0) >= 800.0
-                and (parse_resistance_ohms(sch_by_des[d].value) or 0) <= 15000.0
-            ]
+            res_ok = []
+            for d in net_to_des.get(iname, set()):
+                if d not in sch_by_des or not _is_resistor_comp(sch_by_des[d]):
+                    continue
+                ohms = parse_resistance_ohms(sch_by_des[d].value)
+                if ohms is None or not (800.0 <= ohms <= 15000.0):
+                    continue
+                other_nets = {on for on in des_to_nets.get(d, set()) if on != iname}
+                # 必须存在非地网的另一端（禁止将下拉到 GND 的电阻误判为合法上拉）
+                if other_nets and not all(_is_gnd_net(on) for on in other_nets):
+                    res_ok.append(d)
             if res_ok:
                 ok_pullups.extend(res_ok)
             else:
@@ -744,7 +904,7 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
                     category="数字通信总线",
                     title="I2C 信号线缺少 1kΩ–10kΩ 上拉电阻（开漏通信必挂）",
                     nets=missing_pullup_nets,
-                    detail=f"I2C 网络 {', '.join(missing_pullup_nets)} 未挂接合法上拉电阻，开漏引脚无法拉高，通电无法读写从设备。",
+                    detail=f"I2C 网络 {', '.join(missing_pullup_nets)} 未挂接有效上拉电阻（或误下拉至 GND），开漏引脚无法拉高，通电无法读写从设备。",
                     suggestion="在对应 SDA/SCL 网络至 VCC/3V3 间补充 4.7kΩ 上拉基础库（0603→C23162 / 0402→C25900）。",
                 )
             )
@@ -762,27 +922,28 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
             )
 
     # =========================================================================
-    # SIGNOFF-05: 离散 LED 限流安全检查（自动识别并豁免 HT16K33 等矩阵驱动 IC）
+    # SIGNOFF-05: 离散 LED 限流安全检查（自动跳过全部全局电源/地网防误伤 + 严格同封装替换）
     # =========================================================================
     matrix_driver_des = {
         c.designator
-        for c in sch_real
+        for c in sch_unique
         if any(k in f"{c.value or ''} {c.manufacturer_part or ''} {c.name or ''}".upper() for k in ("HT16K33", "IS31FL", "TM16", "MAX7219", "WS2812"))
     }
     matrix_nets = {n for md in matrix_driver_des if md for n in des_to_nets.get(md, set())}
     discrete_leds = [
-        c for c in sch_real
+        c for c in sch_unique
         if (c.designator or "").upper().startswith(("LED", "DL"))
         and not (des_to_nets.get(c.designator or "", set()) & matrix_nets)
     ]
-    if discrete_leds:
+    if discrete_leds and has_pad_topology:
         bad_led_res: list[str] = []
-        led_fixes: list[SignoffFixAction] = []
+        led_fixes_by_des: dict[str, SignoffFixAction] = {}
         checked_led_res: list[str] = []
         for led in discrete_leds:
             ldes = led.designator or ""
             for ln in sorted(des_to_nets.get(ldes, set())):
-                if ln.upper() in ("GND", "VCC", "VBUS", "3V3", "5V", "BAT_P", "BAT_N", "VCC_SYS"):
+                ln_up = ln.strip().upper()
+                if is_global_power_net(ln) or _is_gnd_net(ln) or ln_up in ("BAT_N", "VIN", "+24V", "24V", "12V"):
                     continue
                 r_cands = [d for d in net_to_des.get(ln, set()) if d in sch_by_des and _is_resistor_comp(sch_by_des[d])]
                 for rdes in r_cands:
@@ -792,18 +953,17 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
                     checked_led_res.append(rdes)
                     if ohms < 100.0:
                         bad_led_res.append(rdes)
-                        fp = _fp_for(rdes)
-                        repl_id = "C25087" if fp == "0402" else "C23138"
-                        cat = _find_by_lcsc(repl_id)
-                        if cat:
-                            led_fixes.append(
-                                SignoffFixAction(
+                        if rdes not in led_fixes_by_des:
+                            fp = _fp_for(rdes)
+                            target_r = 200.0 if fp == "0402" else 330.0
+                            cat = find_basic_part("R", target_r, fp)
+                            if cat:
+                                led_fixes_by_des[rdes] = SignoffFixAction(
                                     designator=rdes,
                                     updates=_build_updates(cat),
-                                    rationale=f"将 LED 限流电阻 {rdes} ({sch_by_des[rdes].value}, 5V 下约 {(5.0 - 2.0)/max(ohms,1)*1000:.0f}mA 过流) 修正为 {cat['value']} 基础库 {repl_id}",
+                                    rationale=f"将 LED 限流电阻 {rdes} ({sch_by_des[rdes].value}, 5V 下约 {(5.0 - 2.0)/max(ohms,1)*1000:.0f}mA 过流) 修正为同封装 {cat['value']} 基础库 {cat['lcsc_part']}",
                                     source_rule="SIGNOFF-05",
                                 )
-                            )
         if bad_led_res:
             findings.append(
                 SignoffFinding(
@@ -813,8 +973,8 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
                     title="离散 LED 限流电阻阻值过小（存在过流烧灯隐患）",
                     designators=sorted(set(bad_led_res)),
                     detail=f"检测到离散 LED 限流电阻 {', '.join(f'{d}={sch_by_des[d].value}' for d in sorted(set(bad_led_res)))} 小于 100Ω，在 3.3V–5V 驱动下电流超过 30mA，极易光衰烧毁。",
-                    suggestion="原地替换为 330Ω (0603→C23138) 或 200Ω (0402→C25087) 基础库电阻。",
-                    auto_fixes=led_fixes,
+                    suggestion="原地替换为同封装 330Ω (0603→C23138) 或 200Ω (0402→C25087) 基础库电阻。",
+                    auto_fixes=[led_fixes_by_des[d] for d in sorted(led_fixes_by_des)],
                 )
             )
         elif checked_led_res:
@@ -830,13 +990,17 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
             )
 
     # =========================================================================
-    # SIGNOFF-06: IC 电源轨 100nF 高频去耦电容校验
+    # SIGNOFF-06: IC 电源轨 100nF 高频去耦电容校验（多 Part 去重 + 排除 USB* 接插件）
     # =========================================================================
-    ics = [c for c in sch_real if (c.designator or "").upper().startswith("U")]
+    ics = [
+        c for c in sch_unique
+        if (c.designator or "").upper().startswith("U")
+        and not (c.designator or "").upper().startswith("USB")
+    ]
     if ics:
         decouple_caps = [
             c.designator
-            for c in sch_real
+            for c in sch_unique
             if _is_capacitor_comp(c)
             and (cap_f := parse_capacitance_farads(c.value)) is not None
             and 80e-9 <= cap_f <= 220e-9
@@ -870,7 +1034,7 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
     # SIGNOFF-07: MCU BOOT0 / NRST 防悬空偏置校验
     # =========================================================================
     boot_rst_nets = [n for n in project.nets if any(k in n.upper() for k in ("BOOT0", "BOOT1", "NRST", "RESET"))]
-    if boot_rst_nets:
+    if boot_rst_nets and has_pad_topology:
         unbiased: list[str] = []
         biased_res: list[str] = []
         for bn in sorted(boot_rst_nets):
@@ -909,27 +1073,31 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
             )
 
     # =========================================================================
-    # SIGNOFF-08: 无源晶振对称负载电容校验
+    # SIGNOFF-08: 无源晶振对称负载电容校验（要求两条不同非地引脚各自挂载对称电容）
     # =========================================================================
-    crystals = [c for c in sch_real if (c.designator or "").upper().startswith("Y")]
-    if crystals:
+    crystals = [c for c in sch_unique if (c.designator or "").upper().startswith("Y")]
+    if crystals and has_pad_topology:
         xtal_ok_caps: list[str] = []
         xtal_issues: list[str] = []
         for y in crystals:
             ydes = y.designator or ""
-            ynets = [n for n in des_to_nets.get(ydes, set()) if n.upper() != "GND"]
-            cap_vals: list[float] = []
+            ynets = [n for n in sorted(des_to_nets.get(ydes, set())) if not _is_gnd_net(n)]
+            pin_cap_vals: list[float] = []
             for yn in ynets:
                 caps_on = [
                     d for d in net_to_des.get(yn, set())
                     if d in sch_by_des and _is_capacitor_comp(sch_by_des[d])
                 ]
+                pin_vals: list[float] = []
                 for cd in caps_on:
                     cf = parse_capacitance_farads(sch_by_des[cd].value)
                     if cf is not None and 5e-12 <= cf <= 47e-12:
-                        cap_vals.append(cf)
+                        pin_vals.append(cf)
                         xtal_ok_caps.append(cd)
-            if len(cap_vals) < 2 or abs(max(cap_vals) - min(cap_vals)) > 1e-12:
+                if pin_vals:
+                    pin_cap_vals.append(sum(pin_vals))
+            # 必须至少两条独立晶振引脚网络各自挂接负载电容且两侧容值对称
+            if len(pin_cap_vals) < 2 or abs(max(pin_cap_vals) - min(pin_cap_vals)) > 1e-12:
                 xtal_issues.append(ydes)
         if xtal_issues:
             findings.append(
@@ -939,8 +1107,8 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
                     category="时钟稳定性",
                     title="晶振起振负载电容缺失或不对称",
                     designators=xtal_issues,
-                    detail=f"晶振 {', '.join(xtal_issues)} 两侧未检出对称 5pF–47pF 负载电容，可能引发不起振或频偏。",
-                    suggestion="使用对称 20pF 基础库电容（0402→C1554）并紧贴晶振与芯片脚摆放。",
+                    detail=f"晶振 {', '.join(xtal_issues)} 两侧引脚未检出对称 5pF–47pF 负载电容，可能引发不起振或频偏。",
+                    suggestion="使用对称 20pF 基础库电容（0402→C1554）并紧贴晶振与芯片两脚摆放。",
                 )
             )
         else:
@@ -956,11 +1124,11 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
             )
 
     # =========================================================================
-    # SIGNOFF-09: 单引脚悬空网络与未关联立创料号排查
+    # SIGNOFF-09: 单引脚悬空网络与未关联立创料号排查（多 Part 去重 + 纯原理图支持未绑料号检出）
     # =========================================================================
-    if project.pad_nets:
-        singletons = sorted(n for n, pads in net_to_pads.items() if len(pads) < 2)
-        unlinked = [c.designator for c in sch_real if not c.lcsc_part and c.designator]
+    if has_pad_topology or sch_unique:
+        singletons = sorted(n for n, pads in net_to_pads.items() if len(pads) < 2) if has_pad_topology else []
+        unlinked = [c.designator for c in sch_unique if not c.lcsc_part and c.designator]
         if singletons or unlinked:
             findings.append(
                 SignoffFinding(
@@ -970,23 +1138,26 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
                     title="发现疑似单焊盘悬空网络或未绑定立创料号器件",
                     designators=unlinked[:10],
                     nets=singletons[:10],
-                    detail=f"单引脚悬空网 {len(singletons)} 条 ({singletons[:4]})；未绑定 Supplier Part 器件 {len(unlinked)} 颗 ({unlinked[:4]})。",
+                    detail=(
+                        f"单引脚悬空网 {len(singletons)} 条 ({singletons[:4]})；"
+                        f"未绑定 Supplier Part 器件 {len(unlinked)} 颗 ({unlinked[:4]})。"
+                    ),
                     suggestion="排查悬空网是否漏连或未放 NC 标志，并为待采购器件补全立创 C 编号。",
                 )
             )
-        else:
+        elif has_pad_topology:
             findings.append(
                 SignoffFinding(
                     rule_id="SIGNOFF-09",
                     severity="PASS",
                     category="可制造性完整度",
                     title="全板网络连通性 & BOM 料号绑定 100% 完整",
-                    detail=f"已扫描 {len(net_to_pads)} 条网络（0 悬空单脚网）与 {len(sch_real)} 颗器件（100% 绑定立创料号）。",
+                    detail=f"已扫描 {len(net_to_pads)} 条网络（0 悬空单脚网）与 {len(sch_unique)} 颗物理器件（100% 绑定立创料号）。",
                 )
             )
 
     # =========================================================================
-    # SIGNOFF-10: 嘉立创 SMT 扩展库自动识别 & 基础库平替省钱引擎
+    # SIGNOFF-10: 嘉立创 SMT 扩展库自动识别 & 基础库平替省钱引擎（耐压/精度安全护栏）
     # =========================================================================
     bom = audit_bom_and_supply_chain(project)
     cost_opts: list[CostOptimizationItem] = []
@@ -1001,15 +1172,48 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
         if rep_comp is None:
             continue
 
+        spec_text = " ".join(
+            part for part in (grp.value, rep_comp.value, grp.manufacturer_part, rep_comp.manufacturer_part, rep_comp.description) if part
+        )
         matched_basic: dict[str, Any] | None = None
         if _is_resistor_comp(rep_comp):
-            ohms = parse_resistance_ohms(grp.value) or parse_resistance_ohms(rep_comp.value)
+            ohms = parse_resistance_ohms(grp.value)
+            if ohms is None:
+                ohms = parse_resistance_ohms(rep_comp.value)
             if ohms is not None:
-                matched_basic = find_basic_part("R", ohms, grp.footprint_name or _fp_for(rep_des or ""))
+                orig_tol = _extract_tolerance_pct(spec_text)
+                matched_basic = find_basic_part(
+                    "R",
+                    ohms,
+                    grp.footprint_name or _fp_for(rep_des or ""),
+                    max_tolerance_pct=orig_tol,
+                )
         elif _is_capacitor_comp(rep_comp):
-            farads = parse_capacitance_farads(grp.value) or parse_capacitance_farads(rep_comp.value)
+            farads = parse_capacitance_farads(grp.value)
+            if farads is None:
+                farads = parse_capacitance_farads(rep_comp.value)
             if farads is not None:
-                matched_basic = find_basic_part("C", farads, grp.footprint_name or _fp_for(rep_des or ""))
+                orig_v = _extract_voltage_v(spec_text)
+                rail_vs = [
+                    v
+                    for d in grp.designators
+                    for n in des_to_nets.get(d, set())
+                    if (v := _infer_net_voltage_v(n)) is not None and v > 0.0
+                ]
+                max_rail_v = max(rail_vs) if rail_vs else None
+                req_v: float | None = max_rail_v * 1.5 if max_rail_v is not None else None
+                if orig_v is not None:
+                    if max_rail_v is not None and max_rail_v <= 5.5:
+                        # 明确挂接在 <=5.5V 低压轨道时，允许 >=16V 基础库平替（留足 >=3 倍耐压裕量），仍严禁 6.3V/10V 降级
+                        req_v = max(req_v or 0.0, min(orig_v, 16.0))
+                    else:
+                        req_v = max(req_v or 0.0, orig_v)
+                matched_basic = find_basic_part(
+                    "C",
+                    farads,
+                    grp.footprint_name or _fp_for(rep_des or ""),
+                    min_voltage_v=req_v,
+                )
 
         if matched_basic and matched_basic["lcsc_part"].upper() != (grp.lcsc_part or "").upper():
             cost_opts.append(

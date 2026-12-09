@@ -71,56 +71,116 @@ class ExecutionBridgeAgent:
 
         verify = ClientVerifyResult()
 
-        # 1. 基线格式校验（分别记录 strict 与 lenient 基线错误数，兼容含历史外部引用差异的官方示例板）
+        # 1. 基线格式校验（strict=0 自动短路推导出 lenient=0，且按文件缓存以便改版后仅增量重跑改动文件）
+        root_res = work_dir.resolve()
+        container_files = sorted(
+            list(root_res.rglob("*.esch2")) + list(root_res.rglob("*.epcb2")) + list(root_res.rglob("*.epan2"))
+        )
+        pre_strict_by_file: dict[Path, int] = {}
+        pre_lenient_by_file: dict[Path, int] = {}
+        used_dual_cache = False
         if self.bridge is not None:
             try:
-                pre_lenient = self.bridge.validate_project_files(work_dir, lenient=True)
-                verify.format_before_lenient_errors = pre_lenient.total_errors
-                pre_strict = self.bridge.validate_project_files(work_dir, lenient=False)
-                verify.format_before_strict_errors = pre_strict.total_errors
+                if hasattr(self.bridge, "validate_files_dual"):
+                    pre_strict_by_file, pre_lenient_by_file = self.bridge.validate_files_dual(container_files)
+                    verify.format_before_strict_errors = sum(pre_strict_by_file.values())
+                    verify.format_before_lenient_errors = sum(pre_lenient_by_file.values())
+                    used_dual_cache = True
+                else:
+                    pre_lenient = self.bridge.validate_project_files(work_dir, lenient=True)
+                    verify.format_before_lenient_errors = pre_lenient.total_errors
+                    pre_strict = self.bridge.validate_project_files(work_dir, lenient=False)
+                    verify.format_before_strict_errors = pre_strict.total_errors
             except Exception as exc:
+                verify.format_baseline_checked = False
                 verify.notes.append(f"基线 format validate 跳过或失败: {exc}")
 
-        # 2. 原子写回 ECO 动作（若存在大模型幻觉的未知位号，记录异常并交由 Auditor 统一拦截回滚与反思）
+        # 2. 原子写回 ECO 动作（若存在未知位号/网络，记录执行失败并交由 Auditor 统一拦截回滚与反思）
         if plan.actions:
+            known_nets_upper = {n.strip().upper() for n in before_project.nets if n and n.strip()}
             log("apply_edits", "started", f"正在对工作副本应用 {len(plan.actions)} 项原子增量变更...")
             for act in plan.actions:
                 try:
                     if act.action_type == "update_sch_attrs" and act.designator and act.updates:
                         update_component_attrs_in_sch(work_dir, act.designator, act.updates)
                     elif act.action_type == "widen_pcb_net_tracks" and act.net_name and act.target_width_mil > 0:
+                        if act.net_name.strip().upper() not in known_nets_upper:
+                            raise KeyError(f"在工程 PCB 中未找到目标网络: {act.net_name}")
                         widen_pcb_net_tracks(work_dir, act.net_name, act.target_width_mil)
                     elif act.action_type == "move_pcb_component" and act.designator:
                         move_pcb_component(work_dir, act.designator, act.dx_mil, act.dy_mil, act.d_angle)
                     elif act.action_type == "resize_board_outline":
                         resize_board_outline(work_dir, act.delta_w_mil, act.delta_h_mil)
-                except KeyError as exc:
-                    verify.notes.append(f"跳过不存在的目标位号变更: {exc}")
-                    log("apply_edits", "failed", f"目标位号不存在，等待审计器回滚与反思: {exc}")
+                except (KeyError, ValueError) as exc:
+                    err_msg = f"变更动作执行失败（目标不存在或参数非法）: {exc}"
+                    verify.execution_errors.append(err_msg)
+                    verify.notes.append(err_msg)
+                    log("apply_edits", "failed", f"目标位号或网络不存在，等待审计器回滚与反思: {exc}")
         else:
             log("apply_edits", "info", "只读审计模式：未改动任何工程源码，保留原工程完整性。")
 
-        # 3. 改版后双层 format validate（禁止引入任何新增 lenient 或 strict 错误）
+        # 3. 改版后双层 format validate（基于 SHA-256 仅重验真正发生字节变化的文件，未改动文件数学等价复用基线）
         if self.bridge is None:
             verify.format_after_lenient_passed = True
             verify.notes.append("本机未安装 lceda-pro，已跳过 format validate（安装客户端后自动启用）")
             log("format_validate", "info", "未检测到 lceda-pro CLI，已跳过 format validate 并保留纯本地解析校验。")
         else:
             try:
-                post_lenient = self.bridge.validate_project_files(work_dir, lenient=True)
-                post_strict = self.bridge.validate_project_files(work_dir, lenient=False)
-                verify.format_after_lenient_errors = post_lenient.total_errors
-                verify.format_after_lenient_passed = post_lenient.total_errors <= verify.format_before_lenient_errors
-                verify.format_after_strict_errors = post_strict.total_errors
-                log(
-                    "format_validate",
-                    "passed" if verify.format_after_lenient_passed else "failed",
-                    (
-                        f"format validate 完成：lenient={'PASS' if verify.format_after_lenient_passed else 'FAIL'} "
-                        f"({verify.format_before_lenient_errors} -> {post_lenient.total_errors} err), "
-                        f"strict_errors {verify.format_before_strict_errors} -> {post_strict.total_errors}"
-                    ),
-                )
+                if used_dual_cache:
+                    sha_mid = sha256_project_tree(work_dir)
+                    post_files = sorted(
+                        list(root_res.rglob("*.esch2"))
+                        + list(root_res.rglob("*.epcb2"))
+                        + list(root_res.rglob("*.epan2"))
+                    )
+                    changed_files: list[Path] = []
+                    for fp in post_files:
+                        rel = fp.resolve().relative_to(root_res).as_posix()
+                        if fp.resolve() not in pre_strict_by_file or sha_mid.get(rel) != sha_before.get(rel):
+                            changed_files.append(fp.resolve())
+
+                    post_strict_map = {fp.resolve(): pre_strict_by_file[fp.resolve()] for fp in post_files if fp.resolve() in pre_strict_by_file}
+                    post_lenient_map = {fp.resolve(): pre_lenient_by_file[fp.resolve()] for fp in post_files if fp.resolve() in pre_lenient_by_file}
+                    if changed_files:
+                        ch_strict, ch_lenient = self.bridge.validate_files_dual(changed_files)
+                        post_strict_map.update(ch_strict)
+                        post_lenient_map.update(ch_lenient)
+                    post_lenient_errors = sum(post_lenient_map.values())
+                    post_strict_errors = sum(post_strict_map.values())
+                    reused_cnt = len(post_files) - len(changed_files)
+                    verify.format_after_lenient_errors = post_lenient_errors
+                    verify.format_after_lenient_passed = post_lenient_errors <= verify.format_before_lenient_errors
+                    verify.format_after_strict_errors = post_strict_errors
+                    log(
+                        "format_validate",
+                        "passed" if verify.format_after_lenient_passed else "failed",
+                        (
+                            f"增量 format validate 完成（重验 {len(changed_files)} 个变更文件，SHA-256 复用 {reused_cnt} 个未改文件）："
+                            f"lenient={'PASS' if verify.format_after_lenient_passed else 'FAIL'} "
+                            f"({verify.format_before_lenient_errors} -> {post_lenient_errors} err), "
+                            f"strict_errors {verify.format_before_strict_errors} -> {post_strict_errors}"
+                        ),
+                    )
+                else:
+                    post_lenient = self.bridge.validate_project_files(work_dir, lenient=True)
+                    post_strict = self.bridge.validate_project_files(work_dir, lenient=False)
+                    verify.format_after_lenient_errors = post_lenient.total_errors
+                    verify.format_after_strict_errors = post_strict.total_errors
+                    if verify.format_baseline_checked:
+                        verify.format_after_lenient_passed = post_lenient.total_errors <= verify.format_before_lenient_errors
+                    else:
+                        # 基线瞬态异常时：若只读未做字节改动则不误杀；若有改动则以宽容零报错为门禁
+                        sha_mid = sha256_project_tree(work_dir)
+                        verify.format_after_lenient_passed = (sha_mid == sha_before) or (post_lenient.total_errors == 0)
+                    log(
+                        "format_validate",
+                        "passed" if verify.format_after_lenient_passed else "failed",
+                        (
+                            f"format validate 完成：lenient={'PASS' if verify.format_after_lenient_passed else 'FAIL'} "
+                            f"({verify.format_before_lenient_errors} -> {post_lenient.total_errors} err), "
+                            f"strict_errors {verify.format_before_strict_errors} -> {post_strict.total_errors}"
+                        ),
+                    )
             except Exception as exc:
                 verify.format_after_lenient_passed = False
                 verify.notes.append(f"改版后 format validate 执行异常: {exc}")
@@ -132,7 +192,13 @@ class ExecutionBridgeAgent:
         if request.live_eda and self.bridge is None:
             verify.notes.append("本机未安装 lceda-pro，跳过桌面客户端实机闭环")
             log("live_client", "info", "未检测到 lceda-pro CLI，跳过桌面客户端实机闭环。")
-        elif request.live_eda and not pre_violations and verify.format_after_lenient_passed:
+        elif (
+            request.live_eda
+            and not pre_violations
+            and verify.format_after_lenient_passed
+            and not verify.execution_errors
+            and not plan.validation_errors
+        ):
             log("live_client", "started", "正在桌面可见嘉立创EDA专业版窗口打开工程并执行 SCH_Drc / PCB 导入 / PCB_Drc 实时闭环...")
             try:
                 closed_cnt = self.bridge.close_sessions_for_project(work_dir)
@@ -161,6 +227,10 @@ class ExecutionBridgeAgent:
                             v.found = True
                             v.name = str(hit.get("name", v.name))
                             v.manufacturer_part = str(hit.get("manufacturerPart", v.manufacturer_part))
+                            if hit.get("footprint"):
+                                v.footprint_name = str(hit.get("footprint"))
+                            if hit.get("value"):
+                                v.value = str(hit.get("value"))
                             v.jlcpcb_class = str(hit.get("jlcpcbClass", v.jlcpcb_class))
                             v.has_3d_model = bool(hit.get("has3dModel", v.has_3d_model))
                             v.source = "lceda_live"
@@ -205,8 +275,8 @@ class ExecutionBridgeAgent:
             except (LcedaCliError, Exception) as exc:
                 verify.notes.append(f"桌面客户端实测执行异常: {exc}")
                 log("live_client", "failed", f"桌面客户端实测异常: {exc}")
-        elif request.live_eda and pre_violations:
-            verify.notes.append("由于改版前瞻检测到物理约束锁违例，已阻断下发至桌面 PCB 客户端并交由审计 Agent 自动回滚。")
-            log("live_client", "info", "已拦截违规改版，跳过客户端写回并直接送审自动回滚。")
+        elif request.live_eda and (pre_violations or verify.execution_errors or plan.validation_errors):
+            verify.notes.append("由于改版前瞻检测到物理约束锁违例或目标/执行报错，已阻断下发至桌面 PCB 客户端并交由审计 Agent 自动回滚。")
+            log("live_client", "info", "已拦截违规或存在执行异常的改版，跳过客户端写回并直接送审自动回滚。")
 
         return snap_dir, sha_before, verify

@@ -4,15 +4,54 @@ from __future__ import annotations
 
 import math
 
-from eprj3_eco_pilot.graph import verify_constraint_locks
+from eprj3_eco_pilot.graph import (
+    _angle_delta_deg,
+    _group_pcb_components_by_designator,
+    _pair_pcb_instances,
+    verify_constraint_locks,
+)
 from eprj3_eco_pilot.models import (
     ComponentChange,
     ConstraintLock,
     EcoDiffReport,
     PcbPoseMove,
     ProjectModel,
+    SchComponent,
     TrackWidthChange,
 )
+
+
+def _group_sch_by_designator(components: list[SchComponent]) -> dict[str, list[SchComponent]]:
+    """按位号归集非电源原理图器件列表，支持多 Part 芯片（如 U1A/U1B/U1C/U1D）逐 Part 对比。"""
+    grouped: dict[str, list[SchComponent]] = {}
+    for comp in components:
+        if not comp.is_power_or_port and comp.designator:
+            grouped.setdefault(comp.designator, []).append(comp)
+    return grouped
+
+
+def _pair_sch_parts(
+    before_parts: list[SchComponent],
+    after_parts: list[SchComponent],
+) -> list[tuple[SchComponent, SchComponent]]:
+    remaining = list(after_parts)
+    pairs: list[tuple[SchComponent, SchComponent]] = []
+    unmatched: list[SchComponent] = []
+    for sb in before_parts:
+        hit_idx: int | None = None
+        if sb.record_id:
+            for idx, sa in enumerate(remaining):
+                if sa.record_id and sa.record_id == sb.record_id:
+                    hit_idx = idx
+                    break
+        if hit_idx is not None:
+            pairs.append((sb, remaining.pop(hit_idx)))
+        else:
+            unmatched.append(sb)
+    for sb in unmatched:
+        if remaining:
+            pairs.append((sb, remaining.pop(0)))
+    return pairs
 
 
 def compute_eco_diff(
@@ -21,11 +60,11 @@ def compute_eco_diff(
     lock: ConstraintLock | None = None,
 ) -> EcoDiffReport:
     """对比改版前后两个 `ProjectModel`，生成结构化 ECO Diff 与约束回归结果。"""
-    before_sch = {c.designator: c for c in before.sch_components if not c.is_power_or_port and c.designator}
-    after_sch = {c.designator: c for c in after.sch_components if not c.is_power_or_port and c.designator}
+    before_sch = _group_sch_by_designator(before.sch_components)
+    after_sch = _group_sch_by_designator(after.sch_components)
 
-    before_pcb = {c.designator: c for c in before.pcb_components}
-    after_pcb = {c.designator: c for c in after.pcb_components}
+    before_pcb = _group_pcb_components_by_designator(before.pcb_components)
+    after_pcb = _group_pcb_components_by_designator(after.pcb_components)
 
     all_before_des = set(before_sch) | set(before_pcb)
     all_after_des = set(after_sch) | set(after_pcb)
@@ -36,64 +75,67 @@ def compute_eco_diff(
     moved_pcb_components: list[PcbPoseMove] = []
 
     for des in sorted(all_before_des & all_after_des):
-        sb = before_sch.get(des)
-        sa = after_sch.get(des)
-        if sb and sa:
+        sb_list = before_sch.get(des)
+        sa_list = after_sch.get(des)
+        if sb_list and sa_list:
             sch_changes: dict[str, tuple[str | None, str | None]] = {}
-            for field in (
-                "name",
-                "value",
-                "lcsc_part",
-                "manufacturer_part",
-                "jlcpcb_part_class",
-                "device_uuid",
-                "symbol_uuid",
-            ):
-                vb = getattr(sb, field)
-                va = getattr(sa, field)
-                if vb != va:
-                    sch_changes[field] = (vb, va)
+            for sb, sa in _pair_sch_parts(sb_list, sa_list):
+                for field in (
+                    "name",
+                    "value",
+                    "lcsc_part",
+                    "manufacturer_part",
+                    "jlcpcb_part_class",
+                    "device_uuid",
+                    "symbol_uuid",
+                ):
+                    vb = getattr(sb, field)
+                    va = getattr(sa, field)
+                    if vb != va and field not in sch_changes:
+                        sch_changes[field] = (vb, va)
             if sch_changes:
                 modified_components.append(
                     ComponentChange(designator=des, scope="schematic", changes=sch_changes)
                 )
 
-        pb = before_pcb.get(des)
-        pa = after_pcb.get(des)
-        if pb and pa:
+        pb_list = before_pcb.get(des)
+        pa_list = after_pcb.get(des)
+        if pb_list and pa_list:
             pcb_changes: dict[str, tuple[str | None, str | None]] = {}
-            for field in ("footprint", "device_name", "device_uuid"):
-                vb = getattr(pb, field)
-                va = getattr(pa, field)
-                if vb != va:
-                    pcb_changes[field] = (vb, va)
+            pcb_pairs, _, _ = _pair_pcb_instances(pb_list, pa_list)
+            for pb, pa in pcb_pairs:
+                for field in ("footprint", "device_name", "device_uuid"):
+                    vb = getattr(pb, field)
+                    va = getattr(pa, field)
+                    if vb != va and field not in pcb_changes:
+                        pcb_changes[field] = (vb, va)
+
+                dx = pa.x - pb.x
+                dy = pa.y - pb.y
+                dist = math.hypot(dx, dy)
+                if dist > 1e-6 or _angle_delta_deg(pa.angle, pb.angle) > 1e-4 or pa.layer_id != pb.layer_id:
+                    moved_pcb_components.append(
+                        PcbPoseMove(
+                            designator=des,
+                            dx_mil=round(dx, 4),
+                            dy_mil=round(dy, 4),
+                            delta_mil=round(dist, 4),
+                            before_angle=pb.angle,
+                            after_angle=pa.angle,
+                            before_layer=pb.layer_id,
+                            after_layer=pa.layer_id,
+                        )
+                    )
             if pcb_changes:
                 modified_components.append(
                     ComponentChange(designator=des, scope="pcb", changes=pcb_changes)
-                )
-
-            dx = pa.x - pb.x
-            dy = pa.y - pb.y
-            dist = math.hypot(dx, dy)
-            if dist > 1e-6 or pa.angle != pb.angle or pa.layer_id != pb.layer_id:
-                moved_pcb_components.append(
-                    PcbPoseMove(
-                        designator=des,
-                        dx_mil=round(dx, 4),
-                        dy_mil=round(dy, 4),
-                        delta_mil=round(dist, 4),
-                        before_angle=pb.angle,
-                        after_angle=pa.angle,
-                        before_layer=pb.layer_id,
-                        after_layer=pa.layer_id,
-                    )
                 )
 
     before_tracks_by_id = {t.record_id: t for t in before.pcb_tracks if t.record_id}
     widened_by_net: dict[str, list[tuple[float, float]]] = {}
     for ta in after.pcb_tracks:
         tb = before_tracks_by_id.get(ta.record_id)
-        if tb is not None and abs(ta.width - tb.width) > 1e-4:
+        if tb is not None and ta.width > tb.width + 1e-4:
             widened_by_net.setdefault(ta.net_name or tb.net_name, []).append((tb.width, ta.width))
 
     widened_net_tracks = [
