@@ -9,6 +9,7 @@ from .signoff import parse_resistance_ohms
 
 _E24 = (10, 11, 12, 13, 15, 16, 18, 20, 22, 24, 27, 30,
         33, 36, 39, 43, 47, 51, 56, 62, 68, 75, 82, 91)
+SUPPLY_NET = re.compile(r"(?:VIN|VCC|VDD)(?:_[0-9]+(?:\.[0-9]+)?V)?|\+?[0-9]+(?:\.[0-9]+)?V", re.I)
 _GOAL = re.compile(
     r"输入\s*(\d+(?:\.\d+)?)\s*V\s*[,，]\s*输出\s*([A-Za-z_][\w.+-]*?)\s*"
     r"空载(?:需要|目标|为)\s*(\d+(?:\.\d+)?)\s*V\s*±\s*(\d+(?:\.\d+)?)\s*%"
@@ -178,7 +179,7 @@ def divider(project: ProjectModel, goal: Goal, *, solve: bool = True) -> dict:
         far = next(n for n in nets if n != goal.tap)
         if far.upper() == "GND":
             role = "low"
-        elif re.fullmatch(r"(?:VIN|VCC|VDD)(?:_[0-9.]+V)?|\+?[0-9.]+V", far, re.I):
+        elif SUPPLY_NET.fullmatch(far):
             role = "high"
             specified = re.search(r"([\d.]+)V$", far, re.I)
             if specified and float(specified[1]) != goal.vin:

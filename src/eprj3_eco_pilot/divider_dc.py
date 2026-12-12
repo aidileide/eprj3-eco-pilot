@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .divider import Goal, _E24, _check_leg_records, _divider_ohms, _tolerance, divider
 from .models import ProjectModel, SchComponent
+from .adc_sampling import SCOPE as SAMPLING_SCOPE, SamplingSettings, sampling_bound, transient_deck
 
 
 class DCRequest(BaseModel):
@@ -19,6 +20,10 @@ class DCRequest(BaseModel):
     load_ohm: float | None = Field(None, ge=1e-6, le=1e12, description="外接固定对地电阻，与板上负载二选一")
     resistor_pct: float = Field(1, ge=0, lt=100, description="未标注公差的板上电阻所用假定公差，百分数")
     vin_pct: float = Field(0, ge=0, lt=100, description="输入电压偏差，百分数")
+
+
+class ADCRequest(DCRequest, SamplingSettings):
+    """在直流目标之外，同时限制 ADC 输入量程和半 LSB 采集残差。"""
 
 
 def _network(project: ProjectModel, req: DCRequest, goal: Goal):
@@ -45,6 +50,11 @@ def _network(project: ProjectModel, req: DCRequest, goal: Goal):
         if info["ground"] != "GND":
             raise ValueError("下臂与固定负载的地线名称不一致")
         expected[ref] = load
+    return info, load, board_tolerances(project, expected, req.resistor_pct)
+
+
+def board_tolerances(project: ProjectModel, expected: dict[str, float], default: float) -> dict[str, float]:
+    """对照原理图与 PCB 阻值和公差，保留采购标注优先级。"""
     tolerances = {p.designator: _tolerance(p, None) for p in project.sch_components
                   if p.designator in expected and not p.is_power_or_port}
     for part in project.pcb_components:
@@ -64,10 +74,14 @@ def _network(project: ProjectModel, req: DCRequest, goal: Goal):
             if tolerances[part.designator] not in (None, pcb_pct):
                 raise ValueError(f"{part.designator} 原理图与 PCB 公差不一致")
             tolerances[part.designator] = pcb_pct
-    return info, load, {d: req.resistor_pct if t is None else t for d, t in tolerances.items()}
+    return {d: default if t is None else t for d, t in tolerances.items()}
 
 
 def plan_dc(project: ProjectModel, req: DCRequest) -> dict:
+    return _plan(project, req, allow_trial=True)
+
+
+def _plan(project: ProjectModel, req: DCRequest, *, allow_trial: bool) -> dict:
     if req.load_ref:
         refs = {p.designator for p in project.pad_nets
                 if p.designator and p.designator.casefold() == req.load_ref.casefold()}
@@ -93,17 +107,37 @@ def plan_dc(project: ProjectModel, req: DCRequest) -> dict:
             equivalent = r2 if z is None else 1 / (1 / r2 + 1 / z)
             corners[key] = (v, r1, r2, z, v * equivalent / (r1 + equivalent))
         nominal, low, high = (corners[k][-1] for k in ('nom', 'lo', 'hi'))
-        return dict(output_v=nominal, min_v=low, max_v=high, nominal_ok=goal.matches(nominal),
-                    worst_ok=goal.matches(low) and goal.matches(high), corners=corners)
+        state = dict(output_v=nominal, min_v=low, max_v=high, nominal_ok=goal.matches(nominal),
+                     worst_ok=goal.matches(low) and goal.matches(high), corners=corners)
+        if isinstance(req, ADCRequest):
+            # 最高输出电压和最高源阻抗不在同一组公差极值上。
+            state["sampling"] = sampling_bound(
+                req, high, x * (1 + tx), y * (1 + ty), load * (1 + tz) if load is not None else None,
+            )
+        return state
+
+    def qualifies(state):
+        if "sampling" not in state:
+            return state["worst_ok"]
+        adc = state["sampling"]
+        return state["worst_ok"] and adc["range_ok"] and adc["settling_ok"]
 
     checked_pins = {part.designator for part in project.sch_components
                     if part.designator in tolerances and len(part.pin_labels) == 2
                     and {p.pad_num: p.net_name for p in project.pad_nets if p.designator == part.designator}
                     == part.pin_labels}
+    # 只收集直流与量程都达标的状态。不会用延长采集时间掩盖直流问题。
+    def required_window(state):
+        if state["worst_ok"] and "sampling" in state and state["sampling"]["range_ok"]:
+            return state["sampling"]["min_acquisition_ns"]
+        return math.inf
+
     current = evaluate(a, b)
+    earliest = required_window(current)
     options = []
     checked = 0
-    if not current['worst_ok']:
+    dc_feasible = 0
+    if not qualifies(current):
         for power in range(6):
             for base in _E24:
                 r = base * 10**power
@@ -113,11 +147,14 @@ def plan_dc(project: ProjectModel, req: DCRequest) -> dict:
                     checked += 1
                     alt = evaluate(x, y)
                     if alt['worst_ok']:
+                        dc_feasible += 1
+                        earliest = min(earliest, required_window(alt))
+                    if qualifies(alt):
                         worst = max(abs(alt[k] - goal.target) for k in ('min_v', 'max_v'))
                         options.append(((worst, -(x + y), ref, r), dict(alt, designator=ref, ohm=r)))
     options.sort(key=lambda item: item[0])
     choice = options[0][1] if options else None
-    decision = 'keep' if current['worst_ok'] else 'propose' if choice else 'no_solution'
+    decision = 'keep' if qualifies(current) else 'propose' if choice else 'no_solution'
     # 使用固定节点名，拒绝将工程字符串带入 SPICE 控制语言。
     lines = ['EPRJ3 divider DC corners']
     nodes = []
@@ -131,9 +168,28 @@ def plan_dc(project: ProjectModel, req: DCRequest) -> dict:
             if z is not None:
                 lines.append(f'Rz{n} {n} 0 {z:.17g}')
     lines += ['.control', 'set numdgt=15', 'op', *[f'print v({n})' for n in nodes], 'quit', '.endc', '.end']
-    return dict(decision=decision, upper=up, lower=down, upper_ohm=a, lower_ohm=b,
+    result = dict(decision=decision, upper=up, lower=down, upper_ohm=a, lower_ohm=b,
                 load_ohm=load, assumptions=req.model_dump(), tolerance_pct=tolerances, current=current, candidate=choice,
                 checked=checked, feasible=len(options), locked=sorted(locked.intersection((up, down))),
                 spice='\n'.join(lines) + '\n', simulated=False,
                 unchecked_refs=sorted(set(tolerances) - checked_pins),
                 scope='只读直流等效模型。外接负载视为精确电阻，未计入瞬态、温漂和功耗。')
+    if isinstance(req, ADCRequest):
+        result.update(
+            dc_feasible=dc_feasible,
+            transient_spice=transient_deck(req, current, choice),
+            scope=SAMPLING_SCOPE,
+        )
+        if allow_trial and decision == "no_solution" and req.acquisition_ns < earliest <= 1e10:
+            # 以整纳秒向上取整并真正重算。原请求的无解状态、网表及约束保持不变。
+            trial_ns = math.ceil(earliest)
+            trial = _plan(project, req.model_copy(update={"acquisition_ns": trial_ns}), allow_trial=False)
+            if trial["decision"] != "no_solution":
+                state = trial["candidate"] or trial["current"]
+                result["timing_trial"] = dict(
+                    acquisition_ns=trial_ns, decision=trial["decision"],
+                    designator=state.get("designator"), ohm=state.get("ohm"),
+                    error_lsb=state["sampling"]["error_lsb"],
+                    note="仅试算。须另行确认 ADC 支持的采样周期与吞吐量。原条件仍无解。",
+                )
+    return result

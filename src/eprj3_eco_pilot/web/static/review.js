@@ -206,45 +206,73 @@ document.addEventListener("keydown", e => {
 });
 
 let dividerVersion = 0;
+const samplingFields = {bits:"tap-bits", reference_v:"tap-vref", sample_pf:"tap-cap",
+  switch_ohm:"tap-switch", acquisition_ns:"tap-window"};
+const samplingExample = {bits:12, reference_v:3.3, sample_pf:12, switch_ohm:1000, acquisition_ns:500};
 function clearDivider() {
   ++dividerVersion;
   reviewEl("tap-answer").textContent = "";
-  reviewEl("tap-apply").hidden = true;
-  reviewEl("tap-apply").onclick = null;
-  reviewEl("tap-spice").hidden = true;
-  reviewEl("tap-spice").onclick = null;
+  reviewEl("tap-sampling-card").hidden = true;
+  reviewEl("tap-sampling-card").replaceChildren();
+  for (const id of ["tap-apply","tap-spice","tap-transient"]) {
+    reviewEl(id).hidden = true;
+    reviewEl(id).onclick = null;
+  }
 }
 function resetDivider(ov) {
   clearDivider();
   const selector = reviewEl("tap-net"), lab = reviewEl("divider-lab");
   selector.replaceChildren();
   reviewEl("divider-form").reset();
-  const counts = new Map();
-  for (const c of ov?.pcb_components || []) {
-    if (!/^R\d+$/i.test(c.designator)) continue;
-    for (const n of c.nets || []) counts.set(n,(counts.get(n)||0)+1);
-  }
-  for (const [n,count] of counts) {
-    if (![2,3].includes(count) || /^(GND|VDD|VCC|VIN|[+]?[0-9.]+V)$/i.test(n)) continue;
-    const option = new Option(n,n);
-    option.dataset.count = count;
-    selector.add(option);
+  reviewEl("tap-adc").classList.remove("example");
+  const scan = ov?.divider_scan;
+  const rows = scan?.rows || [];
+  const evidence = reviewEl("tap-evidence");
+  evidence.replaceChildren();
+  for (const row of rows) {
+    selector.add(new Option(row.tap,row.tap));
   }
   function selectTap() {
-    const three = selector.selectedOptions[0]?.dataset.count === "3";
+    clearDivider();
+    const row = rows[selector.selectedIndex];
+    const blocked = row?.status === "review";
+    const three = row?.load_choices.length === 2;
     const mode = reviewEl("tap-mode"), load = reviewEl("tap-load");
-    mode.value = three ? "dc" : "nominal";
+    mode.value = three || blocked ? "dc" : "nominal";
     mode.options[0].disabled = three;
     load.replaceChildren();
     if (three) {
       load.add(new Option("请选择位号", ""));
-      for (const part of ov.pcb_components) {
-        if (/^R\d+$/i.test(part.designator) && part.nets?.includes(selector.value) && part.nets.includes("GND"))
-          load.add(new Option(part.designator, part.designator));
-      }
+      for (const ref of row.load_choices) load.add(new Option(ref, ref));
     } else {
       load.add(new Option("空载", "none"));
       load.add(new Option("外接电阻", "external"));
+    }
+    const form = reviewEl("divider-form");
+    form.classList.toggle("tap-blocked", blocked);
+    form.querySelector('button[type="submit"]').disabled = blocked;
+    for (const id of ["tap-vin","tap-target","tap-tol","tap-mode"]) reviewEl(id).disabled = blocked;
+    evidence.replaceChildren();
+    if (row) {
+      const note = document.createElement("div");
+      note.textContent = "扫描 " + scan.scanned_nets + " 个焊盘网络 · " + rows.length +
+        " 个候选 · " + (scan.counts.review || 0) + " 个待复核";
+      evidence.append(note);
+      const refs = document.createElement("div");
+      for (const [ref, far] of Object.entries(row.branches)) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "ref";
+        b.textContent = ref + " → " + (far.join(" / ") || "未知");
+        b.onclick = () => locate(ref);
+        refs.append(b);
+      }
+      evidence.append(refs);
+      const reason = document.createElement("div");
+      reason.className = blocked ? "tap-warning" : "";
+      reason.textContent = blocked ? "暂停试算。" + row.reasons.join("。") :
+        three ? "两臂并联接地，请指定固定负载。" : "仅发现分压结构，请确认外接负载。";
+      evidence.append(reason);
     }
     syncDCFields();
   }
@@ -254,12 +282,106 @@ function resetDivider(ov) {
   lab.open = !!S.customProjectDir && selector.options.length===1;
 }
 function syncDCFields() {
-  const dc = reviewEl("tap-mode").value === "dc";
+  const adc = reviewEl("tap-mode").value === "adc";
+  const dc = adc || reviewEl("tap-mode").value === "dc";
   const external = dc && reviewEl("tap-load").value === "external";
   reviewEl("tap-dc").hidden = !dc;
+  reviewEl("tap-adc").hidden = reviewEl("tap-adc").disabled = !adc;
   reviewEl("tap-ext-wrap").hidden = !external;
   for (const id of ["tap-rpct","tap-vpct","tap-load"]) reviewEl(id).disabled = !dc;
   reviewEl("tap-ext").disabled = !external;
+}
+
+function fillSamplingExample() {
+  clearDivider();
+  for (const [k,id] of Object.entries(samplingFields)) reviewEl(id).value = samplingExample[k];
+  reviewEl("tap-adc").classList.add("example");
+}
+function openSamplingExample() {
+  const net = reviewEl("tap-net");
+  if (![...net.options].some(opt => opt.value === "MON_OUT") || S.overview !== S.baselineOverview) return;
+  net.value = "MON_OUT";
+  net.onchange();
+  reviewEl("tap-load").value = "R45";
+  if (!reviewEl("tap-load").value) return;
+  reviewEl("tap-mode").value = "adc";
+  syncDCFields();
+  reviewEl("tap-vin").value = 5;
+  reviewEl("tap-target").value = 2;
+  reviewEl("tap-tol").value = 2;
+  fillSamplingExample();
+  showInspection(true);
+  document.querySelector('.tab-btn[data-tab="pane-issues"]').click();
+  reviewEl("divider-lab").open = true;
+  reviewEl("divider-form").requestSubmit();
+}
+function bindNetlist(id, name, text) {
+  const download = reviewEl(id);
+  download.hidden = false;
+  download.onclick = () => {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([text], {type:"text/plain"}));
+    link.download = name;
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href), 1000);
+  };
+}
+function showSamplingCard(report) {
+  const card = reviewEl("tap-sampling-card"), state = report.current;
+  const s = state.sampling, a = report.assumptions;
+  const demo = reviewEl("tap-adc").classList.contains("example");
+  const fmt = x => Number(x.toPrecision(6)).toString();
+  const add = (tag, text, parent=card) => {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    parent.append(el);
+    return el;
+  };
+  const risks = [];
+  if (!state.worst_ok) risks.push("直流超差");
+  if (!s.range_ok) risks.push("超出量程");
+  if (!s.settling_ok) risks.push("采集时间不足");
+  card.hidden = false;
+  card.classList.toggle("risk", !!risks.length);
+  const head = add("header", "");
+  add("span", demo ? "ADC 示例 · 当前电路" : "ADC 估算 · 当前电路", head);
+  add("b", risks.length ? risks.join(" / ") : "三项通过", head);
+  const metric = add("div", "");
+  add("strong", fmt(s.error_lsb) + " LSB", metric);
+  add("span", "残差上限 0.5 LSB", metric);
+  const track = add("div", "");
+  track.className = "adc-track";
+  track.setAttribute("aria-hidden", "true");
+  const scale = 92 / Math.max(a.acquisition_ns, s.min_acquisition_ns);
+  add("i","",track).style.width = (scale * a.acquisition_ns) + "%";
+  add("b","",track).style.left = (scale * s.min_acquisition_ns) + "%";
+  add("div","采集 " + fmt(a.acquisition_ns) + " ns · 至少 " + fmt(s.min_acquisition_ns) + " ns");
+  add("div","直流 " + fmt(state.min_v) + " – " + fmt(state.max_v) + " V · 量程 0 – " + fmt(a.reference_v) + " V");
+  if (report.candidate) add("div","下方有同时达标的单阻方案");
+  const trial = (ns, label) => {
+    const button = add("button",label);
+    button.type = "button";
+    button.onclick = () => {
+      reviewEl("tap-window").value = ns;
+      reviewEl("divider-form").requestSubmit();
+    };
+  };
+  if (demo) {
+    const ns = a.acquisition_ns === 500 ? 600 : 500;
+    trial(ns, "对比 " + ns + " ns");
+  }
+  const retry = report.timing_trial;
+  if (retry) {
+    const change = retry.designator ? retry.designator + " 换成 " + retry.ohm + " Ω" : "保持原电阻";
+    add("div", "原条件无解。若允许 " + retry.acquisition_ns + " ns，" + change +
+      " 可达 " + fmt(retry.error_lsb) + " LSB。需确认芯片时序。");
+    trial(retry.acquisition_ns, "试算 " + retry.acquisition_ns + " ns");
+  }
+  const detail = add("details","");
+  add("summary","计算依据与局限",detail);
+  add("div","最大源阻抗 " + fmt(s.source_max_ohm) + " Ω，时间常数 " + fmt(s.tau_ns) + " ns。",detail);
+  add("div",report.scope,detail);
+  reviewEl("divider-lab").scrollIntoView({block:"start",inline:"nearest"});
 }
 
 function showDCReport(report, answer) {
@@ -280,7 +402,8 @@ function showDCReport(report, answer) {
   const min = target * (1 - percent/100), max = target * (1 + percent/100);
   const left = Math.min(min,current.min_v,next?.min_v ?? min);
   const right = Math.max(max,current.max_v,next?.max_v ?? max);
-  const pos = v => (3 + 94 * (v-left)/(right-left)) + "%";
+  const span = Math.max(right-left, Number.EPSILON);
+  const pos = v => (3 + 94 * (v-left)/span) + "%";
   const chart = document.createElement("div");
   chart.className = "tap-chart";
   const range = (label, state) => {
@@ -291,7 +414,7 @@ function showDCReport(report, answer) {
       const bar = document.createElement("i");
       bar.className = cls;
       bar.style.left = pos(lo);
-      bar.style.width = (94 * (hi-lo)/(right-left)) + "%";
+      bar.style.width = (94 * (hi-lo)/span) + "%";
       axis.append(bar);
     }
     row.append(axis);
@@ -313,41 +436,54 @@ function showDCReport(report, answer) {
     jump.onclick = () => locate(next.designator);
     answer.append(jump);
   }
-  if (report.checked) line("已筛选 " + report.checked + " 种替换，满足要求 " + report.feasible + " 种。");
+  if (report.checked) line("已筛选 " + report.checked + " 种替换，" + (current.sampling ?
+    "直流达标 " + report.dc_feasible + " 种，三项达标 " : "满足要求 ") + report.feasible + " 种。");
   if (report.locked.length) line("采购料号锁定 " + report.locked.join("、"));
   line(Object.entries(report.tolerance_pct).map(([d,t])=>d+" ±"+t+"%").join(" · "));
   if (report.unchecked_refs.length)
     line("仅据焊盘网络推算，尚未逐脚核对 " + report.unchecked_refs.join("、"));
-  line("仅作直流估算，未运行仿真，未写入工程。");
-  const download = reviewEl("tap-spice");
-  download.hidden = false;
-  download.onclick = () => {
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob([report.spice], {type:"text/plain"}));
-    link.download = "divider-dc.cir";
-    link.click();
-    setTimeout(()=>URL.revokeObjectURL(link.href), 1000);
-  };
+  if (current.sampling) {
+    showSamplingCard(report);
+    if (next) line("改后至少 " + Number(next.sampling.min_acquisition_ns.toPrecision(6)) +
+      " ns，残差 " + Number(next.sampling.error_lsb.toPrecision(6)) + " LSB。");
+    line("只读 RC 估算，未运行仿真，未写入工程。");
+    bindNetlist("tap-transient","adc-transient.cir",report.transient_spice);
+  } else line("仅作直流估算，未运行仿真，未写入工程。");
+  reviewEl("tap-spice").textContent = current.sampling ? "下载直流网表" : "下载 ngspice 网表";
+  bindNetlist("tap-spice","divider-dc.cir",report.spice);
 }
+reviewEl("tap-example").onclick = fillSamplingExample;
 reviewEl("tap-mode").onchange = syncDCFields;
 reviewEl("tap-load").onchange = syncDCFields;
-reviewEl("divider-form").oninput = clearDivider;
+reviewEl("divider-form").oninput = event => {
+  const input = event.target, before = input.getBoundingClientRect().top;
+  clearDivider();
+  if (input.closest("#tap-adc") && input.id !== "tap-window")
+    reviewEl("tap-adc").classList.remove("example");
+  // 收起旧结果时尽量让正在编辑的输入保持原位。
+  const panel = input.closest(".ins-body");
+  if (panel) panel.scrollTop += input.getBoundingClientRect().top - before;
+};
 reviewEl("divider-form").onsubmit = async event => {
   event.preventDefault();
   clearDivider();
+  if (reviewEl("divider-form").classList.contains("tap-blocked")) return;
   const version = dividerVersion, answer = reviewEl("tap-answer");
   const instruction = "输入 " + reviewEl("tap-vin").value + " V，输出 " + reviewEl("tap-net").value +
     " 空载需要 " + reviewEl("tap-target").value + " V ±" + reviewEl("tap-tol").value + "%，只允许修改一个电阻。";
   answer.textContent = "正在检查网络和阻值…";
   try {
-    if (reviewEl("tap-mode").value === "dc") {
+    const mode = reviewEl("tap-mode").value;
+    if (mode === "dc" || mode === "adc") {
       const load = reviewEl("tap-load").value;
       const data = {case_id:S.customProjectDir ? null : S.activeCaseId, project_dir:S.customProjectDir||null,
         tap:reviewEl("tap-net").value, vin:+reviewEl("tap-vin").value, target:+reviewEl("tap-target").value,
         percent:+reviewEl("tap-tol").value, resistor_pct:+reviewEl("tap-rpct").value, vin_pct:+reviewEl("tap-vpct").value};
       if (load === "external") data.load_ohm = +reviewEl("tap-ext").value;
       else if (load !== "none") data.load_ref = load;
-      const report = await fetchJson("/api/project/divider/dc", {
+      if (mode === "adc")
+        for (const [key,id] of Object.entries(samplingFields)) data[key] = +reviewEl(id).value;
+      const report = await fetchJson("/api/project/divider/" + mode, {
         method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)
       });
       if (version === dividerVersion) showDCReport(report, answer);

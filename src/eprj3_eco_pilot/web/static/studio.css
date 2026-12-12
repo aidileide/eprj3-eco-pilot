@@ -144,7 +144,9 @@
 #divider-lab summary {font-weight:600;color:#116252;cursor:pointer}
 #divider-form {display:grid;grid-template-columns:1.65fr 1fr 1fr 1fr;align-items:end;gap:5px;margin-top:7px}
 #divider-form label {min-width:0;font-size:11px}
-#divider-form input,#divider-form select {display:block;min-width:0;width:100%;height:29px;padding:3px;font-size:12px}
+#divider-form input,#divider-form select {display:block;min-width:0;width:100%;height:30px;padding:3px 5px;font-size:12px;
+  border:1px solid #c3d5cf;border-radius:5px;background:white;color:#183532}
+#divider-form input:focus,#divider-form select:focus {outline:2px solid #116752;outline-offset:1px}
 #divider-form button,#tap-apply {min-height:29px;background:#086454;color:white}
 #divider-form .tap-wide {grid-column:1/-1}
 #divider-form > button {grid-column:1/-1}
@@ -154,7 +156,7 @@
 #tap-answer:not(:empty) {margin:9px 0;line-height:1.7;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 #tap-answer strong {color:#075a48;font-size:13px}
 #tap-answer .tap-risk {color:#9b4018}
-#tap-spice {font-size:12px;color:#075a48}
+#tap-spice,#tap-transient {font-size:12px;color:#075a48}
 .tap-chart {margin:6px 0;font-size:11px}
 .tap-chart div {display:grid;grid-template-columns:36px 1fr;align-items:center}
 .tap-chart span {height:17px;position:relative;background:linear-gradient(#a3b8b3,#a3b8b3) center/100% 1px no-repeat}
@@ -163,4 +165,38 @@
 .tap-chart .pass {background:#056450}
 .tap-chart .fail {background:#ba511a}
 #tap-answer button {float:right;font-size:12px}
-#tap-dc[hidden],#tap-ext-wrap[hidden],#tap-spice[hidden] {display:none}
+#tap-evidence {font-size:12px;line-height:1.6;overflow-wrap:anywhere;color:#385b55;margin-top:5px}
+#tap-evidence .ref {font-size:11px;max-width:100%;white-space:normal;margin:4px 5px 4px 0}
+#tap-evidence .tap-warning {color:#914417}
+#divider-form.tap-blocked > :not(:first-child) {display:none}
+#divider-form.tap-blocked > :first-child {grid-column:1/-1}
+#tap-dc[hidden],#tap-ext-wrap[hidden],#tap-spice[hidden],#tap-transient[hidden],#tap-adc[hidden],#tap-sampling-card[hidden] {display:none}
+#adc-demo {display:flex;align-items:center;justify-content:space-between;gap:6px;padding:10px 12px;flex:none;
+  background:#ecf6f2;border-top:1px solid var(--border);color:#075a48;text-decoration:none;font-size:12px;font-weight:600}
+#adc-demo:hover {background:#d9eee7}
+#adc-demo span:last-child {font:12px var(--mono)}
+#tap-adc {margin:3px 0;padding:2px 0 4px;min-width:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:5px;align-items:end;border:none;border-top:1px solid #c8dcd5}
+#tap-adc legend {padding:0 8px 0 0;color:#115548;font-weight:600}
+#tap-adc small {grid-column:1/-1;font-size:11px;color:#42615b}
+#tap-adc.example small::before {content:"示例起始值 · ";font-weight:600;color:#88400d}
+#divider-form #tap-example {background:white;color:#075a48;font-size:12px;padding:3px 1px;min-width:0}
+#tap-sampling-card {--marker:#116752;margin:8px 0 12px;padding:10px 12px;background:#fff;border:1px solid #c9dcd6;
+  border-radius:7px;font-size:12px;line-height:1.7;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#tap-sampling-card.risk {--marker:#984313}
+#tap-sampling-card header {display:flex;justify-content:space-between;align-items:baseline;gap:8px;color:#526962}
+#tap-sampling-card header b {color:var(--marker);text-align:right}
+#tap-sampling-card strong {font:600 19px/1.6 var(--mono);color:var(--marker);margin-right:9px}
+#tap-sampling-card div span {font-size:11px;color:#536968}
+#tap-sampling-card .adc-track {position:relative;margin:5px 0 8px;height:6px;border-radius:3px;background:#e4eae9}
+.adc-track i {display:block;height:100%;border-radius:3px;background:var(--marker)}
+.adc-track b {position:absolute;top:-4px;height:14px;width:2px;background:#122f36;outline:1px solid white}
+#tap-sampling-card button {margin:6px 6px 0 0;font-size:12px;color:#075a48;background:#f1f9f5;border-color:#bedcd2}
+#tap-sampling-card details {margin-top:6px;color:#415b54;font-size:11.5px}
+@media(max-width:360px) {
+  #divider-lab {padding-inline:8px}
+  #tap-sampling-card {padding-inline:8px}
+  #divider-form {grid-template-columns:1.3fr 1fr}
+  #tap-dc:not([hidden]) {grid-template-columns:1.35fr 1fr 1fr}
+  #adc-demo {font-size:11px;padding-inline:8px}
+}

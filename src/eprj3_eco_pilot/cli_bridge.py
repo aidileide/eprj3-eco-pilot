@@ -72,6 +72,36 @@ def find_lceda_executable(explicit_path: Path | str | None = None) -> Path | Non
     return None
 
 
+# openDocument 返回标签页，不代表文档可读。旧客户端缺少同步接口时禁止出具实时通过结论。
+_OPEN_READY = r"""
+async function openReady(uuid) {
+  const tab = await eda.dmt_EditorControl.openDocument(uuid);
+  if (!tab) throw new Error('EDA 文档打开失败');
+  if (typeof eda.dmt_EditorControl.waitForDocumentReady !== 'function')
+    throw new Error('当前客户端无法确认文档就绪，请升级嘉立创 EDA 专业版');
+  if (await eda.dmt_EditorControl.waitForDocumentReady(tab, 30000) !== true)
+    throw new Error('EDA 文档未就绪，请稍后重试');
+}
+"""
+_SCH_SYNC = r"""
+if (await eda.sch_Document.save() !== true) throw new Error('原理图保存失败');
+if (typeof eda.sch_Document.waitForAllDocsConsistent !== 'function')
+  throw new Error('请使用支持原理图同步检查的嘉立创 EDA 专业版（4.1.118+）');
+const sync = await eda.sch_Document.waitForAllDocsConsistent({timeoutMs: 60000});
+if (sync?.ok !== true)
+  throw new Error(sync?.timeout ? '原理图同步超时' : '原理图同步不可用，请确认原理图页面已激活');
+const project = await eda.dmt_Project.getCurrentProjectInfo();
+if (project?.uuid !== projectId || typeof eda.sch_SourceDocument?.waitForPersistReady !== 'function')
+  throw new Error('无法确认原理图文件已写入磁盘');
+const persisted = await eda.sch_SourceDocument.waitForPersistReady({projectId:project.uuid, timeoutMs:30000});
+if (persisted?.ok !== true)
+  throw new Error('原理图尚未写入本地工程，请检查磁盘或稍后重试');
+"""
+_PCB_SAVE = r"""
+if (await eda.pcb_Document.save() !== true) throw new Error('PCB 保存失败');
+"""
+
+
 class LcedaCliBridge:
     """通过 `subprocess` 与本机 `lceda-pro` CLI 及桌面编辑器 Bridge 交互。"""
 
@@ -230,13 +260,13 @@ class LcedaCliBridge:
         """将当前桌面嘉立创EDA专业版窗口置顶激活。"""
         return self._run_json(["activate"], timeout_sec=15.0).get("value", {})
 
-    def close_sessions_for_project(self, project_path: Path) -> int:
-        """关闭指定工程路径下所有存活会话（精准按工程目录归属判定，防止误杀同级或前缀重名工程）。"""
+    def active_sessions_for_project(self, project_path: Path) -> list[str]:
+        """按实际工程目录查找活动会话，不关闭用户窗口。"""
         target_p = project_path.resolve(strict=False)
         target_dir = target_p.parent if target_p.suffix.lower() == ".eprj3" else target_p
         target_norm = os.path.normcase(str(target_p))
         target_dir_norm = os.path.normcase(str(target_dir))
-        closed = 0
+        active = []
         for s in self.session_list():
             if s.get("status") != "alive":
                 continue
@@ -256,11 +286,18 @@ class LcedaCliBridge:
             if is_same_or_child:
                 sid = str(s.get("sessionId") or "")
                 if sid:
-                    try:
-                        self.session_close(sid, destroy=True)
-                        closed += 1
-                    except LcedaCliError:
-                        pass
+                    active.append(sid)
+        return active
+
+    def close_sessions_for_project(self, project_path: Path) -> int:
+        """仅供调用方明确要求关闭指定工程会话时使用。"""
+        closed = 0
+        for sid in self.active_sessions_for_project(project_path):
+            try:
+                self.session_close(sid, destroy=True)
+                closed += 1
+            except LcedaCliError:
+                pass
         return closed
 
     def verify_lcsc_parts(
@@ -310,47 +347,71 @@ return out;
         keep_open: bool = True,
     ) -> dict[str, Any]:
         """在活跃会话中串行执行原理图 SCH_Drc、Protel2 网表、PCB 导入更新、重建铺铜与 PCB_Drc。"""
+        try:
+            result = self._verify_documents(session_id, import_to_pcb, rebuild_pours)
+        finally:
+            if not keep_open:
+                self.session_close(session_id, destroy=True)
+        if keep_open:
+            try:
+                self.activate()
+            except LcedaCliError:
+                pass
+        return result
+
+    def _verify_documents(self, session_id: str, import_to_pcb: bool, rebuild_pours: bool) -> dict[str, Any]:
         sch_res = self.invoke(
             session_id,
-            r"""
-let pages = await eda.dmt_Schematic.getAllSchematicPagesInfo();
-for (let i = 0; i < 15 && (!pages || !pages.length); i++) {
-  await new Promise(r => setTimeout(r, 500));
-  pages = await eda.dmt_Schematic.getAllSchematicPagesInfo();
-}
+            _OPEN_READY + r"""
+// CLI open 可先返回会话 ID，等这个新窗口取得工程 ID 后再等待工程树。
+let projectId = null;
+const deadline = Date.now() + 30000;
+do {
+  projectId = (await eda.dmt_Project.getCurrentProjectInfo())?.uuid;
+  if (projectId) break;
+  await new Promise(resolve => setTimeout(resolve, 150));
+} while (Date.now() < deadline);
+if (!projectId) throw new Error('等待本地工程加载超时');
+if (typeof eda.dmt_Project.waitForReady !== 'function' ||
+    await eda.dmt_Project.waitForReady(projectId, 30000) !== true)
+  throw new Error('无法确认工程目录已就绪，请检查客户端版本');
+const pages = await eda.dmt_Schematic.getAllSchematicPagesInfo();
 if (!pages || !pages.length) throw new Error('No schematic page found');
-await eda.dmt_EditorControl.openDocument(pages[0].uuid);
-await new Promise(r => setTimeout(r, 1200));
-await eda.sch_Document.save();
-await new Promise(r => setTimeout(r, 1200));
+await openReady(pages[0].uuid);
+""" + _SCH_SYNC + r"""
 const verbose = await eda.sch_Drc.check(true, false, true);
 const passed = await eda.sch_Drc.check(true, false, false);
+if (!Array.isArray(verbose) || typeof passed !== 'boolean') throw new Error('原理图 DRC 返回值无效');
 const netFile = await eda.sch_ManufactureData.getNetlistFile('eco_check_net', 'Protel2');
 const netText = netFile ? await netFile.text() : '';
+if (!netText.trim()) throw new Error('未读到原理图网表');
 return {
-  schDrcPassed: Boolean(passed),
-  schDrcCount: Array.isArray(verbose) ? verbose.length : 0,
+  projectId,
+  schDrcPassed: passed && verbose.length === 0,
+  schDrcCount: verbose.length,
   schDrcViolations: verbose || [],
   netlistLen: netText.length,
   netlistText: netText,
 };
 """,
-            timeout_ms=90000,
+            timeout_ms=210000,
         )
 
         pcb_res = self.invoke(
             session_id,
-            r"""
+            _OPEN_READY + r"""
 const importToPcb = Boolean(__CLI__.args.importToPcb);
 const rebuildPours = Boolean(__CLI__.args.rebuildPours);
+const projectId = __CLI__.args.projectId;
+if (!projectId || (await eda.dmt_Project.getCurrentProjectInfo())?.uuid !== projectId)
+  throw new Error('原理图验证后工程已切换，已停止 PCB 操作');
 const pcbs = await eda.dmt_Pcb.getAllPcbsInfo();
 if (!pcbs || !pcbs.length) return { hasPcb: false };
-await eda.dmt_EditorControl.openDocument(pcbs[0].uuid);
-await new Promise(r => setTimeout(r, 1200));
+await openReady(pcbs[0].uuid);
 let imported = null;
 if (importToPcb) {
   imported = await eda.pcb_Document.importChanges(undefined, true);
-  await new Promise(r => setTimeout(r, 2500));
+  if (imported !== true) throw new Error('原理图变更未成功导入 PCB');
 }
 let pouredRegions = null;
 const existingPours = await eda.pcb_PrimitivePour.getAll() || [];
@@ -358,13 +419,13 @@ if (rebuildPours && existingPours.length > 0) {
   const poured = await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
   pouredRegions = Array.isArray(poured) ? poured.length : 0;
 }
-await eda.pcb_Document.save();
-await new Promise(r => setTimeout(r, 1500));
+""" + _PCB_SAVE + r"""
 try { await eda.dmt_EditorControl.zoomToBoardOutline(); } catch (e) {
   try { await eda.dmt_EditorControl.zoomToAllPrimitives(); } catch (e2) {}
 }
 const verbose = await eda.pcb_Drc.check(true, false, true);
 const passed = await eda.pcb_Drc.check(true, false, false);
+if (!Array.isArray(verbose) || typeof passed !== 'boolean') throw new Error('PCB DRC 返回值无效');
 const comps = (await eda.pcb_PrimitiveComponent.getAll() || []).length;
 const lines = (await eda.pcb_PrimitiveLine.getAll() || []).length;
 const vias = (await eda.pcb_PrimitiveVia.getAll() || []).length;
@@ -373,26 +434,15 @@ return {
   hasPcb: true,
   imported,
   pouredRegions,
-  pcbDrcPassed: Boolean(passed),
-  pcbDrcCount: Array.isArray(verbose) ? verbose.length : 0,
+  pcbDrcPassed: passed && verbose.length === 0,
+  pcbDrcCount: verbose.length,
   pcbDrcViolations: verbose || [],
   stats: { comps, lines, vias, pours },
 };
 """,
-            args={"importToPcb": import_to_pcb, "rebuildPours": rebuild_pours},
+            args={"importToPcb": import_to_pcb, "rebuildPours": rebuild_pours, "projectId": sch_res["projectId"]},
             timeout_ms=150000,
         )
-
-        if keep_open:
-            try:
-                self.activate()
-            except LcedaCliError:
-                pass
-        else:
-            try:
-                self.session_close(session_id, destroy=True)
-            except LcedaCliError:
-                pass
 
         return {"sch": sch_res, "pcb": pcb_res}
 
@@ -423,10 +473,11 @@ return {
     def run_pcb_drc(self, session_id: str) -> dict[str, Any]:
         """在会话内执行真实 PCB DRC 检查并返回详尽违例报告。"""
         js_code = (
-            "await eda.pcb_Document.save();"
+            _PCB_SAVE +
             "const verbose = await eda.pcb_Drc.check(true, false, true);"
             "const passed = await eda.pcb_Drc.check(true, false, false);"
-            "return { passed, violationCount: Array.isArray(verbose) ? verbose.length : 0, violations: verbose || [] };"
+            "if (!Array.isArray(verbose) || typeof passed !== 'boolean') throw new Error('PCB DRC 返回值无效');"
+            "return { passed: passed && !verbose.length, violationCount: verbose.length, violations: verbose };"
         )
         return self.invoke(session_id, js_code, timeout_ms=120000)
 

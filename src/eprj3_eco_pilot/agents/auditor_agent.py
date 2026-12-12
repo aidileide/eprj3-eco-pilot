@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from eprj3_eco_pilot.divider import divider, parse_goal
+from eprj3_eco_pilot.divider import _divider_ohms, divider, parse_goal
 
 from collections.abc import Callable
+import math
 from pathlib import Path
 import re
 from typing import Any
@@ -512,6 +513,38 @@ def _check_single_pin_nets(project: ProjectModel) -> ElectricalAuditItem:
     )
 
 
+def _resistor_readback(project: ProjectModel, plan: EcoPlan) -> list[ElectricalAuditItem]:
+    """核对实际保存的两端阻值。客户端返回导入成功仍可能未写入文件。"""
+    audits = []
+    targets = {
+        action.designator: action.updates["Value"] for action in plan.actions
+        if action.action_type == "update_sch_attrs" and re.fullmatch(r"R\d+", action.designator or "", re.I)
+        and "Value" in action.updates
+    }
+    for ref, target in targets.items():
+        sch = [p for p in project.sch_components if p.designator == ref and not p.is_power_or_port]
+        pcb = [p for p in project.pcb_components if p.designator == ref]
+        if len(sch) != 1 or len(pcb) != 1:
+            ok, detail = False, f"{ref} 位号缺失或重复，无法确认 PCB 已同步"
+        else:
+            label = pcb[0].pcb_name if pcb[0].pcb_name != "={Value}" else None
+            value = pcb[0].pcb_value or label
+            # 即使 Value 正好相同，旧 Name 或未装配标记仍然会使导入证据失效。
+            try:
+                expected = _divider_ohms(ref, target, None)
+                ok = not sch[0].not_fitted and all(
+                    math.isclose(expected, actual, rel_tol=1e-12)
+                    for actual in (_divider_ohms(ref, sch[0].value, sch[0].name),
+                                   _divider_ohms(ref, value, label))
+                )
+            except ValueError:
+                ok = False
+            detail = (f"{ref} 目标 {target}，原理图 {sch[0].value or '缺失'}，PCB {value or '缺失'}"
+                      + ("" if ok else "。请检查两端名称、规格和装配标注。"))
+        audits.append(ElectricalAuditItem(check=f"{ref} 改阻后落盘复核", passed=ok, detail=detail))
+    return audits
+
+
 class HardwareAuditorAgent:
     """最终把关验收官：综合物理锁、网表隔离、格式与客户端 DRC 判定通过或自动回滚。"""
 
@@ -687,8 +720,16 @@ class HardwareAuditorAgent:
             )
         )
 
-        if verify.executed_live:
-            drc_ok = (verify.sch_drc_passed is True) and (verify.pcb_drc_passed in (True, None))
+        if request.live_eda or verify.executed_live:
+            pcb_expected = bool(before_project.pcb_files or after_project.pcb_files)
+            if pcb_expected and request.import_to_pcb and verify.pcb_imported is True:
+                audits.extend(_resistor_readback(after_project, plan))
+            drc_ok = (
+                verify.executed_live and not verify.execution_errors
+                and verify.sch_drc_passed is True and verify.sch_drc_count == 0
+                and ((not pcb_expected and verify.pcb_drc_passed is None)
+                     or (verify.pcb_drc_passed is True and verify.pcb_drc_count == 0))
+            )
             audits.append(
                 ElectricalAuditItem(
                     check="嘉立创EDA客户端实时 SCH_Drc / PCB_Drc",

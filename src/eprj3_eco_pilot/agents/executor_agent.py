@@ -45,6 +45,16 @@ def _try_default_bridge() -> LcedaCliBridge | None:
         return None
 
 
+def _drc_result(info: dict, prefix: str) -> tuple[bool, int]:
+    passed, count = info.get(prefix + "DrcPassed"), info.get(prefix + "DrcCount")
+    details = info.get(prefix + "DrcViolations")
+    if type(passed) is not bool or type(count) is not int or count < 0:
+        raise LcedaCliError(f"{prefix} DRC 结论或违例数缺失、类型不符")
+    if details is not None and (not isinstance(details, list) or len(details) != count):
+        raise LcedaCliError(f"{prefix} DRC 违例明细与总数不符")
+    return passed and count == 0, count
+
+
 class ExecutionBridgeAgent:
     """负责在快照保护下落地增量改版并调用 lceda-pro CLI / 桌面客户端完成验证的 Agent。"""
 
@@ -64,6 +74,9 @@ class ExecutionBridgeAgent:
             if emit:
                 emit(AgentEvent(agent="executor", phase=phase, status=status, message=message, payload=dict(payload)))
 
+        if request.live_eda and hasattr(self.bridge, "active_sessions_for_project"):
+            if self.bridge.active_sessions_for_project(work_dir):
+                raise ValueError("该工程已在桌面编辑器中打开。为保留未保存内容，请指定独立工作副本。")
         snap_mgr = SnapshotManager()
         sha_before = sha256_project_tree(work_dir)
         log("snapshot", "started", "正在计算改版前 SHA-256 指纹并创建原子事务快照...")
@@ -190,8 +203,10 @@ class ExecutionBridgeAgent:
         pre_violations = verify_constraint_locks(before_project, preview_after, constraint_lock)
 
         if request.live_eda and self.bridge is None:
-            verify.notes.append("本机未安装 lceda-pro，跳过桌面客户端实机闭环")
-            log("live_client", "info", "未检测到 lceda-pro CLI，跳过桌面客户端实机闭环。")
+            reason = "已要求桌面联动，但未找到 lceda-pro。请检查客户端路径或改用离线模式。"
+            verify.execution_errors.append(reason)
+            verify.notes.append(reason)
+            log("live_client", "failed", reason)
         elif (
             request.live_eda
             and not pre_violations
@@ -199,18 +214,21 @@ class ExecutionBridgeAgent:
             and not verify.execution_errors
             and not plan.validation_errors
         ):
-            log("live_client", "started", "正在桌面可见嘉立创EDA专业版窗口打开工程并执行 SCH_Drc / PCB 导入 / PCB_Drc 实时闭环...")
+            log("live_client", "started", "正在嘉立创EDA专业版中打开工作副本并执行原理图与 PCB 检查…")
+            delegated_close = False
             try:
-                closed_cnt = self.bridge.close_sessions_for_project(work_dir)
-                if closed_cnt:
-                    verify.notes.append(f"已关闭 {closed_cnt} 个同路径旧会话以避免文件锁冲突")
-
                 eprj_files = sorted(work_dir.glob("*.eprj3"))
                 if not eprj_files:
                     raise FileNotFoundError(f"未在工作副本中找到 .eprj3 文件: {work_dir}")
 
-                open_info = self.bridge.open_project(eprj_files[0], headless=False)
-                sid = str(open_info.get("sessionId") or open_info.get("session") or open_info.get("id"))
+                open_info = self.bridge.open_project(eprj_files[0], headless=not request.keep_window_open)
+                sid = open_info.get("sessionId") or open_info.get("session") or open_info.get("id")
+                if not isinstance(sid, str) or not sid.strip():
+                    raise LcedaCliError("未取得有效的桌面编辑器会话 ID")
+                if open_info.get("path") and Path(open_info["path"]).resolve() not in {
+                    eprj_files[0].resolve(), work_dir.resolve()
+                }:
+                    raise LcedaCliError("桌面会话路径与工作副本不一致，已中止操作")
                 verify.session_id = sid
                 verify.executed_live = True
 
@@ -238,6 +256,7 @@ class ExecutionBridgeAgent:
                 # 对有实质动作的工程才向 PCB 导入变更，纯只读审计仅做非破坏性检查
                 should_import_pcb = bool(request.import_to_pcb and plan.actions)
                 should_repour = bool(request.rebuild_pours and plan.actions)
+                delegated_close = True
                 cli_res = self.bridge.run_sch_and_pcb_verification(
                     sid,
                     import_to_pcb=should_import_pcb,
@@ -247,16 +266,22 @@ class ExecutionBridgeAgent:
                 sch_info = cli_res.get("sch") or {}
                 pcb_info = cli_res.get("pcb") or {}
 
-                verify.sch_drc_passed = bool(sch_info.get("schDrcPassed"))
-                verify.sch_drc_count = int(sch_info.get("schDrcCount", 0))
-                net_text = str(sch_info.get("netlistText") or "")
+                verify.sch_drc_passed, verify.sch_drc_count = _drc_result(sch_info, "sch")
+                net_text = sch_info.get("netlistText")
+                if not isinstance(net_text, str) or not net_text.strip():
+                    raise LcedaCliError("未读到原理图网表")
                 verify.sch_netlist_parts = sum(1 for ln in net_text.splitlines() if ln.strip() == "DESIGNATOR")
+                if not verify.sch_netlist_parts and any(c.designator and not c.is_power_or_port for c in before_project.sch_components):
+                    raise LcedaCliError("原理图有器件但导出网表没有位号")
 
-                if pcb_info.get("hasPcb"):
+                if pcb_info.get("hasPcb") is True:
                     verify.pcb_imported = pcb_info.get("imported")
-                    verify.pcb_drc_passed = bool(pcb_info.get("pcbDrcPassed"))
-                    verify.pcb_drc_count = int(pcb_info.get("pcbDrcCount", 0))
+                    if should_import_pcb and verify.pcb_imported is not True:
+                        raise LcedaCliError("未确认 PCB 变更导入成功")
+                    verify.pcb_drc_passed, verify.pcb_drc_count = _drc_result(pcb_info, "pcb")
                     verify.pcb_stats = dict(pcb_info.get("stats") or {})
+                elif before_project.pcb_files or pcb_info.get("hasPcb") is not False:
+                    raise LcedaCliError("客户端未返回预期的 PCB 检查结果")
 
                 verify.window_kept_open = bool(request.keep_window_open)
                 log(
@@ -272,9 +297,16 @@ class ExecutionBridgeAgent:
                     pcb_drc_count=verify.pcb_drc_count,
                     pcb_stats=verify.pcb_stats,
                 )
-            except (LcedaCliError, Exception) as exc:
+            except Exception as exc:
+                verify.execution_errors.append(f"桌面客户端验证未完成: {exc}")
                 verify.notes.append(f"桌面客户端实测执行异常: {exc}")
                 log("live_client", "failed", f"桌面客户端实测异常: {exc}")
+            finally:
+                if verify.session_id and not delegated_close and not request.keep_window_open:
+                    try:
+                        self.bridge.session_close(verify.session_id, destroy=True)
+                    except Exception as exc:
+                        verify.notes.append(f"本次验证会话未能关闭，需检查编辑器。{exc}")
         elif request.live_eda and (pre_violations or verify.execution_errors or plan.validation_errors):
             verify.notes.append("由于改版前瞻检测到物理约束锁违例或目标/执行报错，已阻断下发至桌面 PCB 客户端并交由审计 Agent 自动回滚。")
             log("live_client", "info", "已拦截违规或存在执行异常的改版，跳过客户端写回并直接送审自动回滚。")

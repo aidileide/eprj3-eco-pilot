@@ -102,6 +102,8 @@ def test_mcp_jsonrpc_protocol_and_tools(tmp_path: Path) -> None:
     assert r_list is not None
     tool_names = {t["name"] for t in r_list["result"]["tools"]}
     assert tool_names == {
+        "discover_dividers",
+        "plan_adc_sampling",
         "plan_divider_dc",
         "analyze_voltage_divider",
         "signoff_eprj3",

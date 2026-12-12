@@ -835,6 +835,9 @@
             <span>点击切换</span>
           </div>
           <div class="picker-list" id="picker-list"></div>
+          <a id="adc-demo" href="/?sample=loadtap-verified&amp;check=adc#3d" target="_blank" rel="noopener">
+            <span>LoadTap · ADC 采样试算</span><span>500 / 600 ns ↗</span>
+          </a>
           <div class="picker-local">
             <div style="font-size:11.5px;font-weight:600;color:var(--text);">打开本地 .eprj3 工程</div>
             <div class="picker-local-row">
@@ -1018,7 +1021,9 @@
       <div class="ins-body">
         <div class="pane active" id="pane-issues">
           <details id="divider-lab" hidden>
-            <summary>分压试算与公差复核</summary>
+            <summary>分压试算 · 公差与 ADC 采样</summary>
+            <div id="tap-evidence" aria-live="polite"></div>
+            <div id="tap-sampling-card" role="status" hidden></div>
             <form id="divider-form">
               <label>输出网络<select id="tap-net" required></select></label>
               <label>输入 V<input id="tap-vin" required type="number" min="0.001" step="any"></label>
@@ -1027,6 +1032,7 @@
               <label class="tap-wide">判定方式<select id="tap-mode">
                 <option value="nominal">空载标称 · 可填入任务</option>
                 <option value="dc">直流公差 · 只读规划</option>
+                <option value="adc">ADC 采样与直流公差 · 只读</option>
               </select></label>
               <div id="tap-dc" class="tap-wide" hidden>
                 <label>固定负载<select id="tap-load" required></select></label>
@@ -1035,10 +1041,21 @@
                 <label>输入 ±%<input type="number" id="tap-vpct" min="0" max="99" step="any" value="0" required></label>
                 <small>电阻公差优先读元件标注，未标注采用上方值。外接负载为精确对地电阻。</small>
               </div>
+              <fieldset id="tap-adc" class="tap-wide" disabled hidden>
+                <legend>ADC 采集参数</legend>
+                <label>分辨率 bit<input type="number" id="tap-bits" min="4" max="24" step="1" required></label>
+                <label>量程上限 V<input type="number" id="tap-vref" min="0.001" max="1000" step="any" required></label>
+                <label>采集时间 ns<input type="number" id="tap-window" min="0.001" max="10000000000" step="any" required></label>
+                <label>采样电容 pF<input type="number" id="tap-cap" min="0.001" max="1000000" step="any" required></label>
+                <label>内阻 Ω<input type="number" id="tap-switch" min="0" max="100000000" step="any" required></label>
+                <button id="tap-example" type="button">填入示例</button>
+                <small id="tap-adc-note">请按芯片手册填写电容和内阻的上限。采集时间仅计有效充电窗口。</small>
+              </fieldset>
               <button type="submit">试算</button>
             </form>
             <div id="tap-answer" role="status"></div>
             <button id="tap-spice" type="button" hidden>下载 ngspice 网表</button>
+            <button id="tap-transient" type="button" hidden>下载瞬态网表</button>
             <button id="tap-apply" type="button" hidden>填入改版任务</button>
           </details>
           <div id="issues-host">正在分析电路拓扑与嘉立创物料...</div>
@@ -2641,6 +2658,8 @@ async function bootstrap() {
     const sample = new URLSearchParams(location.search).get("sample");
     if (sample === "loadtap" || sample === "loadtap-verified") {
       await loadLocalProject(sample === "loadtap" ? "eval/LoadTap-checked" : "eval/LoadTap-verified");
+      if (S.customProjectDir && new URLSearchParams(location.search).get("check") === "adc")
+        openSamplingExample();
       if (S.customProjectDir) return;
     }
     if (S.cases.length) {

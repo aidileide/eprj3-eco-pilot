@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import tempfile
 import time
 from collections.abc import Callable
 from datetime import datetime
@@ -49,9 +50,14 @@ def _prepare_work_project(src_dir: Path, work_dir: Path | None) -> Path:
     dst = work_dir.resolve()
     if dst == src:
         return src
-    if dst.exists():
-        shutil.rmtree(dst)
-    shutil.copytree(src, dst)
+    if src in dst.parents or dst in src.parents:
+        raise ValueError("工作副本目录与原工程不能互相包含")
+    if not src.is_dir():
+        raise FileNotFoundError(f"原工程目录不存在: {src}")
+    if dst.exists() and any(dst.iterdir()):
+        # 复跑可能选中含人工改动的旧副本。使用唯一同级目录，不清空调用者指定的位置。
+        dst = Path(tempfile.mkdtemp(dir=dst.parent, prefix="eco-"))
+    shutil.copytree(src, dst, dirs_exist_ok=True)
     return dst
 
 

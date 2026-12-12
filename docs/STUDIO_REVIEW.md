@@ -81,3 +81,42 @@ MCP 工具 plan_divider_dc 读取工程和结构化约束，返回 keep、propos
 - 只筛选 10 Ω 至 9.1 MΩ 的单阻 E24 替换。按最大电压误差排序。同分优先总阻值更大的组合。假设替换件维持相同公差。采购料号锁定、未知负载、缺失标签和冲突属性均可能限制求解。无解仅指当前条件和搜索范围。
 - 引脚交叉检查只覆盖无旋转、无镜像、两脚符号与带标签的导线端点。unchecked_refs 列出尚未逐脚复核的器件。计算不覆盖动态 ADC 采样、漏电、温漂、额定功率或实板测试。3D 使用简化封装和位号避让，权威位置以工程文件为准。
 - 旧版空载标称改版流程仍独立。直流建议需审核后另行改版，随后在嘉立创导入变更，同步原理图和 PCB，复跑 DRC 与直流试算。演示板 5 个器件未绑定采购料号，不能直接视作量产签核。
+
+## 陌生工程与 ADC 采集时间
+
+### 从网络开始
+
+在仓库根目录运行以下命令。把目录换成自己的工程即可。省略 --details 时只打印汇总。MCP 客户端也可先调用 discover_dividers，参数为 project_dir。
+
+~~~powershell
+uv run python scripts/scan_dividers.py eval/LoadTap-checked --details
+~~~
+
+只读扫描 PCB 焊盘网络，查找两至三颗电阻共点且至少一端接 GND 的网络。位号按 R 加数字识别。连接器和测试点按高阻处理。发现其他负载、输入不明确或原理图引脚证据不足时，查看 review 原因并核对原图。choose_load 表示需人为确认哪颗是固定负载。candidate 仅表示拓扑可供试算。结果不能用作整板缺陷率，未命中也不能说明电路正确。
+
+用 [嘉立创 easyeda-viewer 的公开样例](https://github.com/easyeda/easyeda-viewer/tree/6afb7258e8e46bd636240e8113a48a883f9488f8/samples) 复测。将该版本的 samples 目录放在本地，传入 H610-eprj3 与 X86-PC-eprj3 两个子目录。前者 34 页原理图、1060 个 PCB 器件、1046 个有名焊盘网络，后者分别为 36、1066、1105。分别命中 14 和 19 个待核网络，全部需人工复核。例如 FAN1_TACH 还连接了 SU3，不能直接套用纯电阻模型。这两项验证了读取及拒绝能力，尚无人工标注可衡量召回率。
+
+### 同一块板，直流合格仍可能采样不足
+
+打开 [LoadTap 已同步副本](http://127.0.0.1:8766/?sample=loadtap-verified&check=adc#3d)。输入 5 V，输出目标 2 V ±2%，R45 为固定负载，电阻公差 ±1%。假设 12 位 ADC、3.3 V 满量程、12 pF 采样电容和 1 kΩ 开关电阻。这些是实验输入，未从 MCU 手册自动推断。
+
+1. 有效采集时间为 500 ns 时，最坏残差约 0.528 LSB，超出半个 LSB。
+2. 点击「试算 504 ns」。理论下限约 503.031 ns，503 ns 仍不足。504 ns 是模型下最短整纳秒窗口。另试 600 ns 可查看余量。
+3. 回到 [原板](http://127.0.0.1:8766/?sample=loadtap&check=adc#3d)，选 600 ns。求解器枚举 286 种单阻改法，只有 R81 换为 9.1 kΩ 同时满足本次试算的三项条件。比较两板的瞬态网表。
+
+MCP 工具 plan_adc_sampling 和工作台 POST /api/project/divider/adc 接受以下字段。timing_trial 是原条件无解时的独立复算，原 decision 保持不变。unchecked_refs 非空时须另验引脚。生成网表不会执行外部程序。
+
+~~~json
+{"project_dir":"eval/LoadTap-verified","tap":"MON_OUT","vin":5,"target":2,"percent":2,"load_ref":"R45","resistor_pct":1,"vin_pct":0,"bits":12,"reference_v":3.3,"sample_pf":12,"switch_ohm":1000,"acquisition_ns":500}
+~~~
+
+按 [Microchip 对采集时间的说明](https://onlinedocs.microchip.com/oxy/GUID-CDC7FB8C-8AE7-4D58-956F-BD0E8F76F317-en-US-2/GUID-8C0F2053-AC7F-4381-8A01-3025E69D28AA.html) 采用半个 LSB 作为采集残差上限。理想满量程阶跃模型取最大戴维南源阻抗，时间常数为 (Rth + R开关) × C采样，下限为 (位数 + 1) × ln(2) × 时间常数。此处只算充电时间，未覆盖放大器、漏电、外部电容、温漂或转换开销。应按具体芯片核对可选时钟档位、吞吐量及实测波形。
+
+### 独立复验
+
+第一条命令需安装 ngspice。第二条需本机安装并启用 [嘉立创 EDA CLI](https://prodocs.lceda.cn/cn/api/guide/cli.html)，会创建新工作副本并调用桌面 EDA，检查改版、导入 PCB、原理图和 PCB 的 DRC 结果以及磁盘回读。它只对 LoadTap 验证板运行。两条命令均无需模型密钥。
+
+~~~powershell
+uv run python scripts/verify_adc_sampling.py --out runs/adc --ngspice ngspice
+uv run python scripts/check_live_loadtap.py --out runs/live-loadtap
+~~~

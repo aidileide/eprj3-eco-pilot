@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from eprj3_eco_pilot.divider import divider, parse_goal
-from eprj3_eco_pilot.divider_dc import DCRequest, plan_dc
+from eprj3_eco_pilot.discovery import discover_dividers
+from eprj3_eco_pilot.divider_dc import ADCRequest, DCRequest, plan_dc
 
 import json
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +26,12 @@ from eprj3_eco_pilot.parser import load_project
 from eprj3_eco_pilot.pcb_dfm import run_pcb_dfm_audit
 from eprj3_eco_pilot.signoff import run_hardware_signoff
 
-MCP_PROTOCOL_VERSION = "2024-11-05"
+MCP_PROTOCOL_VERSION = "2025-11-25"
+_SUPPORTED_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", MCP_PROTOCOL_VERSION)
+_STATELESS_VERSION = "2026-07-28"
+_DISCOVERY_VERSIONS = [_STATELESS_VERSION, *reversed(_SUPPORTED_VERSIONS)]
+_META_KEY = "io.modelcontextprotocol/"
+_READ_ONLY_PLANNERS = {"discover_dividers", "plan_adc_sampling", "plan_divider_dc", "analyze_voltage_divider"}
 SERVER_INFO = {"name": "eprj3-eco-pilot", "version": "2.7.0"}
 
 
@@ -65,6 +72,25 @@ def build_mcp_config_dict(repo_root: Path | None = None) -> dict[str, Any]:
     }
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
+    {
+        "name": "discover_dividers",
+        "description": "只读扫描工程中的对地分压候选，无需事先知道输出网名。返回支路、证据缺口和下一步工具。"
+                       "遇到待复核网络不得自动改版，不得猜测负载身份、目标电压或 ADC 参数。",
+        "inputSchema": {
+            "type": "object", "additionalProperties": False,
+            "properties": {"project_dir": {"type": "string"}}, "required": ["project_dir"],
+        },
+    },
+    {
+        "name": "plan_adc_sampling",
+        "description": "只读筛选分压器 E24 方案。核对直流范围、ADC 量程与满量程半 LSB 采样时间。"
+                       "采样电容、开关电阻填手册上限，板载负载须明确指定位号。返回未执行的 DC 与瞬态网表。",
+        "inputSchema": {
+            "type": "object", "additionalProperties": False,
+            "properties": {"project_dir": {"type": "string"}, **ADCRequest.model_json_schema()["properties"]},
+            "required": ["project_dir", *ADCRequest.model_json_schema()["required"]],
+        },
+    },
     {
         "name": "plan_divider_dc",
         "description": "只读比较独立分压器的直流工作点与公差边界。板载对地负载须明确 load_ref，外接负载填 load_ohm，均不填表示空载。返回单阻 E24 规划和未执行的 ngspice 网表。",
@@ -303,9 +329,15 @@ def _parse_int(
 
 def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     """分发执行单个 MCP 工具并返回 JSON 可序列化字典。"""
-    if name == "plan_divider_dc":
+    if name == "discover_dividers":
         path = Path(_require_nonempty_str(arguments, "project_dir"))
-        request = DCRequest.model_validate({k: v for k, v in arguments.items() if k != "project_dir"})
+        if set(arguments) != {"project_dir"}:
+            raise ValueError("发现工具只接受 project_dir")
+        return discover_dividers(load_project(path))
+    if name in {"plan_divider_dc", "plan_adc_sampling"}:
+        path = Path(_require_nonempty_str(arguments, "project_dir"))
+        model = ADCRequest if name == "plan_adc_sampling" else DCRequest
+        request = model.model_validate({k: v for k, v in arguments.items() if k != "project_dir"})
         return plan_dc(load_project(path), request)
 
     if name == "analyze_voltage_divider":
@@ -501,7 +533,14 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     raise ValueError(f"未知 MCP 工具: {name}")
 
 
-def handle_jsonrpc_message(msg: Any) -> dict[str, Any] | None:
+@dataclass
+class McpSession:
+    """每个标准输入流独立协商。未握手的旧调用方继续接收文本。"""
+
+    version: str = "2024-11-05"
+
+
+def handle_jsonrpc_message(msg: Any, *, session: McpSession | None = None) -> dict[str, Any] | None:
     """处理单条 JSON-RPC 2.0 消息；通知类消息无 id 时返回 None，畸形入参严格返回标准错误码。"""
     if not isinstance(msg, dict):
         return {
@@ -528,23 +567,60 @@ def handle_jsonrpc_message(msg: Any) -> dict[str, Any] | None:
             "error": {"code": -32602, "message": "Invalid params: params must be a JSON object"},
         }
     params: dict[str, Any] = raw_params or {}
+    session = session or McpSession()
+    meta = params.get("_meta", {})
+    if not isinstance(meta, dict):
+        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Invalid _meta"}}
+    version_key = _META_KEY + "protocolVersion"
+    capabilities_key = _META_KEY + "clientCapabilities"
+    modern = method == "server/discover" or version_key in meta or capabilities_key in meta
+    if modern:
+        requested = meta.get(version_key)
+        if not isinstance(requested, str) or not isinstance(meta.get(capabilities_key), dict):
+            return {"jsonrpc": "2.0", "id": req_id, "error": {
+                "code": -32602, "message": "Expected protocolVersion and clientCapabilities in _meta",
+            }}
+        if requested != _STATELESS_VERSION:
+            return {"jsonrpc": "2.0", "id": req_id, "error": {
+                "code": -32022, "message": "Unsupported protocol version",
+                "data": {"supported": _DISCOVERY_VERSIONS, "requested": requested},
+            }}
+        if method == "initialize":
+            return {"jsonrpc": "2.0", "id": req_id,
+                    "error": {"code": -32601, "message": "Use server/discover for this protocol version"}}
+        # A modern request must never change a parallel legacy stdio handshake.
+        session = McpSession(version=requested)
+    reply = {"_meta": {_META_KEY + "serverInfo": SERVER_INFO}, "resultType": "complete"} if modern else {}
+    if modern and method in ("server/discover", "tools/list"):
+        reply.update(cacheScope="private", ttlMs=0)
+
+    if method == "server/discover":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {
+            **reply, "supportedVersions": _DISCOVERY_VERSIONS, "capabilities": {"tools": {}},
+        }}
 
     if method == "initialize":
+        requested = params.get("protocolVersion", session.version)
+        session.version = requested if requested in _SUPPORTED_VERSIONS else MCP_PROTOCOL_VERSION
         return {
             "jsonrpc": "2.0",
             "id": req_id,
             "result": {
-                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "protocolVersion": session.version,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": SERVER_INFO,
             },
         }
 
     if method == "ping":
-        return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+        return {"jsonrpc": "2.0", "id": req_id, "result": reply}
 
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOL_DEFINITIONS}}
+        tools = TOOL_DEFINITIONS
+        if session.version >= "2025-03-26":
+            hints = {"readOnlyHint": True, "openWorldHint": False}
+            tools = [dict(t, annotations=hints) if t["name"] in _READ_ONLY_PLANNERS else t for t in tools]
+        return {"jsonrpc": "2.0", "id": req_id, "result": {**reply, "tools": tools}}
 
     if method == "tools/call":
         raw_name = params.get("name")
@@ -575,8 +651,10 @@ def handle_jsonrpc_message(msg: Any) -> dict[str, Any] | None:
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
+                    **reply,
                     "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False, indent=2)}],
                     "isError": False,
+                    **({"structuredContent": data} if session.version >= "2025-06-18" and isinstance(data, dict) else {}),
                 },
             }
         except Exception as exc:
@@ -584,6 +662,7 @@ def handle_jsonrpc_message(msg: Any) -> dict[str, Any] | None:
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
+                    **reply,
                     "content": [{"type": "text", "text": f"执行 {tool_name} 失败: {exc}"}],
                     "isError": True,
                 },
@@ -619,7 +698,7 @@ def _write_stdio_payload(payload: Any, *, framed: bool) -> None:
         sys.stdout.flush()
 
 
-def _dispatch_parsed_payload(msg: Any) -> Any | None:
+def _dispatch_parsed_payload(msg: Any, session: McpSession | None = None) -> Any | None:
     """分发单条或 JSON-RPC 2.0 批处理载荷，确保任何异常均兜底为标准错误而不杀死进程。"""
     if isinstance(msg, list):
         if not msg:
@@ -631,7 +710,7 @@ def _dispatch_parsed_payload(msg: Any) -> Any | None:
         responses: list[dict[str, Any]] = []
         for item in msg:
             try:
-                r = handle_jsonrpc_message(item)
+                r = handle_jsonrpc_message(item, session=session)
             except Exception as exc:
                 rid = item.get("id") if isinstance(item, dict) else None
                 r = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": f"Internal error: {exc}"}}
@@ -640,7 +719,7 @@ def _dispatch_parsed_payload(msg: Any) -> Any | None:
         return responses or None
 
     try:
-        return handle_jsonrpc_message(msg)
+        return handle_jsonrpc_message(msg, session=session)
     except Exception as exc:
         rid = msg.get("id") if isinstance(msg, dict) else None
         return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": f"Internal error: {exc}"}}
@@ -648,6 +727,7 @@ def _dispatch_parsed_payload(msg: Any) -> Any | None:
 
 def run_stdio_server() -> None:
     """运行标准输入输出的 MCP JSON-RPC 2.0 服务端（兼容 NDJSON 与 Content-Length 帧，强制 UTF-8 且防崩溃）。"""
+    session = McpSession()
     if hasattr(sys.stdin, "reconfigure"):
         try:
             sys.stdin.reconfigure(encoding="utf-8", errors="replace")
@@ -720,7 +800,7 @@ def run_stdio_server() -> None:
                 )
                 continue
 
-            resp = _dispatch_parsed_payload(msg)
+            resp = _dispatch_parsed_payload(msg, session=session)
             if resp is not None:
                 _write_stdio_payload(resp, framed=framed)
         except Exception as exc:

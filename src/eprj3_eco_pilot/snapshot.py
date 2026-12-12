@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import secrets
 import shutil
 from collections.abc import Callable, Iterator
@@ -12,6 +13,18 @@ from pathlib import Path
 
 class EcoTransactionError(RuntimeError):
     """ECO 事务在校验失败或执行异常并完成回滚后抛出的错误。"""
+
+
+def _io_path(path: Path) -> Path:
+    """快照树可能超过 MAX_PATH。只在文件操作时使用规范化的 Win32 长路径。"""
+    if os.name != "nt":
+        return path
+    name = str(path.resolve())
+    if name.startswith(("\\\\?\\", "\\\\.\\")):
+        return Path(name)
+    if name.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + name[2:])
+    return Path("\\\\?\\" + name)
 
 
 def _restore_in_place(snap: Path, target: Path) -> None:
@@ -72,10 +85,10 @@ class SnapshotManager:
         if base_root == src or src in base_root.parents:
             raise ValueError(f"快照根目录不能位于工程目录内部: {base_root}")
 
-        base_root.mkdir(parents=True, exist_ok=True)
+        _io_path(base_root).mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        snap_dir = base_root / f"{src.name}_{label}_{stamp}_{secrets.token_hex(4)}"
-        shutil.copytree(src, snap_dir)
+        snap_dir = _io_path(base_root / f"{src.name}_{label}_{stamp}_{secrets.token_hex(4)}")
+        shutil.copytree(_io_path(src), snap_dir)
         return snap_dir
 
     def restore_snapshot(self, snapshot_dir: Path, project_dir: Path) -> None:
@@ -86,7 +99,8 @@ class SnapshotManager:
             raise FileNotFoundError(f"快照目录不存在: {snap}")
 
         # 防止意外将工程快照放到工程自身内部导致自删除
-        if target == snap or target in snap.parents:
+        snap, target = _io_path(snap), _io_path(target)
+        if target == snap or target in snap.parents or snap in target.parents:
             raise ValueError(f"快照目录不能位于工程目录内部: {snap}")
 
         if not target.exists():
