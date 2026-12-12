@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from eprj3_eco_pilot.divider import divider, parse_goal
+
 from collections.abc import Callable
 from pathlib import Path
 import re
@@ -368,6 +370,11 @@ def _check_lcsc_and_footprint_integrity(
             passed=False,
             detail="；".join(errors),
         )
+    if not checked_cnt:
+        return ElectricalAuditItem(
+            check="原理图属性检查", passed=True,
+            detail=f"检查 {len(sch_updates)} 项属性变更，未核验新增采购料号或实物封装。",
+        )
     return ElectricalAuditItem(
         check="立创物料核验与封装零错配",
         passed=True,
@@ -589,6 +596,31 @@ class HardwareAuditorAgent:
                 ),
             )
         )
+
+        goal = parse_goal(request.instruction)
+        if goal:
+            try:
+                baseline = divider(before_project, goal, solve=False)
+                actual = divider(after_project, goal, solve=False)
+                legs = {baseline["upper"], baseline["lower"]}
+                scope_ok = len(plan.actions) <= 1 and all(
+                    a.designator in legs and a.action_type == "update_sch_attrs"
+                    and set(a.updates) <= {"Name", "Value"} for a in plan.actions
+                )
+                linked = {c.designator for c in before_project.sch_components if c.lcsc_part or c.manufacturer_part}
+                scope_ok = scope_ok and not any(a.designator in linked for a in plan.actions)
+                ok = scope_ok and actual["meets_target"]
+                detail = (f"{goal.tap} 标称空载 {baseline['output_v']:.5f} → {actual['output_v']:.5f} V，"
+                          f"目标 {goal.target:g} V ±{goal.percent:g}%。" + actual["assumption"])
+                window = actual["tolerance_example"]
+                verdict = "在目标内" if window["meets_target"] else "存在超差风险"
+                detail += (f"假设两阻各 ±1%，范围 {window['min_v']:.5f} 至 "
+                           f"{window['max_v']:.5f} V，{verdict}。")
+                if not scope_ok:
+                    detail += "超出单阻变更范围或已有采购料号，需人工核对。"
+            except ValueError as exc:
+                ok, detail = False, str(exc)
+            audits.append(ElectricalAuditItem(check="空载分压目标复算", passed=ok, detail=detail))
 
         lcsc_pkg_audit = _check_lcsc_and_footprint_integrity(before_project, plan)
         if lcsc_pkg_audit is not None:

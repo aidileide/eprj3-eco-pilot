@@ -44,6 +44,7 @@ from eprj3_eco_pilot.mcp_server import build_mcp_config_dict
 from eprj3_eco_pilot.models import ProjectModel
 from eprj3_eco_pilot.parser import load_project
 from eprj3_eco_pilot.pcb_dfm import extract_board_bounds, run_pcb_dfm_audit
+from eprj3_eco_pilot.divider import divider, parse_goal
 from eprj3_eco_pilot.signoff import run_hardware_signoff
 from eprj3_eco_pilot.review import replay_case5
 from eprj3_eco_pilot.web.pcb_geometry import extract_pcb_render_data
@@ -339,7 +340,9 @@ def create_app(
 
     @app.get("/studio/{asset}")
     def studio_asset(asset: str) -> Response:
-        types = {"review.js": "text/javascript", "studio.css": "text/css"}
+        types = {"review.js": "text/javascript", "studio.css": "text/css",
+                 "board3d.js": "text/javascript", "three.module.min.js": "text/javascript",
+                 "three-LICENSE.txt": "text/plain"}
         if asset not in types:
             raise HTTPException(status_code=404)
         return Response(STATIC_INDEX.with_name(asset).read_bytes(), media_type=types[asset],
@@ -501,6 +504,17 @@ def create_app(
                 "Cache-Control": "no-store",
             },
         )
+
+    @app.post("/api/project/divider")
+    def api_divider(payload: EcoRunPayload) -> dict[str, Any]:
+        goal = parse_goal(payload.instruction)
+        if not goal:
+            raise HTTPException(status_code=400, detail="请输入有效的网络、电压和偏差")
+        project = _load_cached(_resolve_project_dir(payload.case_id, payload.project_dir))
+        try:
+            return divider(project, goal)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/project/signoff")
     def api_project_signoff(

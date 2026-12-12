@@ -900,6 +900,15 @@
         </div>
 
         <!-- 2) PCB 布局 HiDPI Canvas 视口 -->
+        <div id="board-3d" hidden>
+          <canvas id="board-gl" aria-label="电路板三维视图，可用方向键旋转，加减键缩放，Home 复位" tabindex="0"></canvas>
+          <div class="orbit-info"><b id="orbit-title">加载板数据…</b><span id="orbit-note"></span></div>
+          <div class="orbit-nav">
+            <button id="orbit-home">复位</button><button id="orbit-face">正面</button>
+            <button id="orbit-back">背面</button><button id="orbit-in" aria-label="放大三维视图">＋</button>
+            <button id="orbit-out" aria-label="缩小三维视图">−</button>
+          </div>
+        </div>
         <div id="pcb-wrap">
           <canvas id="pcb-canvas"></canvas>
         </div>
@@ -929,6 +938,7 @@
       <div class="viewport-bar">
         <button class="seg-btn active" id="view-viewer">官方图纸</button>
         <button class="seg-btn" id="view-pcb">PCB 布局</button>
+        <button class="seg-btn" id="view-3d">3D 预览</button>
         <button class="seg-btn" id="view-topo">拓扑子图</button>
         <span id="rev-switch-wrap" style="display:none;gap:4px;align-items:center;margin-left:4px;">
           <span class="vsep"></span>
@@ -1004,6 +1014,18 @@
       </nav>
       <div class="ins-body">
         <div class="pane active" id="pane-issues">
+          <details id="divider-lab" hidden>
+            <summary>空载分压试算</summary>
+            <form id="divider-form">
+              <label>输出网络<select id="tap-net" required></select></label>
+              <label>输入 V<input id="tap-vin" required type="number" min="0.001" step="any"></label>
+              <label>目标 V<input id="tap-target" required type="number" min="0.001" step="any"></label>
+              <label>偏差 ±%<input id="tap-tol" required type="number" min="0.001" max="99" step="any" value="1"></label>
+              <button type="submit">试算</button>
+            </form>
+            <p id="tap-answer" role="status"></p>
+            <button id="tap-apply" type="button" hidden>填入改版任务</button>
+          </details>
           <div id="issues-host">正在分析电路拓扑与嘉立创物料...</div>
         </div>
         <div class="pane" id="pane-review">
@@ -1228,7 +1250,9 @@ function beginProjectSwitch() {
     syncEngineBadge();
   }
   resetReview();
+  resetDivider();
   S.overview = S.signoffBefore = S.dfm = S.impact = null;
+  refresh3D();
   document.getElementById("issues-host").textContent = "正在加载工程…";
   document.getElementById("bom-host").replaceChildren();
   document.getElementById("btn-export-menu").disabled = true;
@@ -1390,7 +1414,7 @@ function renderBoardPickerList() {
     const crit = st.critical_count || 0;
     const save = st.potential_savings_rmb || 0;
     let badgeCls = crit > 0 ? "crit" : (c.expected_rollback || save > 0 ? "warn" : "ok");
-    let badgeTxt = crit > 0 ? `${crit} 项风险 / 省¥${save}` : (save > 0 ? `可省 ¥${save}` : (c.expected_rollback ? "回滚护栏" : `${st.health_score ?? "--"}/100`));
+    let badgeTxt = crit > 0 ? `${crit} 项严重问题 / 省¥${save}` : (save > 0 ? `可省 ¥${save}` : (c.expected_rollback ? "回滚护栏" : `${st.health_score ?? "--"}/100`));
     return `
       <div class="picker-item ${active ? "active" : ""}" data-case="${esc(c.case_id)}">
         <div>
@@ -1413,6 +1437,8 @@ function renderBoardPickerList() {
 }
 
 function updateTopAndOverview() {
+  refresh3D();
+  document.getElementById("divider-lab").hidden = !document.getElementById("tap-net").options.length || S.overview !== S.baselineOverview;
   const b = S.signoffBefore;
   const a = S.signoffAfter;
   const res = S.lastRun;
@@ -1438,7 +1464,7 @@ function updateTopAndOverview() {
     chip.className = isCrit ? "status-chip crit" : "status-chip ok";
     dot.className = isCrit ? "dot crit" : "dot ok";
     txt.textContent =
-      `[基线] ${b.health_score}/100 · ${b.critical_count} 项风险` +
+      `[基线] ${b.health_score}/100 · ${b.critical_count} 项严重问题` +
       (b.total_potential_savings_rmb > 0 ? ` · 可省 ¥${b.total_potential_savings_rmb}` : "");
     scoreEl.textContent = String(b.health_score);
     saveLabelEl.textContent = "可省";
@@ -1452,7 +1478,7 @@ function updateTopAndOverview() {
     chip.className = "status-chip ok";
     dot.className = "dot ok";
     txt.textContent =
-      `${b.health_score} → ${a.health_score} · ${a.critical_count} 项风险` +
+      `${b.health_score} → ${a.health_score} · ${a.critical_count} 项严重问题` +
       (savedAmt > 0 ? ` · 预计省 ¥${savedAmt}` : (remainSav > 0 ? ` · 可省 ¥${remainSav}` : ""));
     scoreEl.textContent = `${b.health_score} → ${a.health_score}`;
     if (savedAmt > 0) {
@@ -1486,7 +1512,7 @@ function updateTopAndOverview() {
   } else if (b.critical_count > 0) {
     chip.className = "status-chip crit";
     dot.className = "dot crit";
-    txt.textContent = `${b.health_score}/100 · ${b.critical_count} 项风险` + (b.total_potential_savings_rmb > 0 ? ` · 可省 ¥${b.total_potential_savings_rmb}` : "");
+    txt.textContent = `${b.health_score}/100 · ${b.critical_count} 项严重问题` + (b.total_potential_savings_rmb > 0 ? ` · 可省 ¥${b.total_potential_savings_rmb}` : "");
     scoreEl.textContent = String(b.health_score);
     saveLabelEl.textContent = "可省";
     saveEl.textContent = `¥${b.total_potential_savings_rmb}`;
@@ -1583,6 +1609,7 @@ function focusOnDesignator(des) {
   S.selectedNets = [];
   S.selectedDes = des;
   showComponentCard(des);
+  refresh3D(true);
   highlightInOfficialViewer([des]);
   // 单击只定位，切换改版锚点需明确点击属性卡中的按钮。
 
@@ -2039,8 +2066,28 @@ function renderTopoView() {
   pwrs.forEach((n) => drawBox(n, "#f1f5f9", "#94a3b8", "#475569"));
 }
 
+let boardModule;
+let sceneEpoch = 0;
+async function refresh3D(center = false) {
+  const epoch = ++sceneEpoch;
+  if (S.viewMode !== "3d") return;
+  try {
+    boardModule ||= import("/studio/board3d.js");
+    const board = await boardModule;
+    if (epoch === sceneEpoch) board.show(S, focusOnDesignator, center);
+  } catch {
+    boardModule = null;
+    document.getElementById("orbit-title").textContent = "3D 加载失败，请检查 WebGL 或切换至 PCB 布局";
+    document.getElementById("orbit-note").textContent = "";
+    document.getElementById("board-gl").style.visibility = "hidden";
+  }
+}
+document.getElementById("view-3d").onclick = () => switchView("3d");
 function switchView(mode) {
+  document.getElementById("board-3d").hidden = mode !== "3d";
+  document.getElementById("view-3d").classList.toggle("active", mode === "3d");
   S.viewMode = mode;
+  refresh3D();
   document.getElementById("view-viewer").classList.toggle("active", mode === "viewer");
   document.getElementById("view-pcb").classList.toggle("active", mode === "pcb");
   document.getElementById("view-topo").classList.toggle("active", mode === "topo");
@@ -2081,6 +2128,8 @@ function renderIssuesPane() {
     summaryHtml = '<div class="summary-box crit">本次任务未通过，请检查执行日志。当前显示原始工程。</div>';
   } else if (so.critical_count > 0 || so.total_potential_savings_rmb > 0) {
     summaryHtml = `<div class="summary-box ${so.critical_count > 0 ? "crit" : ""}"><div class="summary-title">检出 ${so.critical_count} 项严重问题 + 可省换料费 ¥${so.total_potential_savings_rmb}</div><div class="summary-sub">点击位号在图中定位。修复仅写入工作副本。</div></div>`;
+  } else if (so.medium_count || so.high_count) {
+    summaryHtml = `<div class="summary-box"><div class="summary-title">仍有待核对事项 · ${so.health_score}/100</div><div class="summary-sub">请先核实下方提示。体检分数不能替代电气指标验证。</div></div>`;
   } else {
     summaryHtml = `<div class="summary-box ok"><div class="summary-title">投产体检通过 · ${so.health_score}/100</div><div class="summary-sub">当前规则未发现严重问题，请结合使用条件复核。</div></div>`;
   }
@@ -2268,7 +2317,7 @@ function renderExecResult(res) {
     ? `<div class="summary-box" style="margin-bottom:8px;"><div class="summary-title">改版依据</div><div class="summary-sub">${esc(plan.reasoning_summary)}</div></div>`
     : "";
   const traceHtml = trace.length
-    ? `<div class="sec-hd"><span>AI 自主工具调用轨迹 (${trace.length} 次)</span><span class="mono">${rec ? `${rec.prompt_tokens}/${rec.completion_tokens} tok` : ""}</span></div>` +
+    ? `<div class="sec-hd"><span>工具调用记录 (${trace.length} 次)</span><span class="mono">${rec ? `${rec.prompt_tokens}/${rec.completion_tokens} tok` : ""}</span></div>` +
       trace.map((t, idx) => `<details class="pass-fold" style="margin-bottom:4px;"><summary><b class="mono">#${idx + 1} ${esc(t.tool)}</b>(${esc(JSON.stringify(t.arguments || {}))})</summary><div class="mono" style="font-size:10.5px;color:var(--text-2);padding:4px 2px;word-break:break-all;">${esc(t.result_preview || "")}</div></details>`).join("")
     : "";
   const lcscHtml = lcscVerifs.length
@@ -2293,7 +2342,8 @@ function focusOnNets(netList) {
   S.selectedNets = clean;
   S.selectedDes = null;
   showComponentCard(null);
-  if (S.viewMode !== "pcb") switchView("pcb");
+  if (S.viewMode === "3d") refresh3D();
+  else if (S.viewMode !== "pcb") switchView("pcb");
   else drawPcb();
   const tracks = S.overview?.render_data?.tracks_detailed || {};
   let segs = 0, minW = Infinity;
@@ -2413,6 +2463,7 @@ async function loadCurrentProjectViews(instruction, targets, hops, _liveRecommen
     document.getElementById("btn-export-menu").disabled = false;
     document.getElementById("find-part").disabled = false;
     S.baselineOverview = ov;
+    resetDivider(ov);
     S.signoffBefore = so;
     S.dfmBefore = dfmRep;
     S.dfmAfter = null;
@@ -3045,6 +3096,7 @@ document.getElementById("cc-close").addEventListener("click", () => {
   S.selectedDes = null;
   S.selectedNets = [];
   showComponentCard(null);
+  refresh3D();
   drawPcb();
 });
 document.getElementById("cc-anchor").addEventListener("click", () => {
@@ -3287,6 +3339,6 @@ document.getElementById("btn-activate-eda").addEventListener("click", async () =
 
 </script>
 <script src="/studio/review.js"></script>
-<script>switchView("pcb"); bootstrap();</script>
+<script>switchView(location.hash === "#3d" ? "3d" : "pcb"); bootstrap();</script>
 </body>
 </html>

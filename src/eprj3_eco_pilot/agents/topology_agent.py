@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from eprj3_eco_pilot.divider import divider, parse_goal
+
 import re
 from collections.abc import Callable
 
@@ -134,6 +136,14 @@ def _infer_targets_from_instruction(project: ProjectModel, instruction: str) -> 
     # 若指令显式指向了工程中不存在的位号（如 R999 / U99 / R9999），禁止静默回退到 R1
     if extract_missing_designators_from_instruction(project, instruction):
         return []
+
+    goal = parse_goal(instruction)
+    if goal:
+        try:
+            result = divider(project, goal, solve=False)
+            return [result["upper"], result["lower"]]
+        except ValueError:
+            pass  # 规划及审计阶段拒绝未识别的拓扑。
 
     for prefix in ("R", "C", "U", "D", "LED"):
         for d in all_des:

@@ -588,7 +588,7 @@ def audit_bom_and_supply_chain(project: ProjectModel) -> BomAuditReport:
 
     if unique_extended > 0 and not suggestions:
         suggestions.append(f"当前共 {unique_extended} 种唯一扩展库料号（接插件/IC 等），预计 SMT 扩展换料费约 ¥{total_ext_fee:.0f}。")
-    if unlinked_refs == 0 and total_ext_fee == 0:
+    if real_parts and unlinked_refs == 0 and basic_refs == len(real_parts) and total_ext_fee == 0:
         suggestions.append("全板 100% 为立创基础库且均绑定 C 编号，SMT 换料费为 ¥0。")
 
     return BomAuditReport(

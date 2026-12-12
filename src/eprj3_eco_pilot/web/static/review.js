@@ -54,7 +54,8 @@ function quoteChanged() {
 
 function locate(des) {
   const epoch = S.projectEpoch;
-  if (S.viewMode !== "pcb") switchView("pcb");
+  if (S.viewMode === "3d") refresh3D();
+  else if (S.viewMode !== "pcb") switchView("pcb");
   requestAnimationFrame(() => {
     if (epoch === S.projectEpoch) focusOnDesignator(des);
   });
@@ -120,7 +121,7 @@ function renderReview() {
     ["新增网络", diff.added_nets], ["移除网络", diff.removed_nets]
   ].filter(([, items]) => items?.length);
   const labels = {value:"规格",name:"名称",lcsc_part:"立创料号",manufacturer_part:"厂家型号",jlcpcb_part_class:"库别"};
-  const audit = (result.electrical_audits || []).find(a => a.check.includes("语义"));
+  const audit = (result.electrical_audits || []).find(a => a.check.includes("语义") || a.check.includes("分压目标"));
   const view = S.showingBaseline ? "改版前基线" : S.loadedProjectDir ? "工作副本" : "原始工程";
   host.innerHTML = `<div class="eyebrow">本次执行 · 画布显示${view}</div>
     <h3>${ok ? "复核通过" : result.rollback_verified ? "已回滚，摘要一致" : "未通过，请检查日志"}</h3>
@@ -141,7 +142,8 @@ function renderReview() {
 reviewEl("review-host").addEventListener("change", e => {
   if (e.target.id !== "diff-layer") return;
   S.diffVisible = e.target.checked;
-  if (S.viewMode !== "pcb") switchView("pcb");
+  if (S.viewMode === "3d") refresh3D();
+  else if (S.viewMode !== "pcb") switchView("pcb");
   else drawPcb();
 });
 reviewEl("review-host").addEventListener("click", e => {
@@ -193,3 +195,65 @@ document.addEventListener("keydown", e => {
     e.preventDefault(); reviewEl("find-part").select();
   }
 });
+
+let dividerVersion = 0;
+function clearDivider() {
+  ++dividerVersion;
+  reviewEl("tap-answer").textContent = "";
+  reviewEl("tap-apply").hidden = true;
+  reviewEl("tap-apply").onclick = null;
+}
+function resetDivider(ov) {
+  clearDivider();
+  const selector = reviewEl("tap-net"), lab = reviewEl("divider-lab");
+  selector.replaceChildren();
+  reviewEl("divider-form").reset();
+  const counts = new Map();
+  for (const c of ov?.pcb_components || []) {
+    if (!/^R\d+$/i.test(c.designator)) continue;
+    for (const n of c.nets || []) counts.set(n,(counts.get(n)||0)+1);
+  }
+  for (const [n,count] of counts) {
+    if (count===2 && !/^(GND|VDD|VCC|VIN)$/i.test(n)) selector.add(new Option(n,n));
+  }
+  lab.hidden = !selector.options.length;
+  lab.open = !!S.customProjectDir && selector.options.length===1;
+}
+reviewEl("divider-form").oninput = clearDivider;
+reviewEl("divider-form").onsubmit = async event => {
+  event.preventDefault();
+  clearDivider();
+  const version = dividerVersion, answer = reviewEl("tap-answer");
+  const instruction = "输入 " + reviewEl("tap-vin").value + " V，输出 " + reviewEl("tap-net").value +
+    " 空载需要 " + reviewEl("tap-target").value + " V ±" + reviewEl("tap-tol").value + "%，只允许修改一个电阻。";
+  answer.textContent = "正在检查网络和阻值…";
+  try {
+    const report = await fetchJson("/api/project/divider", {
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({instruction,case_id:S.activeCaseId,project_dir:S.customProjectDir||null})
+    });
+    if (version!==dividerVersion) return;
+    const next = report.candidate;
+    answer.textContent = report.upper+" / "+report.lower+" · 当前 "+report.output_v.toFixed(4)+" V。"+
+      (next ? "建议 "+next.designator+" 改为 "+next.value+"Ω，预计 "+next.output_v.toFixed(4)+" V。" : "已满足目标。") + report.assumption;
+    const limits = (next || report).tolerance_example;
+    answer.textContent += (next ? "改后" : "当前") + "若两阻各 ±1%，输出范围 " +
+      limits.min_v.toFixed(4) + " 至 " + limits.max_v.toFixed(4) + " V，" +
+      (limits.meets_target ? "在目标内。" : "存在超差风险。");
+    if (!next) return;
+    const apply=reviewEl("tap-apply");
+    apply.hidden=false;
+    apply.onclick=()=>{
+      if (S.running || version!==dividerVersion || S.overview!==S.baselineOverview) return;
+      reviewEl("inp-instruction").value=instruction;
+      reviewEl("task-preview").textContent=instruction;
+      reviewEl("inp-targets").value=[report.upper,report.lower].join(",");
+      reviewEl("btn-run").textContent="运行分压改版";
+      refreshImpact();
+      locate(next.designator);
+      apply.hidden=true;
+    };
+  } catch(e) {
+    if (version===dividerVersion) answer.textContent=e.message;
+  }
+};

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from eprj3_eco_pilot.divider import divider, parse_goal
+
 import json
 import sys
 from pathlib import Path
@@ -62,6 +64,14 @@ def build_mcp_config_dict(repo_root: Path | None = None) -> dict[str, Any]:
     }
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
+    {
+        "name": "analyze_voltage_divider",
+        "description": "只读复核独立双电阻分压，筛选单阻 E24 建议。指令格式为 输入 5 V，输出 OUT 空载需要 1.67 V ±1%，只允许修改一个电阻。",
+        "inputSchema": {
+            "type": "object", "properties": {"project_dir": {"type": "string"}, "instruction": {"type": "string"}},
+            "required": ["project_dir", "instruction"],
+        },
+    },
     {
         "name": "signoff_eprj3",
         "description": "对嘉立创 .eprj3 工程目录运行 10 项 DRC 漏报电路逻辑排雷与 5 项 PCB 物理 DFM 工艺体检，返回量化评分与问题明细。",
@@ -283,6 +293,13 @@ def _parse_int(
 
 def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     """分发执行单个 MCP 工具并返回 JSON 可序列化字典。"""
+    if name == "analyze_voltage_divider":
+        goal = parse_goal(_require_nonempty_str(arguments, "instruction"))
+        if not goal:
+            raise ValueError("请按工具说明提供完整空载分压指令")
+        project = load_project(Path(_require_nonempty_str(arguments, "project_dir")))
+        return divider(project, goal)
+
     if name == "signoff_eprj3":
         proj = load_project(Path(_require_nonempty_str(arguments, "project_dir")))
         so = run_hardware_signoff(proj)

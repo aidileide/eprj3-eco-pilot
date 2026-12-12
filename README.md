@@ -4,6 +4,10 @@
 
 **本地开发版** · 从 v2.7.0 继续开发。Windows 可双击 `Start-Studio.cmd`，首次使用请先准备 uv。默认规则模式无需模型密钥。请参阅[工作台复核指南](docs/STUDIO_REVIEW.md)了解 SCNet、MCP、试算及案例演示。
 
+**三维复核** · 在工作台底部切换到「3D 预览」，或打开 `http://127.0.0.1:8766/#3d`。拖动旋转、右键平移、滚轮缩放，按位号定位。板厚按 1.6 mm 示意，封装使用近似几何，不能代替 STEP 干涉检查。
+
+**空载分压试算** · 载入独立双电阻分压板后，选择输出网络、输入电压、目标及允许偏差，试算后查看候选再运行改版。MCP 工具 `analyze_voltage_divider` 可先只读求解。例如 `输入 5 V，输出 ADC_TAP 空载需要 1.67 V ±1%，只允许修改一个电阻。` 仅比较标称值，需另查电阻公差、负载和输入误差。已绑定采购料号的器件不自动改值。
+
 ![工作副本与基线对照](docs/assets/studio-review.png)
 
 | 入口 | 操作 |
@@ -90,7 +94,7 @@ flowchart TD
 
 ---
 
-## 四、Web Studio v2.7 双脑工作台、交互式电路顾问与 9 工具 MCP
+## 四、Web Studio v2.7 双脑工作台、交互式电路顾问与 10 工具 MCP
 
 Web Studio v2.7 融合 **`easyeda-viewer` v0.7.15 离线双视口（官方图纸与物理仿真均支持基线/改版后切换对比与 BOM 同步）**、**HiDPI 物理仿真 PCB（支持点击网络高亮铜皮）**、**PCB 细电源线自动加粗与焊盘净距闭环**、**5 工具交互式硬件电路顾问问答 (`ask`)**、**方向 9 AI 深度审图（含核心 IC 直连阻容上下文）** 与 **AI 推导链 / 多轮工具轨迹面板**：
 
@@ -120,7 +124,7 @@ uv run pytest -v
 uv run python eval/run_benchmark.py --providers auto
 ```
 
-### 4.1 套餐用户零 API 挂载：接入 DeepSeek Harness / Claude Code / Antigravity（9 工具 MCP）
+### 4.1 套餐用户零 API 挂载：接入 DeepSeek Harness / Claude Code / Antigravity（10 工具 MCP）
 
 如果你日常用的是 **DeepSeek Harness (DSH)**、Hermes、Claude Code、Codex、Trae、Antigravity 或即将开放的嘉立创官方专用 Agent（不需要单独买 API Key），只需运行：
 
@@ -129,7 +133,7 @@ uv run eco-pilot mcp-config
 ```
 
 将输出的 `mcpServers` JSON（默认注入 `PYTHONUTF8=1` 兼容中文 Windows，也可在 Web Studio 右上角 `⚙` 一键复制）粘贴进宿主即可——**你的 Harness 订阅模型就是大脑，自动调用以下 9 项受物理锁保护的 `.eprj3` 专业工具**：
-- `list_benchmark_cases` · `signoff_eprj3` · `inspect_eprj3_bom_cost` · `compute_eco_impact` · `inspect_net_topology` · `ask_eprj3_question` · `run_safe_eco` · `export_jlcpcb_pack` · `doctor_lceda`
+- `list_benchmark_cases` · `signoff_eprj3` · `inspect_eprj3_bom_cost` · `compute_eco_impact` · `inspect_net_topology` · `analyze_voltage_divider` · `ask_eprj3_question` · `run_safe_eco` · `export_jlcpcb_pack` · `doctor_lceda`
 
 搭配 [`skills/eprj3-eco-pilot/SKILL.md`](skills/eprj3-eco-pilot/SKILL.md) 使用效果更佳。仓库同时配置了 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)，在无桌面客户端的 Ubuntu CI 中自动降级运行全套 `pytest` + RA6E2 真板 `ci-gate` 质量门禁。
 
@@ -204,7 +208,7 @@ eprj3-eco-pilot/
 │   ├── signoff.py                                   # 10 项投产电路排雷 + SMT 基础库降本自愈引擎
 │   ├── pcb_dfm.py                                   # 5 项嘉立创 PCB DFM 体检 + 二维欧氏铜皮边缘净距校验
 │   ├── export_pack.py                               # 嘉立创 SMT BOM/CPL CSV 与内嵌 AI ECO 变更单 HTML 签核报告
-│   ├── mcp_server.py                                # 标准 JSON-RPC 2.0 over stdio MCP Server (9 工具)
+│   ├── mcp_server.py                                # 标准 JSON-RPC 2.0 over stdio MCP Server (10 工具)
 │   ├── llm_client.py                                # 多厂商 + 中转站映射 + Tool-Calling + AI 语义审图
 │   ├── graph.py                                     # 连通子图、物理约束锁与中英文库别 BOM 审计
 │   ├── agents/                                      # 4-Agent 引擎（含三级 LCSC 核验、铜皮加粗闭环与电路顾问问答）

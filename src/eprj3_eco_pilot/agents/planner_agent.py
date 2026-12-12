@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from eprj3_eco_pilot.divider import divider, parse_goal
+
 import json
 import re
 import time
@@ -407,7 +409,36 @@ class EcoPlannerAgent:
         risk_notes: list[str] = []
         validation_errors: list[str] = []
 
-        if not actions:
+        goal = parse_goal(inst)
+        if goal and not actions:
+            try:
+                evidence = divider(project, goal)
+                suggestion = evidence.get("candidate")
+                if suggestion:
+                    des = suggestion["designator"]
+                    if des not in impact.target_designators:
+                        raise ValueError("建议位号不在指定目标中，请核对锚点")
+                    value = suggestion["value"]
+                    actions.append(EcoAction(
+                        action_type="update_sch_attrs", designator=des,
+                        updates={"Name": value, "Value": value},
+                        rationale=f"空载标称输出 {evidence['output_v']:.4f} V → {suggestion['output_v']:.4f} V",
+                    ))
+                return EcoPlan(
+                    provider_id="deterministic", model="rule-engine-v1",
+                    target_designators=impact.target_designators, hops=impact.hops, actions=actions,
+                    summary=actions[0].rationale if actions else "标称空载输出已满足目标，无需修改",
+                    reasoning_summary=f"{evidence['upper']} 与 {evidence['lower']} 构成分压支路。"
+                                      "按输出误差、静态电流依次筛选单阻 E24 候选。",
+                    risk_notes=[evidence["assumption"]],
+                    tool_calls_trace=[{"tool": "analyze_voltage_divider", "arguments": {"instruction": inst},
+                                       "result_preview": str(evidence)}],
+                )
+            except ValueError as exc:
+                validation_errors.append(str(exc))
+        elif "空载" in inst and "输出" in inst and "只允许修改一个电阻" in inst and not actions:
+            validation_errors.append("缺少明确的分压目标，请指定输入电压、输出网名、目标电压及允许偏差")
+        elif not actions:
             # 1) 审计/只读模式（如 4 层板 294 器件全板审查）
             is_audit_only = any(kw in inst_lower for kw in ("审计", "audit", "只读", "评估", "盘点", "不修改"))
             # 2) 危险移动/板框修改指令检测（用于演示边界拦截与安全回滚）

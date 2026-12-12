@@ -1268,8 +1268,8 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
                 rule_id="SIGNOFF-10",
                 severity="MEDIUM",
                 category="嘉立创 SMT 成本",
-                title="高用量扩展库器件成本提醒（无损阻容已全用基础库）",
-                detail=f"全部通用阻容均已采用基础库，但存在高用量非标扩展库：{', '.join(unreplaceable_ext)}，量产前可评估替代以消减扩展换料费。",
+                title="高用量扩展库器件成本提醒",
+                detail=f"存在高用量非标扩展库：{', '.join(unreplaceable_ext)}，量产前可评估替代以消减扩展换料费。",
             )
         )
     else:
@@ -1278,8 +1278,9 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
                 rule_id="SIGNOFF-10",
                 severity="PASS",
                 category="嘉立创 SMT 成本",
-                title="通用阻容已 100% 命中嘉立创 Basic 基础库",
-                detail=f"零可节省阻容扩展费浪费，当前基础库器件 {bom.basic_part_refs}/{bom.total_parts} 颗。",
+                title="当前目录未找到可确认的无损平替",
+                detail=(f"识别为基础库 {bom.basic_part_refs}/{bom.total_parts} 颗，"
+                        f"未关联采购料号 {bom.unlinked_part_refs} 颗。未关联器件的换料成本待核实。"),
             )
         )
 
