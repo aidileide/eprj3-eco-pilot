@@ -31,7 +31,7 @@ _SUPPORTED_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", MCP_PROTOCOL_VE
 _STATELESS_VERSION = "2026-07-28"
 _DISCOVERY_VERSIONS = [_STATELESS_VERSION, *reversed(_SUPPORTED_VERSIONS)]
 _META_KEY = "io.modelcontextprotocol/"
-_READ_ONLY_PLANNERS = {"discover_dividers", "plan_adc_sampling", "plan_divider_dc", "analyze_voltage_divider"}
+_READ_ONLY_PLANNERS = {"inspect_net_topology", "discover_dividers", "plan_adc_sampling", "plan_divider_dc", "analyze_voltage_divider"}
 SERVER_INFO = {"name": "eprj3-eco-pilot", "version": "2.7.0"}
 
 
@@ -193,7 +193,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "inspect_net_topology",
-        "description": "按位号或网络名深挖 .eprj3 引脚级焊盘网表与器件封装参数，供大模型做跨器件语义/电源树/接口安全 Margin 推理。",
+        "description": "按网络查相连器件，或按位号查相连网络。可将 discover_dividers 的 inspect_nets 传入 nets。同时指定时各自筛选。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -462,46 +462,48 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 
         by_net: dict[str, list[str]] = {}
         by_des: dict[str, list[dict[str, str]]] = {}
+        connected_refs, connected_nets = set(), set()
+        unnamed: dict[str, int] = {}
         for pn in proj.pad_nets:
             des = (pn.designator or "").strip()
             net = (pn.net_name or "").strip()
-            if not des or not net:
+            if not net:
                 continue
-            by_net.setdefault(net, []).append(f"{des}.{pn.pad_num}")
-            by_des.setdefault(des, []).append({"pad": pn.pad_num, "net": net})
+            if not des:
+                unnamed[net] = unnamed.get(net, 0) + 1
+            else:
+                by_des.setdefault(des, []).append({"pad": pn.pad_num, "net": net})
+                if net.upper() in filter_nets:
+                    connected_refs.add(des)
+                if des.upper() in filter_des:
+                    connected_nets.add(net)
+            by_net.setdefault(net, []).append(f"{des or '?'}.{pn.pad_num}")
 
+        # 单侧查询须先取关联集合再分页。空命中不能回退到全板前 40 项。
+        def relevant(key, explicit, other, connected):
+            if explicit:
+                return key.upper() in explicit
+            return not other or key in connected
+
+        refs = [d for d in sorted(sch_map) if relevant(d, filter_des, filter_nets, connected_refs)]
+        nets = [n for n in sorted(by_net) if relevant(n, filter_nets, filter_des, connected_nets)]
         selected_comps = []
-        for des, comp in sorted(sch_map.items()):
-            if filter_des and des.upper() not in filter_des:
-                continue
-            if not filter_des and len(selected_comps) >= 40:
-                break
-            selected_comps.append(
-                {
-                    "designator": des,
-                    "value": comp.value,
-                    "manufacturer_part": comp.manufacturer_part,
-                    "footprint": comp.footprint_name,
-                    "lcsc_part": comp.lcsc_part,
-                    "jlcpcb_part_class": comp.jlcpcb_part_class,
-                    "pads": by_des.get(des, []),
-                }
-            )
-
-        selected_nets = {}
-        for net_name, pins in sorted(by_net.items()):
-            if filter_nets and net_name.upper() not in filter_nets:
-                continue
-            if not filter_nets and len(selected_nets) >= 40:
-                break
-            selected_nets[net_name] = pins
-
-        return {
-            "project_name": proj.name,
-            "total_nets": len(by_net),
-            "components": selected_comps,
-            "nets": selected_nets,
-        }
+        for des in (refs if filter_des else refs[:40]):
+            comp = sch_map[des]
+            pads = by_des.get(des, [])
+            if filter_nets and not filter_des:
+                pads = [pad for pad in pads if pad["net"].upper() in filter_nets]
+            selected_comps.append(dict(designator=des, value=comp.value,
+                                       manufacturer_part=comp.manufacturer_part,
+                                       footprint=comp.footprint_name, lcsc_part=comp.lcsc_part,
+                                       jlcpcb_part_class=comp.jlcpcb_part_class, pads=pads))
+        selected_nets = {n: by_net[n] for n in (nets if filter_nets else nets[:40])}
+        return dict(project_name=proj.name, total_nets=len(by_net),
+                    components=selected_comps, nets=selected_nets,
+                    omitted_components=len(refs) - len(selected_comps),
+                    omitted_nets=len(nets) - len(selected_nets),
+                    unnamed_pads={n: unnamed[n] for n in selected_nets if n in unnamed},
+                    missing_schematic_refs=sorted(connected_refs - sch_map.keys()) if not filter_des else [])
 
     if name == "list_benchmark_cases":
         cases = discover_cases()

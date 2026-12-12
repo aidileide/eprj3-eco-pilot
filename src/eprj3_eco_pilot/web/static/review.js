@@ -219,6 +219,35 @@ function clearDivider() {
     reviewEl(id).onclick = null;
   }
 }
+function showTapTrace(host, trace) {
+  const panel = document.createElement("section");
+  panel.className = "tap-trace";
+  function group(entry, title) {
+    const head = document.createElement("strong");
+    head.textContent = title + " · " + entry.net + " · " + entry.total + " 个焊盘";
+    panel.append(head);
+    const pins = document.createElement("div");
+    for (const pin of entry.pins) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "ref" + (pin.leg ? " leg" : "");
+      b.textContent = (pin.ref || "无位号") + "." + (pin.pad || "?");
+      b.disabled = !pin.ref;
+      if (pin.ref) {
+        b.title = "在电路板上定位 " + pin.ref;
+        b.onclick = () => locate(pin.ref);
+      }
+      pins.append(b);
+    }
+    if (entry.omitted) pins.append("另有 " + entry.omitted + " 个焊盘未展开");
+    panel.append(pins);
+  }
+  group(trace.direct, "直接相连");
+  for (const n of trace.adjacent) group(n, "经 " + n.via.join("、") + " 相邻");
+  panel.append("点击位号定位器件。相邻网络不代表信号方向。");
+  host.append(panel);
+}
+
 function resetDivider(ov) {
   clearDivider();
   const selector = reviewEl("tap-net"), lab = reviewEl("divider-lab");
@@ -273,6 +302,7 @@ function resetDivider(ov) {
       reason.textContent = blocked ? "暂停试算。" + row.reasons.join("。") :
         three ? "两臂并联接地，请指定固定负载。" : "仅发现分压结构，请确认外接负载。";
       evidence.append(reason);
+      if (blocked && row.trace) showTapTrace(evidence, row.trace);
     }
     syncDCFields();
   }

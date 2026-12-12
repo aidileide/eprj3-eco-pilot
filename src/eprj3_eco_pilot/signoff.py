@@ -646,6 +646,21 @@ def _is_capacitor_comp(comp: SchComponent) -> bool:
     return des.startswith("C") and not _C_EXCLUDED_PREFIX_RE.match(des)
 
 
+def _is_crystal_candidate(comp: SchComponent) -> bool:
+    """优先看器件标注，保留常用位号及带板区前缀的频率器件。"""
+    ref = (comp.designator or "").strip().upper()
+    if comp.not_fitted or not ref.startswith("Y"):
+        return False
+    label = " ".join(x for x in (comp.value, comp.name, comp.description) if x)
+    if re.search(r"有源晶振|有源振荡|\b(?:TCXO|VCXO|OCXO|MEMS|SPXO)\b", label, re.I):
+        return False
+    if re.search(r"\d\s*[kmg]?hz\b|\b(?:crystal|xtal)\b|无源晶振|石英晶体", label, re.I):
+        return True
+    if re.search(r"Ω|ohm|电阻|电容", label, re.I) or parse_capacitance_farads(comp.value) is not None:
+        return False
+    return bool(re.fullmatch(r"Y[0-9]+", ref))
+
+
 def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
     """运行 10 项投产前电气逻辑排雷与嘉立创 SMT 基础库省钱审计。"""
     sch_real = [c for c in project.sch_components if not c.is_power_or_port and c.designator]
@@ -1075,53 +1090,48 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
     # =========================================================================
     # SIGNOFF-08: 无源晶振对称负载电容校验（要求两条不同非地引脚各自挂载对称电容）
     # =========================================================================
-    crystals = [c for c in sch_unique if (c.designator or "").upper().startswith("Y")]
+    crystals = [c for c in sch_unique if _is_crystal_candidate(c)]
     if crystals and has_pad_topology:
-        xtal_ok_caps: list[str] = []
+        xtal_ok_caps: set[str] = set()
         xtal_issues: list[str] = []
+        evidence = []
         for y in crystals:
             ydes = y.designator or ""
-            ynets = [n for n in sorted(des_to_nets.get(ydes, set())) if not _is_gnd_net(n)]
-            pin_cap_vals: list[float] = []
+            ynets = sorted(n for n in des_to_nets.get(ydes, set()) if not _is_gnd_net(n))
+            pin_cap_vals = []
+            side_notes = []
             for yn in ynets:
-                caps_on = [
-                    d for d in net_to_des.get(yn, set())
-                    if d in sch_by_des and _is_capacitor_comp(sch_by_des[d])
-                ]
-                pin_vals: list[float] = []
-                for cd in caps_on:
-                    cf = parse_capacitance_farads(sch_by_des[cd].value)
+                pin_vals = []
+                for cd in sorted(net_to_des.get(yn, set())):
+                    cap = sch_by_des.get(cd)
+                    if not cap or cap.not_fitted or not _is_capacitor_comp(cap):
+                        continue
+                    # 跨接两条信号线的单颗电容不能被当成两侧各有一颗对地电容。
+                    other = des_to_nets[cd] - {yn}
+                    if len(other) != 1 or not _is_gnd_net(next(iter(other))):
+                        continue
+                    cf = parse_capacitance_farads(cap.value)
                     if cf is not None and 5e-12 <= cf <= 47e-12:
                         pin_vals.append(cf)
-                        xtal_ok_caps.append(cd)
+                        xtal_ok_caps.add(cd)
+                pf = sum(pin_vals) * 1e12
+                side_notes.append(f"{yn} {pf:g} pF" if pin_vals else f"{yn} 未确认")
                 if pin_vals:
-                    pin_cap_vals.append(sum(pin_vals))
-            # 必须至少两条独立晶振引脚网络各自挂接负载电容且两侧容值对称
-            if len(pin_cap_vals) < 2 or abs(max(pin_cap_vals) - min(pin_cap_vals)) > 1e-12:
+                    pin_cap_vals.append(pf)
+            evidence.append(ydes + "（" + ("、".join(side_notes) or "缺少焊盘网络") + "）")
+            if len(ynets) != 2 or len(pin_cap_vals) != 2 or abs(pin_cap_vals[0] - pin_cap_vals[1]) > 1 + 1e-9:
                 xtal_issues.append(ydes)
-        if xtal_issues:
-            findings.append(
-                SignoffFinding(
-                    rule_id="SIGNOFF-08",
-                    severity="MEDIUM",
-                    category="时钟稳定性",
-                    title="晶振起振负载电容缺失或不对称",
-                    designators=xtal_issues,
-                    detail=f"晶振 {', '.join(xtal_issues)} 两侧引脚未检出对称 5pF–47pF 负载电容，可能引发不起振或频偏。",
-                    suggestion="使用对称 20pF 基础库电容（0402→C1554）并紧贴晶振与芯片两脚摆放。",
-                )
+        findings.append(
+            SignoffFinding(
+                rule_id="SIGNOFF-08",
+                severity="MEDIUM" if xtal_issues else "PASS",
+                category="时钟稳定性",
+                title="晶振对地负载电容需复核" if xtal_issues else "晶振两侧对地电容标称值对称",
+                designators=xtal_issues or sorted(xtal_ok_caps),
+                detail="。".join(evidence) + "。仅统计单颗 5–47 pF 且未标为不装的对地电容，两侧总值相差超过 1 pF 时提示复核。",
+                suggestion="请按晶体和控制器手册核对负载电容、内部电容及布线寄生。此项无法验证实际起振。",
             )
-        else:
-            findings.append(
-                SignoffFinding(
-                    rule_id="SIGNOFF-08",
-                    severity="PASS",
-                    category="时钟稳定性",
-                    title="晶振对称负载电容匹配合规",
-                    designators=sorted(set(xtal_ok_caps)),
-                    detail=f"晶振匹配电容 {', '.join(sorted(set(xtal_ok_caps)))} 容值对称，符合起振要求。",
-                )
-            )
+        )
 
     # =========================================================================
     # SIGNOFF-09: 单引脚悬空网络与未关联立创料号排查（多 Part 去重 + 纯原理图支持未绑料号检出）

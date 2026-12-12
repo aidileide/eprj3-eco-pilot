@@ -120,3 +120,27 @@ MCP 工具 plan_adc_sampling 和工作台 POST /api/project/divider/adc 接受�
 uv run python scripts/verify_adc_sampling.py --out runs/adc --ngspice ngspice
 uv run python scripts/check_live_loadtap.py --out runs/live-loadtap
 ~~~
+
+## 公开主板的引脚复核
+
+取 [easyeda-viewer 的固定版本](https://github.com/easyeda/easyeda-viewer/tree/6afb7258e8e46bd636240e8113a48a883f9488f8/samples) 下的两个样例文件夹，分别放在仓库根目录的 runs/review-samples/H610-eprj3 和 runs/review-samples/X86-PC-eprj3。保留 .eprj3、pcb 和 sch 目录结构。程序不会自动下载这些样例。首次打开需解析上千个器件，等左上角显示工程名后再操作。
+
+打开 [H610 的 FAN1_TACH](http://127.0.0.1:8766/?sample=h610&net=FAN1_TACH#3d) 或 [X86 的 FAN1_TACH](http://127.0.0.1:8766/?sample=x86&net=FAN1_TACH#3d)。在窄屏点「检查与改版」。两板均可看到 SU3.1、R789.1 和 R790.2。点 SU3.1 定位 SU3 器件。经 R790 另一端，H610 可看到 CPUFAN1.3，X86 可看到 CPU_FAN.3。两者均保留人工复核，不能据此断定信号方向或设备工作状态。
+
+### Agent 如何跟进待复核网络
+
+1. 调用 discover_dividers，传入 project_dir。对于 review 项，trace.direct 保存同一网络的焊盘，trace.adjacent 保存跨过一颗电阻后的相邻网络。已识别的电源和地不继续展开。每组预览最多 12 条，omitted 标明其余数量。
+2. 取该项的 next_tool 和 inspect_nets，将后者作为 nets 传给 inspect_net_topology，并传入相同 project_dir。只给网络名时返回相连器件及命中焊盘，只给位号时返回其相连网络。两者同时给出时分别筛选。未命中时返回空集合。
+3. 按网络查找时，nets 中保留该网络的完整焊盘列表。器件资料预览最多 40 项，查更多资料可显式传 designators。omitted_components、omitted_nets 记录截断数量。unnamed_pads 和 missing_schematic_refs 提醒位号或原理图资料缺失。出现未建模负载时保留人工复核。
+
+~~~powershell
+uv run python scripts/verify_public_topology.py runs/review-samples
+~~~
+
+脚本先核对 PCB 文件的 SHA-256，再通过本地 MCP 消息调用发现及追查工具，核验两板共 12 个指定网络的 41 条焊盘记录，包括相同位号在不同板上焊盘编号相反的情形。对照值来自该版本原始 PAD_NET 与 Designator 记录。两板有大量相似电路，此测试不能用于估计其他工程上的准确率。
+
+### 晶振检查的适用范围
+
+SIGNOFF-08 先查看频率或晶体标注，同时兼容常见的 Y 加数字位号。公开样例中的 YR128 为 22 Ω 电阻，X86 板的 YY1 标注为 32.768 kHz。检查按焊盘网络寻找每侧对地电容，不把跨接两侧的电容重复计数，不计标记为不装的器件。
+
+单颗 5–47 pF、两侧总值相差不超过 1 pF 是本工具的初筛条件。PASS 仅表示符合该条件。请结合器件手册核对负载与寄生参数，可参考 [ST AN2867 的负载电容说明](https://www.st.com/resource/en/application_note/cd00221665-oscillator-design-guide-for-stm8afals-stm32-mcus-and-mpus-stmicroelectronics.pdf#page=12)。无法仅凭对称性确认实际起振。

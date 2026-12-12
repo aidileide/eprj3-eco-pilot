@@ -167,6 +167,10 @@
 #tap-answer button {float:right;font-size:12px}
 #tap-evidence {font-size:12px;line-height:1.6;overflow-wrap:anywhere;color:#385b55;margin-top:5px}
 #tap-evidence .ref {font-size:11px;max-width:100%;white-space:normal;margin:4px 5px 4px 0}
+#tap-evidence .tap-trace {margin-top:8px;border-top:1px solid #c8dcd5;padding:3px 0 5px}
+#tap-evidence .tap-trace strong {display:block;margin-top:6px;color:#213f38}
+#tap-evidence .tap-trace .leg {color:#48655e;background:#fff;border-color:#cbdad6}
+#tap-evidence .tap-trace button {overflow-wrap:anywhere}
 #tap-evidence .tap-warning {color:#914417}
 #divider-form.tap-blocked > :not(:first-child) {display:none}
 #divider-form.tap-blocked > :first-child {grid-column:1/-1}

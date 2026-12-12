@@ -6,7 +6,35 @@ from collections import Counter, defaultdict
 
 from .divider import SUPPLY_NET, _check_leg_records, _divider_ohms
 from .divider_dc import board_tolerances
-from .models import ProjectModel
+from .models import PadNetRef, ProjectModel
+
+
+def _pin_group(net: str, pads: list[PadNetRef], legs: set[str]) -> dict:
+    """输出确切焊盘号。高扇出网络仅预览，完整清单交给 inspect_net_topology。"""
+    def order(p):
+        return (p.designator in legs, p.designator or "", p.pad_num, p.component_id)
+
+    items = sorted(pads, key=order)
+    return dict(net=net, total=len(items), omitted=max(0, len(items) - 12),
+                pins=[dict(ref=p.designator, pad=p.pad_num, leg=p.designator in legs)
+                      for p in items[:12]])
+
+
+def _trace(tap, branches, nets):
+    """沿每条电阻臂再看一个相邻网络，不跨越电源或地，也不推断信号方向。"""
+    refs = set(branches)
+    adjacent = []
+    visited = {tap}
+    for far in branches.values():
+        if len(far) != 1 or not far[0]:
+            continue
+        net = far[0]
+        if net in visited or net.upper() == "GND" or SUPPLY_NET.fullmatch(net):
+            continue
+        visited.add(net)
+        adjacent.append(dict(via=[d for d, endpoints in branches.items() if endpoints == far],
+                             **_pin_group(net, nets[net], refs)))
+    return dict(direct=_pin_group(tap, nets[tap], refs), adjacent=adjacent)
 
 
 def discover_dividers(project: ProjectModel) -> dict:
@@ -15,7 +43,7 @@ def discover_dividers(project: ProjectModel) -> dict:
     for pad in project.pad_nets:
         pins[pad.designator].append(pad)
         if pad.net_name:
-            nets[pad.net_name].append(pad.designator or "")
+            nets[pad.net_name].append(pad)
     for part in project.sch_components:
         if not part.is_power_or_port:
             sch[part.designator].append(part)
@@ -23,7 +51,8 @@ def discover_dividers(project: ProjectModel) -> dict:
         pcb[part.designator].append(part)
 
     rows = []
-    for tap, attached in nets.items():
+    for tap, tap_pads in nets.items():
+        attached = {p.designator or "" for p in tap_pads}
         if tap.upper() == "GND" or SUPPLY_NET.fullmatch(tap):
             continue
         refs = {d for d in attached if re.fullmatch(r"R\d+", d, re.I)}
@@ -33,7 +62,7 @@ def discover_dividers(project: ProjectModel) -> dict:
         grounds = [d for d, far in branches.items() if far == ["GND"]]
         if not grounds:
             continue
-        extra = sorted(d for d in set(attached) - refs if not re.fullmatch(r"(?:J|TP|CN)\d+", d, re.I))
+        extra = sorted(d for d in attached - refs if not re.fullmatch(r"(?:J|TP|CN)\d+", d, re.I))
         rails = [d for d, far in branches.items() if len(far) == 1 and SUPPLY_NET.fullmatch(far[0] or "")]
         reasons = []
         if extra:
@@ -69,7 +98,9 @@ def discover_dividers(project: ProjectModel) -> dict:
         if unchecked:
             reasons.append("未逐脚确认：" + "、".join(unchecked))
         status = "review" if reasons else "choose_load" if len(grounds) == 2 else "candidate"
-        rows.append(dict(tap=tap, status=status, branches=branches, ohms=ohms,
+        trace = _trace(tap, branches, nets) if reasons else None
+        inspect_nets = [tap, *(x["net"] for x in trace["adjacent"])] if trace else []
+        rows.append(dict(trace=trace, inspect_nets=inspect_nets, tap=tap, status=status, branches=branches, ohms=ohms,
                          load_choices=grounds if status == "choose_load" else [],
                          reasons=list(dict.fromkeys(reasons)),
                          next_tool="inspect_net_topology" if reasons else "plan_divider_dc"))

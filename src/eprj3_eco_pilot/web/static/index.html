@@ -1274,6 +1274,7 @@ function currentDfm() {
 }
 
 function beginProjectSwitch() {
+  document.getElementById("sample-net-notice")?.remove();
   S.projectEpoch += 1;
   if (S.autoSwitchedForLlm) {
     S.autoSwitchedForLlm = false;
@@ -2612,6 +2613,7 @@ async function loadLocalProject(rawDir) {
       info.critical_count > 0 || info.potential_savings_rmb > 0 ? "检查并修复" : "运行全板体检审计",
       epoch
     );
+    return epoch === S.projectEpoch;
   } catch (err) {
     errEl.textContent = err.message;
     errEl.style.display = "block";
@@ -2654,8 +2656,33 @@ async function bootstrap() {
           }).join("")
       : "暂无评测记录";
 
-    // 仅接受随源码提供的验证板，不将 URL 参数当成本机路径。
-    const sample = new URLSearchParams(location.search).get("sample");
+    // 仅允许固定的样例目录，URL 不接收本机路径。公开样例需另行放入 runs。
+    const query = new URLSearchParams(location.search);
+    const sample = query.get("sample");
+    if (sample === "h610" || sample === "x86") {
+      const folder = sample === "h610" ? "H610-eprj3" : "X86-PC-eprj3";
+      const path = "runs/review-samples/" + folder;
+      document.getElementById("picker-name").textContent = "正在读取 " + folder + "…";
+      const before = S.projectEpoch;
+      if (await loadLocalProject(path)) {
+        const select = document.getElementById("tap-net");
+        const requested = query.get("net");
+        if (requested && [...select.options].some(opt => opt.value === requested)) {
+          select.value = requested;
+          select.dispatchEvent(new Event("change"));
+          document.getElementById("divider-lab").open = true;
+        } else if (requested) {
+          const notice = document.createElement("p");
+          notice.textContent = "未找到该分压候选，请核对网络名和样例版本。";
+          notice.id = "sample-net-notice";
+          document.getElementById("pane-issues").prepend(notice);
+        }
+      } else if (before === S.projectEpoch) {
+        document.getElementById("picker-name").textContent = "公开样例未加载";
+        document.getElementById("board-picker").classList.add("open");
+      }
+      return;
+    }
     if (sample === "loadtap" || sample === "loadtap-verified") {
       await loadLocalProject(sample === "loadtap" ? "eval/LoadTap-checked" : "eval/LoadTap-verified");
       if (S.customProjectDir && new URLSearchParams(location.search).get("check") === "adc")
