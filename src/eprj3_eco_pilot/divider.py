@@ -24,7 +24,9 @@ class Goal:
     percent: float
 
     def matches(self, voltage: float) -> bool:
-        return math.isclose(voltage, self.target, rel_tol=0, abs_tol=self.target * self.percent / 100)
+        # 包含上下界，容许并联等效和除法产生的末位舍入。
+        limit = self.target * (self.percent / 100)
+        return math.isfinite(voltage) and abs(voltage - self.target) <= limit + 4 * math.ulp(self.target)
 
 
 def parse_goal(text: str) -> Goal | None:
@@ -62,10 +64,103 @@ def tolerance_window(goal: Goal, upper: float, lower: float,
                 meets_target=goal.matches(low) and goal.matches(high))
 
 
+# 通用签核解析器会从描述中提取首个阻值。自动改版需要整个字段含义唯一。
+_RESISTOR_SPEC = re.compile(
+    r"(?P<nominal>(?:[Rr][0-9]+|[0-9]+[RrKkmM][0-9]+)Ω?"
+    r"|[0-9]+(?:\.[0-9]+)?(?:\s*(?:m[ΩRr]|[KkM]Ω?|[ΩRr]))?)"
+    r"(?:\s+(?:±?[0-9]+(?:\.[0-9]+)?%|[0-9]+(?:\.[0-9]+)?(?:[Vv]|m?[Ww]|ppm)|[0-9]+/[0-9]+[Ww]"
+    r"|01005|0201|0402|0603|0805|1206|1210|1812|2010|2512))*"
+)
+_NOT_FITTED = re.compile(
+    r"(?<![A-Za-z])(?:DNP|DNI|DNF|NC|N/C|not\s+(?:fitted|populated|installed)|do\s+not\s+populate)(?![A-Za-z])"
+    r"|不装|不贴|不焊|未装|未贴|未焊|空焊", re.I,
+)
+
+
+def _match_spec(text: str):
+    text = text.replace("Ω", "Ω").replace("％", "%").replace("±", " ±")
+    text = re.sub(r"\s*(?:Ω|(?i:ohms?))", "Ω", text)
+    return _RESISTOR_SPEC.fullmatch(text.strip())
+
+
+def _check_leg_records(project, tap, parts):
+    """补查独立属性和显式网络冲突。不能替代 EDA 双向网表校验。"""
+    for part in parts:
+        pads = [p for p in project.pad_nets if p.designator == part.designator]
+        if all(hasattr(p, "component_id") for p in pads):
+            if (any(not p.component_id or not p.pad_num or not p.pad_elem_id for p in pads)
+                    or len({p.component_id for p in pads}) != 1
+                    or len({p.pad_num for p in pads}) != 2
+                    or len({p.pad_elem_id for p in pads}) != 2):
+                raise ValueError(f"{part.designator} 焊盘记录冲突，无法确认两端连接")
+        if getattr(part, 'not_fitted', False):
+            raise ValueError(f"{part.designator} 存在未装配标记")
+        if not getattr(project, 'sch_files', None):
+            continue
+        if tap not in project.schematic_nets or tap in project.conflicting_nets:
+            raise ValueError(f"原理图未找到明确的 {tap} 输出标签或存在共端点冲突")
+        pcb = [c for c in project.pcb_components if c.designator == part.designator]
+        if len(pcb) != 1 or pcb[0].record_id != pads[0].component_id:
+            raise ValueError(f"{part.designator} PCB 位号或焊盘归属不明确")
+        if part.pin_labels and any(
+            p.pad_num in part.pin_labels and part.pin_labels[p.pad_num] != p.net_name for p in pads
+        ):
+            raise ValueError(f"{part.designator} 引脚网名与 PCB 焊盘网络不一致，请复核原理图")
+        if part.unique_id and pcb[0].unique_id and pcb[0].unique_id != part.unique_id:
+            raise ValueError(f"{part.designator} 原理图与 PCB 的 Unique ID 不一致")
+
+
+def _with_ratings(part, value):
+    """改阻值时保留原规格。两处标注不一致时交给人工核对。"""
+    suffixes = set()
+    for text in (part.value, getattr(part, "name", None)):
+        if not text:
+            continue
+        match = _match_spec(text)
+        if match:
+            suffix = match.string[match.end("nominal"):].strip()
+            if suffix:
+                suffixes.add(suffix)
+    if len(suffixes) > 1:
+        raise ValueError(f"{part.designator} 的额定参数标注不一致，请人工核对")
+    return value + (" " + suffixes.pop() if suffixes else "")
+
+
+def _tolerance(part, fallback):
+    suffix = _with_ratings(part, "")
+    values = re.findall(r"(\d+(?:\.\d+)?)%", suffix)
+    if len(values) > 1 or (values and not 0 <= float(values[0]) < 100):
+        raise ValueError(f"{part.designator} 公差不明确")
+    return float(values[0]) if values else fallback
+
+
+def _divider_ohms(designator: str, value: str | None, name: str | None) -> float:
+    def nominal(text: str) -> float | None:
+        match = _match_spec(text)
+        return parse_resistance_ohms(match["nominal"]) if match else None
+
+    if len(value or "") > 128 or len(name or "") > 128:
+        raise ValueError(f"{designator} 规格过长，请人工核对")
+    label = (name or "").strip()
+    ohms = nominal(value or "")
+    if not ohms or not math.isfinite(ohms) or _NOT_FITTED.search(label):
+        raise ValueError(f"{designator} 阻值无效、含义不明或标注不装，请核实分压支路")
+    # Name 也可能是 RES 等通用名称。若它表达阻值，则必须与 Value 一致。
+    if label and label != value:
+        named = nominal(label)
+        if named is None and not re.search(r"[0-9]", label):
+            return ohms
+        if named is None or not math.isclose(named, ohms, rel_tol=1e-12):
+            raise ValueError(f"{designator} 的 Name 与 Value 阻值冲突或不明确，请人工核实")
+    return ohms
+
+
 def divider(project: ProjectModel, goal: Goal, *, solve: bool = True) -> dict:
     """从 PCB 焊盘网络和原理图阻值推导。拒绝未知负载、并联支路和歧义供电。"""
     if not (math.isfinite(goal.vin) and 0 < goal.target < goal.vin and 0 < goal.percent < 100):
         raise ValueError("要求 0 < 目标电压 < 输入电压，允许偏差在 0% 与 100% 之间")
+    if goal.tap.upper() == 'GND' or not goal.tap.strip():
+        raise ValueError("接地网络不能作为分压输出")
     pads: dict[str, list[str]] = {}
     for p in project.pad_nets:
         if p.designator:
@@ -91,20 +186,22 @@ def divider(project: ProjectModel, goal: Goal, *, solve: bool = True) -> dict:
         else:
             raise ValueError(f"无法确认 {far} 是输入电源或 GND")
         parts = [c for c in project.sch_components if c.designator == d and not c.is_power_or_port]
-        ohms = parse_resistance_ohms(parts[0].value) if len(parts) == 1 else None
-        if role in legs or not ohms or not math.isfinite(ohms) or ohms < 0:
-            raise ValueError("分压支路重复、阻值无效或位号不唯一")
+        if role in legs or len(parts) != 1:
+            raise ValueError(f"{d} 分压支路重复或位号不唯一")
+        ohms = _divider_ohms(d, parts[0].value, getattr(parts[0], "name", None))
         legs[role] = (parts[0], ohms, far)
     if len(legs) != 2:
         raise ValueError("仅支持上拉至输入、下拉至 GND 的独立双电阻分压")
     upper, a, source = legs["high"]
     lower, b, ground = legs["low"]
+    _check_leg_records(project, goal.tap, (upper, lower))
+    ta, tb = _tolerance(upper, 1), _tolerance(lower, 1)
     voltage = goal.vin * (b / (a + b))
     result = dict(input_net=source, output_net=goal.tap, ground=ground,
                   upper=upper.designator, lower=lower.designator, upper_ohm=a, lower_ohm=b,
                   output_v=voltage, meets_target=goal.matches(voltage),
-                  tolerance_example=tolerance_window(goal, a, b),
-                  assumption="仅按理想空载标称值判定。公差为假设，未计入输入误差、负载与功率。")
+                  tolerance_example=tolerance_window(goal, a, b, ta, tb),
+                  assumption="仅按理想空载标称值判定。公差取元件标注，缺失按 ±1% 假设，未计入输入误差、负载与功率。")
     if not solve or result["meets_target"]:
         return result
     candidates = []
@@ -120,6 +217,7 @@ def divider(project: ProjectModel, goal: Goal, *, solve: bool = True) -> dict:
     _, _, des, resistance, v = min(candidates)
     value = f"{resistance / 1000:g}k" if resistance >= 1000 else f"{resistance}R"
     x, y = (resistance, b) if des == upper.designator else (a, resistance)
+    value = _with_ratings(upper if des == upper.designator else lower, value)
     result["candidate"] = dict(designator=des, value=value, output_v=v,
-                               tolerance_example=tolerance_window(goal, x, y))
+                               tolerance_example=tolerance_window(goal, x, y, ta, tb))
     return result

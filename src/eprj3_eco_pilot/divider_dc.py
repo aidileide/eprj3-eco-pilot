@@ -1,0 +1,139 @@
+"""分压网络的只读直流规划。仅导出固定拓扑的数值网表，不执行用户提供的脚本。"""
+from __future__ import annotations
+
+import math
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .divider import Goal, _E24, _check_leg_records, _divider_ohms, _tolerance, divider
+from .models import ProjectModel, SchComponent
+
+
+class DCRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    tap: str = Field(min_length=1, max_length=128)
+    vin: float = Field(gt=0, le=1e6)
+    target: float = Field(gt=0, le=1e6)
+    percent: float = Field(gt=0, lt=100, description="目标允许偏差，百分数")
+    load_ref: str | None = Field(None, pattern=r"^[Rr][0-9]+$", description="板上输出对地的固定负载位号")
+    load_ohm: float | None = Field(None, ge=1e-6, le=1e12, description="外接固定对地电阻，与板上负载二选一")
+    resistor_pct: float = Field(1, ge=0, lt=100, description="未标注公差的板上电阻所用假定公差，百分数")
+    vin_pct: float = Field(0, ge=0, lt=100, description="输入电压偏差，百分数")
+
+
+def _network(project: ProjectModel, req: DCRequest, goal: Goal):
+    ref, load = req.load_ref, req.load_ohm
+    if req.tap.casefold() == "gnd" or not req.tap.strip():
+        raise ValueError("请选择非地线的输出网络")
+    if ref is not None:
+        if load is not None:
+            raise ValueError("板载与外接负载只选一种")
+        nets = [p.net_name for p in project.pad_nets if p.designator == ref]
+        parts = [p for p in project.sch_components if p.designator == ref and not p.is_power_or_port]
+        if len(parts) != 1 or len(nets) != 2 or set(nets) != {req.tap, 'GND'}:
+            raise ValueError("指定负载必须是输出与 GND 之间唯一可识别的双焊盘电阻")
+        _check_leg_records(project, req.tap, parts)
+        load = _divider_ohms(ref, parts[0].value, parts[0].name)
+        # 只从临时视图剔除指定支路，剩余拓扑仍需满足双电阻规则。
+        project = project.model_copy(update={'pad_nets': [p for p in project.pad_nets if p.designator != ref]})
+    info = divider(project, goal, solve=False)
+    for value in (info['upper_ohm'], info['lower_ohm'], load):
+        if value is not None and not 1e-6 <= value <= 1e12:
+            raise ValueError("阻值超出直流试算范围")
+    expected = {info["upper"]: info["upper_ohm"], info["lower"]: info["lower_ohm"]}
+    if ref:
+        if info["ground"] != "GND":
+            raise ValueError("下臂与固定负载的地线名称不一致")
+        expected[ref] = load
+    tolerances = {p.designator: _tolerance(p, None) for p in project.sch_components
+                  if p.designator in expected and not p.is_power_or_port}
+    for part in project.pcb_components:
+        if part.designator not in expected:
+            continue
+        value, name = part.pcb_value, part.pcb_name
+        if name == "={Value}":
+            name = None
+        if not value and not name:
+            continue
+        pcb_ohm = _divider_ohms(part.designator, value or name, name)
+        if not math.isclose(pcb_ohm, expected[part.designator], rel_tol=1e-12):
+            raise ValueError(f"{part.designator} 原理图与 PCB 阻值不一致，请先在嘉立创同步变更")
+        spec = SchComponent(record_id=part.record_id, designator=part.designator, value=value, name=name)
+        pcb_pct = _tolerance(spec, None)
+        if pcb_pct is not None:
+            if tolerances[part.designator] not in (None, pcb_pct):
+                raise ValueError(f"{part.designator} 原理图与 PCB 公差不一致")
+            tolerances[part.designator] = pcb_pct
+    return info, load, {d: req.resistor_pct if t is None else t for d, t in tolerances.items()}
+
+
+def plan_dc(project: ProjectModel, req: DCRequest) -> dict:
+    if req.load_ref:
+        refs = {p.designator for p in project.pad_nets
+                if p.designator and p.designator.casefold() == req.load_ref.casefold()}
+        if len(refs) != 1:
+            raise ValueError("固定负载位号不存在或大小写冲突，请核对 PCB")
+        req = req.model_copy(update={"load_ref": next(iter(refs))})
+    goal = Goal(req.vin, req.tap, req.target, req.percent)
+    info, load, tolerances = _network(project, req, goal)
+    a, b = info['upper_ohm'], info['lower_ohm']
+    up, down = info['upper'], info['lower']
+    locked = {c.designator for c in project.sch_components if c.lcsc_part or c.manufacturer_part}
+    tx, ty = tolerances[up] / 100, tolerances[down] / 100
+    tz = tolerances[req.load_ref] / 100 if req.load_ref else 0
+    dv = req.vin_pct / 100
+
+    def evaluate(x, y):
+        # 单调电阻网络的最小值对应低输入、高上臂、低下臂、低板载负载。
+        corners = {}
+        for key, sign in [('nom', 0), ('lo', -1), ('hi', 1)]:
+            v = req.vin * (1 + sign * dv)
+            r1, r2 = x * (1 - sign * tx), y * (1 + sign * ty)
+            z = load * (1 + sign * tz) if req.load_ref else load
+            equivalent = r2 if z is None else 1 / (1 / r2 + 1 / z)
+            corners[key] = (v, r1, r2, z, v * equivalent / (r1 + equivalent))
+        nominal, low, high = (corners[k][-1] for k in ('nom', 'lo', 'hi'))
+        return dict(output_v=nominal, min_v=low, max_v=high, nominal_ok=goal.matches(nominal),
+                    worst_ok=goal.matches(low) and goal.matches(high), corners=corners)
+
+    checked_pins = {part.designator for part in project.sch_components
+                    if part.designator in tolerances and len(part.pin_labels) == 2
+                    and {p.pad_num: p.net_name for p in project.pad_nets if p.designator == part.designator}
+                    == part.pin_labels}
+    current = evaluate(a, b)
+    options = []
+    checked = 0
+    if not current['worst_ok']:
+        for power in range(6):
+            for base in _E24:
+                r = base * 10**power
+                for ref, x, y in [(up, r, b), (down, a, r)]:
+                    if ref in locked or (x, y) == (a, b):
+                        continue
+                    checked += 1
+                    alt = evaluate(x, y)
+                    if alt['worst_ok']:
+                        worst = max(abs(alt[k] - goal.target) for k in ('min_v', 'max_v'))
+                        options.append(((worst, -(x + y), ref, r), dict(alt, designator=ref, ohm=r)))
+    options.sort(key=lambda item: item[0])
+    choice = options[0][1] if options else None
+    decision = 'keep' if current['worst_ok'] else 'propose' if choice else 'no_solution'
+    # 使用固定节点名，拒绝将工程字符串带入 SPICE 控制语言。
+    lines = ['EPRJ3 divider DC corners']
+    nodes = []
+    for prefix, state in [('before', current), ('after', choice)]:
+        if not state:
+            continue
+        for key, (v, x, y, z, _) in state.pop('corners').items():
+            n = f'{prefix}_{key}'
+            nodes.append(n)
+            lines += [f'V{n} in_{n} 0 DC {v:.17g}', f'Ra{n} in_{n} {n} {x:.17g}', f'Rb{n} {n} 0 {y:.17g}']
+            if z is not None:
+                lines.append(f'Rz{n} {n} 0 {z:.17g}')
+    lines += ['.control', 'set numdgt=15', 'op', *[f'print v({n})' for n in nodes], 'quit', '.endc', '.end']
+    return dict(decision=decision, upper=up, lower=down, upper_ohm=a, lower_ohm=b,
+                load_ohm=load, assumptions=req.model_dump(), tolerance_pct=tolerances, current=current, candidate=choice,
+                checked=checked, feasible=len(options), locked=sorted(locked.intersection((up, down))),
+                spice='\n'.join(lines) + '\n', simulated=False,
+                unchecked_refs=sorted(set(tolerances) - checked_pins),
+                scope='只读直流等效模型。外接负载视为精确电阻，未计入瞬态、温漂和功耗。')

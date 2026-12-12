@@ -1,1 +1,2 @@
 Start-Studio.cmd text eol=crlf
+eval/LoadTap-*/** -text whitespace=cr-at-eol

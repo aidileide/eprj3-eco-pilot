@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from eprj3_eco_pilot.divider import divider, parse_goal
+from eprj3_eco_pilot.divider_dc import DCRequest, plan_dc
 
 import json
 import sys
@@ -64,6 +65,15 @@ def build_mcp_config_dict(repo_root: Path | None = None) -> dict[str, Any]:
     }
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
+    {
+        "name": "plan_divider_dc",
+        "description": "只读比较独立分压器的直流工作点与公差边界。板载对地负载须明确 load_ref，外接负载填 load_ohm，均不填表示空载。返回单阻 E24 规划和未执行的 ngspice 网表。",
+        "inputSchema": {
+            "type": "object", "additionalProperties": False,
+            "properties": {"project_dir": {"type": "string"}, **DCRequest.model_json_schema()["properties"]},
+            "required": ["project_dir", *DCRequest.model_json_schema()["required"]],
+        },
+    },
     {
         "name": "analyze_voltage_divider",
         "description": "只读复核独立双电阻分压，筛选单阻 E24 建议。指令格式为 输入 5 V，输出 OUT 空载需要 1.67 V ±1%，只允许修改一个电阻。",
@@ -293,6 +303,11 @@ def _parse_int(
 
 def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     """分发执行单个 MCP 工具并返回 JSON 可序列化字典。"""
+    if name == "plan_divider_dc":
+        path = Path(_require_nonempty_str(arguments, "project_dir"))
+        request = DCRequest.model_validate({k: v for k, v in arguments.items() if k != "project_dir"})
+        return plan_dc(load_project(path), request)
+
     if name == "analyze_voltage_divider":
         goal = parse_goal(_require_nonempty_str(arguments, "instruction"))
         if not goal:

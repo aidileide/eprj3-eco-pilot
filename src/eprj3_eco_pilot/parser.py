@@ -188,7 +188,7 @@ def _clean_attr_val(raw: Any) -> str | None:
 
 
 def _extract_sch_data(
-    esch_path: Path,
+    esch_path: Path, *, conflicts: set[str] | None = None,
 ) -> tuple[list[SchComponent], set[str]]:
     """从单个 `.esch2` 文件提取原理图器件列表（含立创料号/基础库展开）与导线网络集合。"""
     docs = parse_container_file(esch_path)
@@ -286,6 +286,13 @@ def _extract_sch_data(
                     is_power_or_port=is_power_or_port,
                     global_net_name=global_net_name,
                     sheet_file=esch_path.name,
+                    unique_id=pick_attr("Unique ID"),
+                    not_fitted=any(
+                        str(key).strip().casefold() in {"dnp", "dni", "dnf", "do not populate"}
+                        and str(value).strip().casefold() not in {"", "no", "false", "0", "否", "none"}
+                        for key, value in [*inner_attrs.items(),
+                                           *((k, attr.body.get("value")) for k, attr in comp_attrs.items())]
+                    ),
                 )
             )
         elif rec.type == "WIRE" and rec.id:
@@ -294,6 +301,47 @@ def _extract_sch_data(
             if net_rec and net_rec.body.get("value"):
                 nets.add(str(net_rec.body["value"]))
 
+    # 只比较同一页中有显式标签的共端点导线。不同页可以共用坐标。
+    if conflicts is not None:
+        endpoints: dict[tuple, set[str]] = {}
+        wires = {r.id for r in main_doc.records if r.type == "WIRE" and r.id}
+        for rec in main_doc.records:
+            group = rec.body.get("lineGroup") if rec.type == "LINE" else None
+            if group not in wires:
+                continue
+            label = attrs_by_parent.get(group, {}).get("NET")
+            if not label or not label.body.get("value"):
+                continue
+            for end in ("start", "end"):
+                point = (rec.body.get(end + "X"), rec.body.get(end + "Y"))
+                if all(isinstance(n, (int, float)) for n in point):
+                    endpoints.setdefault(point, set()).add(str(label.body["value"]))
+        # 仅收录未镜像、未旋转、双引脚符号与有显式网名的导线端点。
+        # 无法可靠还原的符号不做坐标猜测。
+        symbols = {d.uuid: d for d in docs if d.doc_type == "SYMBOL" and d.uuid}
+        bodies = {r.id: r.body for r in main_doc.records if r.type == "COMPONENT"}
+        for component in components:
+            symbol = symbols.get(component.symbol_uuid)
+            body = bodies[component.record_id]
+            if not symbol or component.rotation or body.get("isMirror") or not component.designator:
+                continue
+            if not component.designator.upper().startswith("R"):
+                continue
+            pins = [r for r in symbol.records if r.type == "PIN" and not r.body_is_empty]
+            if len(pins) != 2:
+                continue
+            attrs = _group_attrs_by_parent(symbol.records)
+            for pin in pins:
+                number = attrs.get(pin.id, {}).get("Pin Number")
+                x, y = pin.body.get("x"), pin.body.get("y")
+                if not number or not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+                    continue
+                labels = endpoints.get((component.x + x, component.y + y), set())
+                if len(labels) == 1:
+                    component.pin_labels[str(number.body.get("value"))] = next(iter(labels))
+        for names in endpoints.values():
+            if len(names) > 1:
+                conflicts.update(names)
     return components, nets
 
 
@@ -523,6 +571,8 @@ def _extract_pcb_data(
                     angle=ang_val,
                     layer_id=layer_val,
                     locked=bool(body.get("locked", False)),
+                    pcb_value=_clean_attr_val(inner_attrs.get("Value")),
+                    pcb_name=_clean_attr_val(inner_attrs.get("Name")),
                     unique_id=str(inner_attrs["Unique ID"]) if inner_attrs.get("Unique ID") else None,
                 )
             )
@@ -602,11 +652,13 @@ def load_project(project_dir: Path) -> ProjectModel:
 
     all_sch_components: list[SchComponent] = []
     all_nets: set[str] = set()
+    conflicts: set[str] = set()
     for sf in sch_files:
-        comps, s_nets = _extract_sch_data(sf)
+        comps, s_nets = _extract_sch_data(sf, conflicts=conflicts)
         all_sch_components.extend(comps)
         all_nets.update(s_nets)
 
+    schematic_nets = sorted(all_nets)
     all_pcb_components: list[PcbComponent] = []
     all_pad_nets: list[PadNetRef] = []
     all_outlines: list[BoardOutline] = []
@@ -626,6 +678,8 @@ def load_project(project_dir: Path) -> ProjectModel:
         name=project_name,
         index_data=index_data,
         sch_files=sch_files,
+        schematic_nets=schematic_nets,
+        conflicting_nets=sorted(conflicts),
         pcb_files=pcb_files,
         sch_components=all_sch_components,
         pcb_components=all_pcb_components,

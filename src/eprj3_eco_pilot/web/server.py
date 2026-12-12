@@ -45,6 +45,7 @@ from eprj3_eco_pilot.models import ProjectModel
 from eprj3_eco_pilot.parser import load_project
 from eprj3_eco_pilot.pcb_dfm import extract_board_bounds, run_pcb_dfm_audit
 from eprj3_eco_pilot.divider import divider, parse_goal
+from eprj3_eco_pilot.divider_dc import DCRequest, plan_dc
 from eprj3_eco_pilot.signoff import run_hardware_signoff
 from eprj3_eco_pilot.review import replay_case5
 from eprj3_eco_pilot.web.pcb_geometry import extract_pcb_render_data
@@ -133,6 +134,11 @@ class LocalInspectPayload(BaseModel):
         if not v.strip():
             raise ValueError("project_dir 不能为空")
         return v
+
+
+class DCWebRequest(DCRequest):
+    case_id: str | None = Field(default=None, max_length=256)
+    project_dir: str | None = Field(default=None, max_length=1024)
 
 
 class EcoRunPayload(BaseModel):
@@ -504,6 +510,14 @@ def create_app(
                 "Cache-Control": "no-store",
             },
         )
+
+    @app.post("/api/project/divider/dc")
+    def api_divider_dc(payload: DCWebRequest) -> dict[str, Any]:
+        project = _load_cached(_resolve_project_dir(payload.case_id, payload.project_dir))
+        try:
+            return plan_dc(project, DCRequest.model_validate(payload.model_dump(include=set(DCRequest.model_fields))))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/project/divider")
     def api_divider(payload: EcoRunPayload) -> dict[str, Any]:

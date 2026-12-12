@@ -50,6 +50,9 @@ class SchComponent(BaseModel):
     is_power_or_port: bool = False
     global_net_name: str | None = None
     sheet_file: str | None = None
+    unique_id: str | None = None
+    not_fitted: bool = False
+    pin_labels: dict[str, str] = Field(default_factory=dict)
 
 
 class PcbComponent(BaseModel):
@@ -58,6 +61,8 @@ class PcbComponent(BaseModel):
     record_id: str
     designator: str
     footprint: str | None = None
+    pcb_value: str | None = None
+    pcb_name: str | None = None
     device_name: str | None = None
     device_uuid: str | None = None
     x: float = 0.0
@@ -120,6 +125,8 @@ class ProjectModel(BaseModel):
     name: str
     index_data: dict[str, Any] = Field(default_factory=dict)
     sch_files: list[Path] = Field(default_factory=list)
+    schematic_nets: list[str] = Field(default_factory=list)
+    conflicting_nets: list[str] = Field(default_factory=list)
     pcb_files: list[Path] = Field(default_factory=list)
     sch_components: list[SchComponent] = Field(default_factory=list)
     pcb_components: list[PcbComponent] = Field(default_factory=list)

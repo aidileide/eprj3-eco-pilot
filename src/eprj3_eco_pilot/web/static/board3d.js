@@ -146,6 +146,12 @@ function mask(b,rd,side) {
       ctx.beginPath();ctx.arc(x,y,Math.max(0,diameter/2),0,Math.PI*2);ctx.fillStyle=color;ctx.fill();
     }
   }
+  // 仅在预览中缩小会压住相邻封装的水平位号，不改工程丝印数据。
+  const boxes = current.pcb_components.flatMap(p=>{
+    const box = rd.footprints[rd.component_fp_uuids[p.designator]]?.bbox;
+    if (!box || p.angle || (p.layer_id===2)!==(side===2)) return [];
+    return [[p.x+box[0],p.y+box[1],p.x+box[2],p.y+box[3]]];
+  });
   for (const part of current.pcb_components){
     const bot=part.layer_id===2;
     if ((side===2)!==bot) continue;
@@ -166,7 +172,25 @@ function mask(b,rd,side) {
     const text=rd.component_labels?.[part.designator];
     if (!text?.visible) continue;
     ctx.save();ctx.translate(text.x,text.y);ctx.rotate((text.angle||0)*rad);ctx.scale(bot?-1:1,-1);
-    ctx.font="600 "+Math.max(6,text.size)+"px monospace";ctx.fillStyle="#e2f1d5";ctx.fillText(part.designator,0,0);ctx.restore();
+    let size = text.size;
+    if (!text.angle && !bot) {
+      const right = text.x + size * .61 * part.designator.length;
+      for (const [x,y,X] of boxes) {
+        if (x < right && X > text.x && y > text.y) size = Math.min(size, y - text.y - 2);
+      }
+    }
+    if (size < text.size * .5 && !text.angle && !bot && fp?.bbox && !part.angle) {
+      // 原标注空间不足时在元件右侧寻找空白处，避免将位号压成不可读的小字。
+      const height = Math.min(30, text.size), x = part.x + fp.bbox[2] + 9;
+      const y = part.y - height * .35, edge = x + height * .61 * part.designator.length;
+      if (edge < b.x_min+b.width && y > b.y_min && y+height < b.y_min+b.height &&
+          !boxes.some(([l,d,r,u])=>l<edge && r>x && u>y && d<y+height)) {
+        ctx.translate(x-text.x,text.y-y);
+        size = height;
+      }
+    }
+    ctx.font="600 "+Math.max(6,size)+"px monospace";
+    ctx.fillStyle="#e2f1d5";ctx.fillText(part.designator,0,0);ctx.restore();
   }
   const tex=new T.CanvasTexture(c);
   tex.colorSpace=T.SRGBColorSpace;tex.anisotropy=Math.min(8,renderer.capabilities.getMaxAnisotropy());
@@ -288,6 +312,6 @@ export function show(s,onPick,center){
   if(inst.instanceColor)inst.instanceColor.needsUpdate=true;
   title.textContent=active?state.selectedDes+"  ·  "+active.c.value:
     current.board_width_mm+" × "+current.board_height_mm+" mm  ·  "+current.sch_parts_count+" 个器件";
-  note.textContent="封装示意 · 板厚假设 1.6 mm  /  拖动旋转，右键平移，滚轮缩放";
+  note.textContent="封装与位号示意 · 板厚假设 1.6 mm  /  拖动旋转，右键平移，滚轮缩放";
   render();
 }

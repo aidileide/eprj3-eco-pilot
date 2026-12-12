@@ -614,7 +614,7 @@ class HardwareAuditorAgent:
                           f"目标 {goal.target:g} V ±{goal.percent:g}%。" + actual["assumption"])
                 window = actual["tolerance_example"]
                 verdict = "在目标内" if window["meets_target"] else "存在超差风险"
-                detail += (f"假设两阻各 ±1%，范围 {window['min_v']:.5f} 至 "
+                detail += (f"上臂 ±{window['upper_pct']:g}%，下臂 ±{window['lower_pct']:g}%，范围 {window['min_v']:.5f} 至 "
                            f"{window['max_v']:.5f} V，{verdict}。")
                 if not scope_ok:
                     detail += "超出单阻变更范围或已有采购料号，需人工核对。"

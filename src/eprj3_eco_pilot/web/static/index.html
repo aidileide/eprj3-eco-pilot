@@ -1018,15 +1018,27 @@
       <div class="ins-body">
         <div class="pane active" id="pane-issues">
           <details id="divider-lab" hidden>
-            <summary>空载分压试算</summary>
+            <summary>分压试算与公差复核</summary>
             <form id="divider-form">
               <label>输出网络<select id="tap-net" required></select></label>
               <label>输入 V<input id="tap-vin" required type="number" min="0.001" step="any"></label>
               <label>目标 V<input id="tap-target" required type="number" min="0.001" step="any"></label>
               <label>偏差 ±%<input id="tap-tol" required type="number" min="0.001" max="99" step="any" value="1"></label>
+              <label class="tap-wide">判定方式<select id="tap-mode">
+                <option value="nominal">空载标称 · 可填入任务</option>
+                <option value="dc">直流公差 · 只读规划</option>
+              </select></label>
+              <div id="tap-dc" class="tap-wide" hidden>
+                <label>固定负载<select id="tap-load" required></select></label>
+                <label id="tap-ext-wrap" hidden>外接 Ω<input type="number" id="tap-ext" min="0.000001" max="1000000000000" step="any" required></label>
+                <label>电阻 ±%<input type="number" id="tap-rpct" min="0" max="99" step="any" value="1" required></label>
+                <label>输入 ±%<input type="number" id="tap-vpct" min="0" max="99" step="any" value="0" required></label>
+                <small>电阻公差优先读元件标注，未标注采用上方值。外接负载为精确对地电阻。</small>
+              </div>
               <button type="submit">试算</button>
             </form>
-            <p id="tap-answer" role="status"></p>
+            <div id="tap-answer" role="status"></div>
+            <button id="tap-spice" type="button" hidden>下载 ngspice 网表</button>
             <button id="tap-apply" type="button" hidden>填入改版任务</button>
           </details>
           <div id="issues-host">正在分析电路拓扑与嘉立创物料...</div>
@@ -2625,6 +2637,12 @@ async function bootstrap() {
           }).join("")
       : "暂无评测记录";
 
+    // 仅接受随源码提供的验证板，不将 URL 参数当成本机路径。
+    const sample = new URLSearchParams(location.search).get("sample");
+    if (sample === "loadtap" || sample === "loadtap-verified") {
+      await loadLocalProject(sample === "loadtap" ? "eval/LoadTap-checked" : "eval/LoadTap-verified");
+      if (S.customProjectDir) return;
+    }
     if (S.cases.length) {
       await selectCase(S.cases[0].case_id);
     } else {
