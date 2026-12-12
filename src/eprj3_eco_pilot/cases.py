@@ -98,6 +98,7 @@ def evaluate_case_expectation(spec: CaseSpec, result: AgentRunResult, provider: 
             after_proj,
             spec.semantic_checks,
             modified_count=len(result.eco_diff.modified_components),
+            before_project=load_project(spec.project_dir),
         )
         if not sem_ok:
             return False

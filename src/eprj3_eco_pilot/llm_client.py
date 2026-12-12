@@ -1,4 +1,4 @@
-"""统一多模型适配层：支持 13 家官方厂商、单中转站多模型路由、.env 加载、Tool-Calling 与 AI 语义审图。"""
+"""统一多模型适配层：支持多家厂商、单中转站多模型路由、.env 加载、Tool-Calling 与 AI 语义审图。"""
 
 from __future__ import annotations
 
@@ -53,6 +53,14 @@ BUILTIN_PROVIDERS: tuple[ProviderSpec, ...] = (
         env_key="GEMINI_API_KEY",
         default_model="gemini-2.5-flash",
         notes="Google 官方 OpenAI 兼容端点",
+    ),
+    ProviderSpec(
+        id="scnet",
+        vendor="SCNet · 按量服务",
+        base_url="https://api.scnet.ai/api/llm/v1",
+        env_key="SCNET_API_KEY",
+        default_model="Qwen3-30B-A3B",
+        notes="自研服务端请填通用密钥与模型 ID。Token Plan 请在受支持的客户端中通过 MCP 使用。",
     ),
     ProviderSpec(
         id="deepseek",
@@ -154,6 +162,8 @@ def load_dotenv_if_present(dotenv_path: Path | None = None, *, force: bool = Fal
     global _DOTENV_LOADED
 
     explicit = dotenv_path is not None
+    if not explicit and os.environ.get("ECO_NO_DOTENV") == "1":
+        return None
     if not explicit and not force and _DOTENV_LOADED is not None:
         return _DOTENV_LOADED
 
@@ -542,7 +552,7 @@ class UnifiedLLMClient:
         # 单中转站多厂商映射：若该厂商未配独立密钥且配置了 RELAY_BASE_URL + RELAY_API_KEY，自动接管路由
         relay_url = os.environ.get("RELAY_BASE_URL", "").strip()
         relay_key = os.environ.get("RELAY_API_KEY", "").strip()
-        if not explicit_key and not resolved_key and relay_url and relay_key:
+        if provider_id != "scnet" and not explicit_key and not resolved_key and relay_url and relay_key:
             relay_raw = os.environ.get("RELAY_PROVIDERS", "").strip()
             relay_targets = (
                 {x.strip().lower() for x in relay_raw.split(",") if x.strip()}
@@ -556,10 +566,19 @@ class UnifiedLLMClient:
                 self.uses_relay = True
 
         self.base_url = (resolved_url or self.spec.base_url).rstrip("/")
+        if provider_id == "scnet":
+            if base_url and base_url.strip().rstrip("/") != self.spec.base_url:
+                raise ValueError("SCNet 仅支持官方服务地址")
+            self.base_url = self.spec.base_url
+        # 即使误选其他厂商，也不能将套餐密钥发给第三方。
+        if explicit_key.startswith("sk-tp-"):
+            raise ValueError("请在受支持的客户端中使用 Token Plan 密钥，工作台直连需要通用密钥")
         self.api_key = resolved_key
 
     def is_configured(self) -> bool:
         """检查当前厂商是否具备可调用的凭据（本地 Ollama 无需密钥；拦截误把 URL 填入 API Key 的情况）。"""
+        if self.api_key.startswith("sk-tp-") or (self.spec.id == "scnet" and not self.model):
+            return False
         if not self.spec.requires_api_key:
             return True
         key = self.api_key.strip()
@@ -570,6 +589,8 @@ class UnifiedLLMClient:
         return True
 
     def _headers(self) -> dict[str, str]:
+        if self.api_key.startswith("sk-tp-"):
+            raise ValueError("Token Plan 密钥不可用于工作台直连")
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -633,6 +654,8 @@ class UnifiedLLMClient:
 
     def _apply_provider_payload_defaults(self, payload: dict[str, Any]) -> None:
         """为 Claude / Anthropic 兼容中转补充足够 max_tokens，避免网关按过低默认值截断长 JSON。"""
+        if self.spec.id == "scnet" and self.model.startswith("Qwen3-"):
+            payload.setdefault("enable_thinking", False)
         if self.spec.id == "anthropic-compat" or "claude" in self.model.lower():
             payload.setdefault("max_tokens", 4096)
 
@@ -864,7 +887,8 @@ class UnifiedLLMClient:
                 "base_url": safe_base_url,
                 "uses_relay": self.uses_relay,
                 "duration_ms": 0,
-                "detail": f"未配置凭据（环境变量 {self.spec.env_key} 或 RELAY_API_KEY）",
+                "detail": ("请配置 SCNET_MODEL 和 SCNET_API_KEY（通用密钥）" if self.spec.id == "scnet"
+                           else f"未配置凭据（环境变量 {self.spec.env_key} 或 RELAY_API_KEY）"),
             }
         t0 = time.perf_counter()
         try:

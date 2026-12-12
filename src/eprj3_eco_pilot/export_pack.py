@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from eprj3_eco_pilot.graph import _normalize_jlcpcb_class, audit_bom_and_supply_chain
+from eprj3_eco_pilot.graph import DEFAULT_SETUP_FEE_RMB, _normalize_jlcpcb_class, audit_bom_and_supply_chain, setup_quote
 from eprj3_eco_pilot.models import ProjectModel
 from eprj3_eco_pilot.pcb_dfm import PcbDfmSummary, extract_board_bounds, run_pcb_dfm_audit
 from eprj3_eco_pilot.signoff import SignoffReport, run_hardware_signoff
@@ -184,11 +184,15 @@ def generate_signoff_html_report(
     dfm: PcbDfmSummary | None = None,
     eco_result: dict[str, Any] | None = None,
     ai_review: dict[str, Any] | None = None,
+    *,
+    unit_fen: int = int(DEFAULT_SETUP_FEE_RMB * 100),
+    free: int = 0,
 ) -> str:
     """生成零外部 CDN 依赖、可直接归档或浏览器打印 PDF 的单文件签核与 ECO 变更报告。"""
     so = signoff or run_hardware_signoff(project)
     dfm_rep = dfm or run_pcb_dfm_audit(project)
     bom = audit_bom_and_supply_chain(project)
+    quote = setup_quote(bom.unique_extended_parts, len(so.cost_optimizations), unit_fen, free)
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     signoff_rows = "\n".join(
@@ -208,11 +212,11 @@ def generate_signoff_html_report(
         cost_rows = "\n".join(
             f"<tr><td><code>{html.escape(c.old_lcsc)}</code></td><td><code>{html.escape(c.new_lcsc)}</code></td>"
             f"<td>{html.escape(c.new_manufacturer_part)}</td><td>{html.escape(c.value)} / {html.escape(c.footprint)}</td>"
-            f"<td>{html.escape(', '.join(c.designators))}</td><td><strong>¥{c.estimated_savings_rmb:.0f}</strong></td></tr>"
+            f"<td>{html.escape(', '.join(c.designators))}</td><td><strong>¥{unit_fen / 100:.2f}</strong></td></tr>"
             for c in so.cost_optimizations
         )
         cost_section = (
-            "<table><thead><tr><th>原扩展料号</th><th>推荐基础库</th><th>厂家型号</th><th>规格封装</th><th>涉及位号</th><th>可省换料费</th></tr></thead>"
+            "<table><thead><tr><th>原扩展料号</th><th>推荐基础库</th><th>厂家型号</th><th>规格封装</th><th>涉及位号</th><th>每组单价（免收前）</th></tr></thead>"
             f"<tbody>{cost_rows}</tbody></table>"
         )
     else:
@@ -337,10 +341,13 @@ def generate_signoff_html_report(
   <div class="kpis">
     <div class="kpi"><div class="kpi-label">电路逻辑健康分</div><div class="kpi-val">{so.health_score}/100</div></div>
     <div class="kpi"><div class="kpi-label">PCB DFM 工艺分</div><div class="kpi-val">{dfm_rep.dfm_score}/100</div></div>
-    <div class="kpi"><div class="kpi-label">SMT 扩展换料费 / 可省</div><div class="kpi-val">¥{bom.estimated_extended_fee_rmb:.0f} / 省 ¥{so.total_potential_savings_rmb:.0f}</div></div>
+    <div class="kpi"><div class="kpi-label">换料费试算 / 可省</div><div class="kpi-val">¥{quote['before_fen']/100:.2f} / ¥{quote['savings_fen']/100:.2f}</div></div>
     <div class="kpi"><div class="kpi-label">器件与布线规模</div><div class="kpi-val">{bom.total_parts} 颗 / {len(project.pcb_tracks)} 线</div></div>
   </div>
 
+  <p>换料费试算 · 当前版本 {quote['groups']} 组扩展料，可替换 {quote['replacements']} 组。
+    按每组 ¥{unit_fen/100:.2f}、免收 {free} 组计算，替换后预计 ¥{quote['after_fen']/100:.2f}。
+    仅为试算，规则检查与历史执行记录采用默认费率。以实际订单为准。</p>
   {eco_html}
   {ai_rev_html}
 

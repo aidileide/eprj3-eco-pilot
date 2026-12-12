@@ -20,12 +20,19 @@
         "designator": "R3",
         "allowed_lcsc": ["C23162", "C23186"],
         "ohms_range": [4500.0, 5200.0],
+        "prog_current_ma": [230, 270],
+        "required_net_pads": {"PROG": ["U1.2", "R3.2"], "GND": ["R3.1"]},
+        "match_catalog": true,
         "require_basic_part": true
       },
       {
         "designator": "C5",
         "allowed_lcsc": ["C19702"],
         "farads_range": [8e-06, 1.2e-05],
+        "period_ratio_range": [0.4, 0.55],
+        "timing_resistor": "R8",
+        "required_net_pads": {"RAMP": ["U3.2", "U3.6", "C5.2", "R8.2"], "GND": ["C5.1"]},
+        "match_catalog": true,
         "require_basic_part": true
       }
     ]

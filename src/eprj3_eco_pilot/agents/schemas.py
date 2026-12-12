@@ -60,7 +60,7 @@ class EcoRequest(BaseModel):
     hops: int = 1
     provider: str = "deterministic"
     model: str | None = None
-    api_key: str | None = Field(default=None, exclude=True)
+    api_key: str | None = Field(default=None, exclude=True, repr=False)
     base_url: str | None = Field(default=None, exclude=True)
     explicit_actions: list[EcoAction] = Field(default_factory=list)
     semantic_checks: dict[str, Any] = Field(default_factory=dict)

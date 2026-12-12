@@ -32,7 +32,7 @@ def _resolve_provider_list(raw: str) -> list[str]:
     if mode == "deterministic":
         return ["deterministic"]
     if mode in ("all", "auto"):
-        return ["deterministic", *[p.id for p in BUILTIN_PROVIDERS]]
+        return ["deterministic", *[p.id for p in BUILTIN_PROVIDERS if p.id != "scnet"]]
     items = [x.strip() for x in raw.split(",") if x.strip()]
     return items or ["deterministic"]
 

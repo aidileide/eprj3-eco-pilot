@@ -1,9 +1,16 @@
 # EPRJ3-ECO-Pilot v2.7
 
-> **#嘉立创EDA AI生态热身赛**（AI Agent 赛道）  
-> **嘉立创 `.eprj3` 投产前「真 AI Agent 多轮工具探索 + 跨网表公式改版 + PCB 线宽/焊盘净距 DFM 闭环 + 交互式电路顾问 + 9 工具 MCP」双脑平台**
+面向嘉立创 EDA 的投产检查与工程改版工具。可定位风险、比较元件及走线差异、验证物理约束，导出 BOM、CPL 和离线签核报告。
 
-![Web Studio v2.7 物理仿真 PCB 与投产排雷总览](docs/assets/studio_pcb_signoff.png)
+**本地开发版** · 从 v2.7.0 继续开发。Windows 可双击 `Start-Studio.cmd`，首次使用请先准备 uv。默认规则模式无需模型密钥。请参阅[工作台复核指南](docs/STUDIO_REVIEW.md)了解 SCNet、MCP、试算及案例演示。
+
+![工作副本与基线对照](docs/assets/studio-review.png)
+
+| 入口 | 操作 |
+|---|---|
+| 检查结果 | 搜索位号、网络或料号。单击定位，明确选择后才更换改版锚点 |
+| 改版复核 | 查看建议、实际差异、回滚摘要，按订单假设试算换料费 |
+| Agent 案例复核 | 从 U1、U3 跟踪网络，复核历史选型与目标参数，不调用模型 |
 
 | RA6E2 官方板 `+5V` 铜皮自动加粗（`8 → 12 mil` · 二维净距校验 · DFM `95 → 100`） | 交互式硬件电路顾问问答（调用 5 大网表/线宽/料库工具定量解答） |
 | --- | --- |
@@ -106,7 +113,7 @@ uv run eco-pilot eco examples/case0-tapeout-rescue-autoheal/buggy_board --provid
 # 4. 启动 Web Studio v2.7 可视化工作台（自动打开 http://127.0.0.1:8765）
 uv run eco-pilot studio --port 8765
 
-# 5. 运行全部 89 项自动化单测（含真 Agent 工具探索、底层/多边形焊盘净距回滚、全封装族防错配、GBK/MCP/安全边界与 Web API）
+# 5. 运行全部自动化单测（含真 Agent 工具探索、底层/多边形焊盘净距回滚、全封装族防错配、GBK/MCP/安全边界与 Web API）
 uv run pytest -v
 
 # 6. 运行多模型同一版本同样例横向评测脚本（自动读取本机 .env）
@@ -128,7 +135,7 @@ uv run eco-pilot mcp-config
 
 ### 4.2 多模型与中转站 `.env` 配置方法
 
-复制根目录 [`.env.example`](.env.example) 为本机 `.env`（已被 `.gitignore` 严格忽略，绝不入库）：
+使用本机环境变量配置服务。快捷启动默认不加载 `.env`。仓库提供可选配置模板，源码交接包不含本地配置文件。
 - 支持独立官网 Key（如 `DEEPSEEK_API_KEY`）；
 - **本机网关方案**：若已有 ChatGPT / Codex 订阅但没有 OpenAI 充值额度，可用本机订阅转发网关（如 `magpie web --gateway`，默认 `http://127.0.0.1:3425/v1`）填入 `.env`：`OPENAI_API_KEY=magpie`、`OPENAI_BASE_URL=http://127.0.0.1:3425/v1`、`OPENAI_MODEL=<网关 /v1/models 实际返回的模型 ID>`，即可把 GPT 系拉进同一套 4-Agent 流水线。
 - Windows 上若系统 `NO_PROXY` 形如 `localhost,127.0.0.1,::1,[::1]`，httpx 会把 `[::1]` 当 URL 解析并直接抛 `InvalidURL("Invalid port: ':1]'")`；`UnifiedLLMClient` 已内置 `sanitize_no_proxy()` 自动清洗，无需改系统设置。
@@ -137,10 +144,10 @@ uv run eco-pilot mcp-config
 
 ---
 
-## 五、13 家大模型统一抽象与真实评测状态
+## 五、模型服务与历史评测
 
-- **统一 OpenAI-compatible 接入**（`src/eprj3_eco_pilot/llm_client.py`）：内置 OpenAI、Anthropic-compat、Google Gemini、DeepSeek、阿里云百炼 Qwen、智谱 GLM、Kimi、Doubao、MiniMax、讯飞星火、硅基流动、**xAI Grok** 与本地 Ollama；Web Studio 将其优雅收纳于右上角 `⚙` 设置抽屉，支持填写自定义 OpenAI 兼容接口（仅当前会话内存使用）。
-- **当前评测汇总**（[eval/benchmark_report.md](eval/benchmark_report.md)，`2026-12-06 00:12` 本机实测，共检查 `14` 个引擎，覆盖 `6` 个标准用例）：
+- **统一 OpenAI-compatible 接入**（`src/eprj3_eco_pilot/llm_client.py`）：内置 OpenAI、Anthropic-compat、Google Gemini、DeepSeek、阿里云百炼 Qwen、智谱 GLM、Kimi、Doubao、MiniMax、讯飞星火、硅基流动、**xAI Grok**、SCNet 与本地 Ollama；Web Studio 将其优雅收纳于右上角 `⚙` 设置抽屉，支持填写自定义 OpenAI 兼容接口（仅当前会话内存使用）。
+- **历史评测汇总**（[eval/benchmark_report.md](eval/benchmark_report.md)，`2026-12-06 00:12` 本机实测，共检查 `14` 个引擎，覆盖 `6` 个标准用例）：
   - `deterministic` 确定性硬件基线（`rule-engine-v1`）：**`5/6`**（平均 `21,246 ms`；固定规则与回滚 5/5 通过，在开放语义公式计算 Case 5 如实记录能力边界 `RULE_LIMIT`）；
   - `deepseek`（官方 `deepseek-chat`，真实 API）：**`6/6 PASSED`**（平均 `39,916 ms`，Token `132,663 / 25,742`，真实自主工具调用 **`15` 次**）；
   - `anthropic-compat`（OpenAI 兼容网关，`claude-sonnet-4-5`）：**`6/6 PASSED`**（平均 `132,978 ms`，Token `335,667 / 89,586`，真实自主工具调用 **`10` 次**）；
@@ -173,7 +180,7 @@ eprj3-eco-pilot/
 ├── README.md                                        # 项目说明（#嘉立创EDA AI生态热身赛）
 ├── LICENSE                                          # MIT 开源许可
 ├── pyproject.toml                                   # v2.7.0 配置与依赖
-├── .env.example                                     # DeepSeek / 中转站多厂商 .env 配置模板
+├── Start-Studio.cmd                                 # Windows 本地工作台入口
 ├── .github/workflows/ci.yml                         # GitHub Actions 无桌面降级 CI + 硬件门禁
 ├── skills/eprj3-eco-pilot/SKILL.md                  # 跨 Agent / Harness 开源 Skill 说明 (v2.7)
 ├── docs/

@@ -35,6 +35,8 @@ from eprj3_eco_pilot.graph import (
     _normalize_jlcpcb_class,
     audit_bom_and_supply_chain,
     compute_impact_subgraph,
+    DEFAULT_SETUP_FEE_RMB,
+    setup_quote,
     suggest_constraint_locks,
 )
 from eprj3_eco_pilot.llm_client import BUILTIN_PROVIDERS, UnifiedLLMClient
@@ -43,6 +45,7 @@ from eprj3_eco_pilot.models import ProjectModel
 from eprj3_eco_pilot.parser import load_project
 from eprj3_eco_pilot.pcb_dfm import extract_board_bounds, run_pcb_dfm_audit
 from eprj3_eco_pilot.signoff import run_hardware_signoff
+from eprj3_eco_pilot.review import replay_case5
 from eprj3_eco_pilot.web.pcb_geometry import extract_pcb_render_data
 
 STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
@@ -141,7 +144,7 @@ class EcoRunPayload(BaseModel):
     hops: int = Field(default=1, ge=0, le=3)
     provider: str = "deterministic"
     model: str | None = None
-    custom_api_key: str | None = None
+    custom_api_key: str | None = Field(default=None, repr=False)
     custom_base_url: str | None = None
     live_eda: bool = False
     keep_window_open: bool = True
@@ -160,7 +163,7 @@ class LlmTestPayload(BaseModel):
 
     provider: str = "deepseek"
     model: str | None = None
-    custom_api_key: str | None = None
+    custom_api_key: str | None = Field(default=None, repr=False)
     custom_base_url: str | None = None
 
 
@@ -171,7 +174,7 @@ class AiReviewPayload(BaseModel):
     project_dir: str | None = Field(default=None, max_length=1024)
     provider: str = "deepseek"
     model: str | None = None
-    custom_api_key: str | None = None
+    custom_api_key: str | None = Field(default=None, repr=False)
     custom_base_url: str | None = None
 
 
@@ -184,7 +187,7 @@ class AskCircuitPayload(BaseModel):
     history: list[dict[str, str]] = Field(default_factory=list, max_length=30)
     provider: str = "deterministic"
     model: str | None = None
-    custom_api_key: str | None = None
+    custom_api_key: str | None = Field(default=None, repr=False)
     custom_base_url: str | None = None
 
     @field_validator("question")
@@ -306,11 +309,13 @@ def create_app(
         key = str(proj_dir.resolve())
         with cache_lock:
             cached_rd = render_cache.get(key)
-            if cached_rd is not None:
-                return cached_rd
+            if cached_rd is not None and cached_rd[0] is proj:
+                return cached_rd[1]
         rd = extract_pcb_render_data(proj)
         with cache_lock:
-            render_cache.set(key, rd)
+            current = project_cache.get(key)
+            if current is not None and current[1] is proj:
+                render_cache.set(key, (proj, rd))
         return rd
 
     def _record_eco_cache(req: EcoRequest, res: Any, dumped: dict[str, Any]) -> None:
@@ -331,6 +336,36 @@ def create_app(
         if not STATIC_INDEX.exists():
             raise HTTPException(status_code=500, detail="前端静态页面 static/index.html 缺失")
         return HTMLResponse(content=STATIC_INDEX.read_text(encoding="utf-8"))
+
+    @app.get("/studio/{asset}")
+    def studio_asset(asset: str) -> Response:
+        types = {"review.js": "text/javascript", "studio.css": "text/css"}
+        if asset not in types:
+            raise HTTPException(status_code=404)
+        return Response(STATIC_INDEX.with_name(asset).read_bytes(), media_type=types[asset],
+                        headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/review/case5")
+    def review_case5() -> dict[str, Any]:
+        spec = _get_cases_map().get("case5-agent-semantic-eco")
+        if not spec or not spec.semantic_checks:
+            raise HTTPException(status_code=404, detail="当前样例集不含 Case 5")
+        try:
+            return replay_case5(_load_cached(spec.project_dir), spec.semantic_checks)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/api/project/quote")
+    def project_quote(
+        case_id: str | None = None,
+        project_dir: str | None = None,
+        unit_fen: int = Query(default=int(DEFAULT_SETUP_FEE_RMB * 100), ge=0, le=1000000),
+        free: int = Query(default=0, ge=0, le=100000),
+    ) -> dict[str, int]:
+        proj = _load_cached(_resolve_project_dir(case_id, project_dir))
+        bom = audit_bom_and_supply_chain(proj)
+        so = run_hardware_signoff(proj)
+        return setup_quote(bom.unique_extended_parts, len(so.cost_optimizations), unit_fen, free)
 
     @app.get("/vendor/easyeda-viewer.html", response_class=HTMLResponse)
     def vendor_easyeda_viewer() -> HTMLResponse:
@@ -521,6 +556,8 @@ def create_app(
 
     @app.get("/api/project/export/report.html")
     def api_export_report_html(
+        unit_fen: int = Query(default=int(DEFAULT_SETUP_FEE_RMB * 100), ge=0, le=1000000),
+        free: int = Query(default=0, ge=0, le=100000),
         case_id: str | None = Query(default=None),
         project_dir: str | None = Query(default=None),
     ) -> Response:
@@ -536,7 +573,7 @@ def create_app(
                 if base_key:
                     ai_rev = last_review_by_dir.get(base_key)
         return Response(
-            content=generate_signoff_html_report(proj, eco_result=eco_res, ai_review=ai_rev).encode("utf-8"),
+            content=generate_signoff_html_report(proj, eco_result=eco_res, ai_review=ai_rev, unit_fen=unit_fen, free=free).encode("utf-8"),
             media_type="text/html; charset=utf-8",
             headers={
                 "Content-Disposition": f'attachment; filename="{stem}_signoff_report.html"',
@@ -700,6 +737,7 @@ def create_app(
         proj_path = _resolve_project_dir(payload.case_id, payload.project_dir)
         explicit_actions: list[EcoAction] = []
         semantic_checks: dict[str, Any] = {}
+        spec = None
         if payload.case_id and not payload.project_dir:
             spec = _get_cases_map().get(payload.case_id)
             if spec is not None and payload.instruction.strip() == spec.instruction.strip():
@@ -707,6 +745,10 @@ def create_app(
                     explicit_actions = [EcoAction.model_validate(a) for a in spec.explicit_actions]
                 if spec.semantic_checks:
                     semantic_checks = dict(spec.semantic_checks)
+        if payload.custom_api_key and payload.custom_api_key.strip().startswith("sk-tp-"):
+            raise HTTPException(status_code=400, detail="套餐密钥请仅在支持的客户端中使用")
+        if semantic_checks and spec and spec.requires_llm_reasoning and payload.provider == "deterministic":
+            raise HTTPException(status_code=400, detail="该任务要求模型推导。请选择可用模型，或使用离线复核查看样例。")
         stamp = datetime.now().strftime("%y%m%d_%H%M%S")
         raw_tag = proj_path.name if payload.project_dir else (payload.case_id or proj_path.name)
         run_tag = _safe_download_stem(raw_tag)[:16].rstrip("._-") or "board"

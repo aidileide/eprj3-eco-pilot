@@ -438,8 +438,8 @@ def test_v28_frontend_html_contracts_layout_mirror_and_state_machine() -> None:
     """验证 index.html 修复后的布局、底层镜像、状态机竞态、基线联动与防崩契约。"""
     src = INDEX_HTML.read_text(encoding="utf-8")
 
-    # P1-7: 4 列单行 Tab 与 1280/1366 窄屏响应规则
-    assert "grid-template-columns: repeat(4, minmax(0, 1fr))" in src
+    # P1-7: 5 列单行 Tab 与 1280/1366 窄屏响应规则
+    assert "grid-template-columns: repeat(5, minmax(0, 1fr))" in src
     assert "@media (max-width: 1380px)" in src
     assert "max-width: 100vw" in src
 

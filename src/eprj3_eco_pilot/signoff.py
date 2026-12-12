@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from eprj3_eco_pilot.graph import audit_bom_and_supply_chain, is_global_power_net
+from eprj3_eco_pilot.graph import DEFAULT_SETUP_FEE_RMB, audit_bom_and_supply_chain, is_global_power_net
 from eprj3_eco_pilot.models import ProjectModel, SchComponent
 
 # 已通过本机嘉立创客户端 eda.lib_Device.getByLcscIds 实时核验的 Basic Part 替代目录
@@ -396,7 +396,7 @@ class CostOptimizationItem(BaseModel):
     footprint: str
     designators: list[str] = Field(default_factory=list)
     quantity: int = 1
-    estimated_savings_rmb: float = 20.0
+    estimated_savings_rmb: float = DEFAULT_SETUP_FEE_RMB
 
 
 class SignoffReport(BaseModel):
@@ -607,11 +607,11 @@ def find_basic_part(
                 continue
         if kind == "C" and min_voltage_v is not None:
             cat_v = _extract_voltage_v(item.get("lcsc_part_name"))
-            if cat_v is not None and cat_v + 1e-6 < min_voltage_v:
+            if cat_v is None or cat_v + 1e-6 < min_voltage_v:
                 continue
         if kind == "R" and max_tolerance_pct is not None and target_val > 0.0:
             cat_tol = _extract_tolerance_pct(item.get("lcsc_part_name"))
-            if cat_tol is not None and cat_tol > max_tolerance_pct + 1e-6:
+            if cat_tol is None or cat_tol > max_tolerance_pct + 1e-6:
                 continue
         candidates.append(item)
     return candidates[0] if candidates else None
@@ -1225,7 +1225,7 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
                     footprint=matched_basic["footprint"],
                     designators=list(grp.designators),
                     quantity=grp.quantity,
-                    estimated_savings_rmb=20.0,
+                    estimated_savings_rmb=grp.extended_fee_rmb,
                 )
             )
             for des in grp.designators:
@@ -1235,7 +1235,7 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
                         updates=_build_updates(matched_basic),
                         rationale=(
                             f"将扩展库 {des} ({grp.lcsc_part}, {grp.value}) 原地平替为同封装基础库 "
-                            f"{matched_basic['lcsc_part']} ({matched_basic['manufacturer_part']})，立省 ¥20 换料费"
+                            f"{matched_basic['lcsc_part']} ({matched_basic['manufacturer_part']})，预计节省 ¥20 换料费"
                         ),
                         source_rule="SIGNOFF-10",
                     )
@@ -1251,11 +1251,11 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
                 rule_id="SIGNOFF-10",
                 severity="MEDIUM",
                 category="嘉立创 SMT 成本",
-                title=f"发现 {len(cost_opts)} 组扩展库阻容可直接替换为 Basic Part（立省 ¥{total_savings:.0f}）",
+                title=f"发现 {len(cost_opts)} 组扩展库阻容可直接替换为 Basic Part（预计节省 ¥{total_savings:.0f}）",
                 designators=sorted({d for c in cost_opts for d in c.designators}),
                 detail=(
                     f"以下 {len(cost_opts)} 种扩展库完全可用同封装同规格基础库平替：{', '.join(f'{c.old_lcsc}→{c.new_lcsc}({c.value})' for c in cost_opts)}，"
-                    f"当前白交换料费 ¥{bom.estimated_extended_fee_rmb:.0f} -> 自愈后降至 ¥{ext_after:.0f}。"
+                    f"当前预估换料费 ¥{bom.estimated_extended_fee_rmb:.0f} -> 自愈后降至 ¥{ext_after:.0f}。"
                 ),
                 suggestion="一键运行自愈流水线原地替换 Supplier Part，零改走线直接省钱。",
                 auto_fixes=cost_fixes,
@@ -1326,7 +1326,7 @@ def render_signoff_comparison_markdown(before: SignoffReport, after: SignoffRepo
                 "| --- | --- | --- | --- |",
                 f"| **投产健康分** | `{before.health_score}/100` | **`{after.health_score}/100`** | `+{after.health_score - before.health_score}` |",
                 f"| **DRC 漏报致命雷 (`CRITICAL`)** | `{before.critical_count}` | **`{after.critical_count}`** | `-{before.critical_count - after.critical_count}` |",
-                f"| **SMT 扩展库换料费估算** | `¥{before.extended_fee_before_rmb:.0f}` | **`¥{after.extended_fee_before_rmb:.0f}`** | **立省 `¥{saved:.0f}`** |",
+                f"| **SMT 扩展库换料费估算** | `¥{before.extended_fee_before_rmb:.0f}` | **`¥{after.extended_fee_before_rmb:.0f}`** | **预计节省 `¥{saved:.0f}`** |",
                 "",
             ]
         )

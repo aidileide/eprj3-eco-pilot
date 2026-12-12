@@ -465,6 +465,21 @@ def _normalize_jlcpcb_class(raw: str | None) -> str:
     return txt
 
 
+DEFAULT_SETUP_FEE_RMB = 20.0
+
+
+def setup_quote(groups: int, replacements: int, unit_fen: int, free: int) -> dict[str, int]:
+    """按唯一扩展料组计价。前后各扣一次免收组数，不作用于器件数量。"""
+    if any(type(n) is not int or n < 0 for n in (groups, replacements, unit_fen, free)):
+        raise ValueError("计费参数应为非负整数")
+    if replacements > groups:
+        raise ValueError("替代组数超出原始扩展料组数")
+    before = max(0, groups - free) * unit_fen
+    after = max(0, groups - replacements - free) * unit_fen
+    return dict(groups=groups, replacements=replacements, unit_fen=unit_fen, free=free,
+                before_fen=before, after_fen=after, savings_fen=before - after)
+
+
 def audit_bom_and_supply_chain(project: ProjectModel) -> BomAuditReport:
     """分析工程原理图物料的立创料号覆盖率、基础库/扩展库占比与 SMT 换料费优化潜力。"""
     # 按 Designator 去重多部件符号（如 MCU U1A/U1B/U1C/U1D 在 BOM 中仅计 1 颗物理芯片）
@@ -530,7 +545,7 @@ def audit_bom_and_supply_chain(project: ProjectModel) -> BomAuditReport:
         ),
     ):
         lcsc, mfr_part, val, fp, norm_cls = grouped_meta[gkey]
-        fee = 20.0 if norm_cls == "Extended Part" else 0.0
+        fee = DEFAULT_SETUP_FEE_RMB if norm_cls == "Extended Part" else 0.0
         hint = None
         sorted_refs = sorted(refs)
         refs_label = (

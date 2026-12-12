@@ -593,7 +593,7 @@
 
     .ins-tabs {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-template-columns: repeat(5, minmax(0, 1fr));
       border-bottom: 1px solid var(--border);
       background: var(--bg-subtle);
       padding: 0 6px;
@@ -813,12 +813,14 @@
       .cad-status { font-size: 10.5px; padding-left: 6px; }
     }
   </style>
+  <link rel="stylesheet" href="/studio/studio.css" />
 </head>
 <body>
 <div class="shell">
   <header class="topbar">
     <div class="top-left">
       <div class="brand">
+        <svg class="pcb-logo" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="9" fill="#0c6253"/><path d="M7 10h10l6 6h5M7 23h5l6-6M9 16h3" fill="none" stroke="#fff" stroke-width="2.2"/><g fill="#fcda83"><circle cx="8" cy="10" r="2.6"/><circle cx="8" cy="23" r="2.6"/><circle cx="26" cy="16" r="2.6"/></g></svg>
         <span class="app-title">EPRJ3-ECO-Pilot</span>
         <span class="ver-tag">v2.7</span>
       </div>
@@ -829,12 +831,12 @@
         </button>
         <div class="picker-pop" id="board-picker">
           <div class="picker-hd">
-            <span>6 套真实 `.eprj3` 硬件基准与 Agent 挑战</span>
+            <span>示例工程与改版任务</span>
             <span>点击切换</span>
           </div>
           <div class="picker-list" id="picker-list"></div>
           <div class="picker-local">
-            <div style="font-size:11.5px;font-weight:600;color:var(--text);">打开本机任意 `.eprj3` 工程目录</div>
+            <div style="font-size:11.5px;font-weight:600;color:var(--text);">打开本地 .eprj3 工程</div>
             <div class="picker-local-row">
               <input type="text" id="inp-local-dir" placeholder="例: runs/local_boards/H610-eprj3 或 D:\pcb\my_board" />
               <button type="button" id="btn-load-local">打开</button>
@@ -854,12 +856,12 @@
         <input type="checkbox" id="chk-live-eda" />
         <span>联动桌面EDA</span>
       </label>
-      <button class="primary" id="btn-run">一键排雷并自愈</button>
+      <button class="primary" id="btn-run" disabled>检查并修复</button>
       <button id="btn-activate-eda" title="置顶本机嘉立创EDA专业版窗口">
         <span class="dot" id="cli-dot" style="margin-right:4px"></span>置顶EDA
       </button>
       <div class="export-wrap">
-        <button id="btn-export-menu" type="button" title="一键导出嘉立创 SMT BOM、CPL 坐标与单文件签核报告">导出 ▾</button>
+        <button id="btn-export-menu" disabled type="button" title="一键导出嘉立创 SMT BOM、CPL 坐标与单文件签核报告">导出 ▾</button>
         <div class="export-pop" id="export-pop">
           <button type="button" data-export="bom">嘉立创 SMT BOM (.csv)</button>
           <button type="button" data-export="cpl">贴片坐标 CPL (.csv)</button>
@@ -872,6 +874,16 @@
 
   <main class="main">
     <section class="viewport" id="viewport">
+      <div class="review-tools">
+        <form id="find-form" role="search">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+          <input id="find-part" aria-label="定位位号、料号或网络" placeholder="查找位号、料号或网络" autocomplete="off" maxlength="120" list="find-list">
+          <datalist id="find-list"></datalist>
+          <button type="submit" title="定位（按 / 聚焦搜索）">定位</button>
+        </form>
+        <span id="find-status" role="status"></span>
+        <button type="button" id="replay-open" disabled>Agent 案例复核</button>
+      </div>
       <div class="stage">
         <!-- 1) 官方 easyeda-viewer 同源图纸视口 -->
         <div id="viewer-wrap">
@@ -887,7 +899,7 @@
           <iframe id="viewer-iframe" src="/vendor/easyeda-viewer.html?chrome=canvas&amp;lang=zh&amp;theme=light"></iframe>
         </div>
 
-        <!-- 2) 物理仿真 HiDPI Canvas 视口 -->
+        <!-- 2) PCB 布局 HiDPI Canvas 视口 -->
         <div id="pcb-wrap">
           <canvas id="pcb-canvas"></canvas>
         </div>
@@ -916,7 +928,7 @@
       <!-- 底部原生全宽 CAD 控制状态栏（永不遮挡画布） -->
       <div class="viewport-bar">
         <button class="seg-btn active" id="view-viewer">官方图纸</button>
-        <button class="seg-btn" id="view-pcb">物理仿真</button>
+        <button class="seg-btn" id="view-pcb">PCB 布局</button>
         <button class="seg-btn" id="view-topo">拓扑子图</button>
         <span id="rev-switch-wrap" style="display:none;gap:4px;align-items:center;margin-left:4px;">
           <span class="vsep"></span>
@@ -948,7 +960,7 @@
         <div class="score-row">
           <div><span class="score-num" id="ov-score">--</span><span class="score-denom">/100</span></div>
           <div class="mini-stats">
-            <span>致命雷 <b id="ov-crit">-</b></span>
+            <span>严重问题 <b id="ov-crit">-</b></span>
             <span><span id="ov-save-label">可省</span> <b id="ov-save">-</b></span>
             <span>锁定 <b id="ov-lock">-</b></span>
           </div>
@@ -984,14 +996,28 @@
       </div>
 
       <nav class="ins-tabs">
-        <button class="tab-btn active" data-tab="pane-issues">问题与省钱</button>
-        <button class="tab-btn" data-tab="pane-exec">执行与 Diff</button>
-        <button class="tab-btn" data-tab="pane-bom">BOM 物料</button>
+        <button class="tab-btn active" data-tab="pane-issues">检查结果</button>
+        <button class="tab-btn" data-tab="pane-review">改版复核</button>
+        <button class="tab-btn" data-tab="pane-exec">执行日志</button>
+        <button class="tab-btn" data-tab="pane-bom">物料</button>
         <button class="tab-btn" data-tab="pane-qa">AI 问答</button>
       </nav>
       <div class="ins-body">
         <div class="pane active" id="pane-issues">
           <div id="issues-host">正在分析电路拓扑与嘉立创物料...</div>
+        </div>
+        <div class="pane" id="pane-review">
+          <div id="review-host"></div>
+          <section class="rate-box">
+            <h3>换料费试算</h3>
+            <p>仅计算当前版本可替换的扩展料，按料组计费。上方概览采用默认单价。</p>
+            <div class="rate-fields">
+              <label>每组单价（元）<input type="number" min="0" max="10000" step="0.01" value="20" id="rate" required></label>
+              <label>免收组数<input type="number" min="0" max="100000" step="1" value="0" id="free" required></label>
+            </div>
+            <output id="cost-output" aria-live="polite"></output>
+            <button type="button" id="quote-export">导出含试算的签核报告</button>
+          </section>
         </div>
         <div class="pane" id="pane-exec">
           <div id="exec-steps"></div>
@@ -1035,20 +1061,21 @@
 <div class="modal-mask" id="settings-mask">
   <div class="modal">
     <div class="modal-hd">
-      <span>推理模型与压力测试设置</span>
+      <span>模型与工具设置</span>
       <button id="btn-close-settings">关闭</button>
     </div>
     <div class="modal-bd">
+      <div id="model-tip" hidden>此改版任务需要模型，请选择 AI Agent 模式。仅查看历史案例无需模型。</div>
       <div class="field">
         <label for="sel-engine">推理规划模式</label>
         <select id="sel-engine">
-          <option value="deterministic">离线确定性硬件规则引擎（免密钥零误差，日常兜底）</option>
-          <option value="custom">真 AI Agent 深度模式（云端 API / 中转站多轮工具规划与反思纠错）</option>
+          <option value="deterministic">离线规则检查（不需要密钥）</option>
+          <option value="custom">AI Agent · 使用模型与工具</option>
         </select>
       </div>
       <div id="custom-llm-box" style="display:none;background:var(--bg-subtle);border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:12px;">
         <div class="field">
-          <label for="llm-provider">厂商适配器（支持 13 家内置厂商，自动识别本机 .env 凭据）</label>
+          <label for="llm-provider">模型服务商</label>
           <select id="llm-provider">
             <option value="deepseek">deepseek · DeepSeek (深度求索)</option>
           </select>
@@ -1059,6 +1086,7 @@
           <div class="preset-links">
             <span>快捷操作：</span>
             <button class="link-btn" data-preset-action="clear-env">恢复 .env 默认</button>
+            <button class="link-btn" data-provider="scnet" data-url="" data-model="">SCNet</button>
             <button class="link-btn" data-provider="deepseek" data-url="" data-model="">DeepSeek</button>
             <button class="link-btn" data-provider="openai" data-url="" data-model="">OpenAI / 网关</button>
             <button class="link-btn" data-provider="anthropic-compat" data-url="" data-model="">Claude 兼容</button>
@@ -1067,8 +1095,9 @@
           </div>
         </div>
         <div class="field">
+          <p id="scnet-help" hidden>工作台直连使用 SCNet 通用密钥，按量计费。请核对账户可用的模型 ID。使用 Token Plan 时，请在支持的客户端中设置套餐密钥，再通过下方 MCP 配置连接工程。</p>
           <label for="llm-key">API Key（仅当前会话内存使用，若 .env 已配好请留空）</label>
-          <input type="password" id="llm-key" placeholder="sk-...（本机 .env 已就绪时无需重复填写）" />
+          <input type="password" autocomplete="off" id="llm-key" placeholder="sk-...（本机 .env 已就绪时无需重复填写）" />
           <div id="llm-key-warn" style="display:none;color:var(--crit);font-size:11px;margin-top:4px;">检测到你填入了 URL（http/https），请将其粘贴至上方「自定义 Base URL」，此处仅填写 API Key（如 sk-...）。</div>
         </div>
         <div class="field" style="margin-bottom:8px;">
@@ -1081,7 +1110,7 @@
         </div>
       </div>
       <details class="pass-fold" style="margin-bottom:10px;">
-        <summary>挂载到 DeepSeek Harness / Claude Code / Antigravity（免配 API 套餐模式）</summary>
+        <summary>使用 MCP 连接外部客户端（含 SCNet Token Plan）</summary>
         <div style="padding-top:8px;font-size:12px;color:var(--text-2);">
           <div style="margin-bottom:6px;">将下方 MCP JSON 配置贴入 Harness 的 <code class="mono">mcpServers</code>，即可用宿主订阅模型直接调用我们的 <b>9 项专业硬件工具</b>：</div>
           <pre id="mcp-cfg-pre" class="mono" style="margin:0 0 6px;padding:8px;background:#f8fafc;border:1px solid var(--border);border-radius:6px;font-size:11px;overflow:auto;">载入中...</pre>
@@ -1129,6 +1158,7 @@ const S = {
   signoffAfter: null,
   lastRun: null,
   bomFilter: "all",
+  autoSwitchedForLlm: false,
   viewMode: "viewer", // viewer | pcb | topo
   theme: "green",
   flipBack: false,
@@ -1150,7 +1180,7 @@ const S = {
   loadAbortCtrl: null,
   impactAbortCtrl: null,
   sseAbortCtrl: null,
-  autoSwitchedForLlm: false,
+
 };
 
 function esc(v) {
@@ -1191,21 +1221,33 @@ function currentDfm() {
 
 function beginProjectSwitch() {
   S.projectEpoch += 1;
+  if (S.autoSwitchedForLlm) {
+    S.autoSwitchedForLlm = false;
+    document.getElementById("sel-engine").value = "deterministic";
+    document.getElementById("custom-llm-box").style.display = "none";
+    syncEngineBadge();
+  }
+  resetReview();
+  S.overview = S.signoffBefore = S.dfm = S.impact = null;
+  document.getElementById("issues-host").textContent = "正在加载工程…";
+  document.getElementById("bom-host").replaceChildren();
+  document.getElementById("btn-export-menu").disabled = true;
+  document.getElementById("find-part").disabled = true;
   if (S.loadAbortCtrl) { try { S.loadAbortCtrl.abort(); } catch {} S.loadAbortCtrl = null; }
   if (S.impactAbortCtrl) { try { S.impactAbortCtrl.abort(); } catch {} S.impactAbortCtrl = null; }
   if (S.sseAbortCtrl) { try { S.sseAbortCtrl.abort(); } catch {} S.sseAbortCtrl = null; }
   S.running = false;
   const btn = document.getElementById("btn-run");
-  if (btn) btn.disabled = false;
+  if (btn) btn.disabled = true;
   return S.projectEpoch;
 }
 
 function getActionButtonLabel(spec) {
-  if (!spec) return "一键排雷并自愈";
-  if (spec.requires_llm_reasoning) return "运行真 Agent 跨网表改版";
+  if (!spec) return "检查并修复";
+  if (spec.requires_llm_reasoning) return "运行 Agent 改版";
   if (spec.expected_rollback) return "运行安全拦截测试";
   if (spec.case_id.includes("audit")) return "运行全板体检审计";
-  return "一键排雷并自愈";
+  return "检查并修复";
 }
 
 function projectQueryParam(projDirOverride = null) {
@@ -1283,7 +1325,7 @@ function loadOfficialViewerProject(projDirOverride = null, revision = "R0", expe
     } catch (err) {
       if (reqId !== S.viewerReqSeq || expectedEpoch !== S.projectEpoch) return;
       st.textContent = `查看器加载受限 (${err.message})`;
-      pillsHost.innerHTML = `<span class="viewer-status">请切换「物理仿真」查看本板（${esc(err.message)}）</span>`;
+      pillsHost.innerHTML = `<span class="viewer-status">请切换「PCB 布局」查看本板（${esc(err.message)}）</span>`;
     }
   });
   return S.viewerQueue;
@@ -1348,7 +1390,7 @@ function renderBoardPickerList() {
     const crit = st.critical_count || 0;
     const save = st.potential_savings_rmb || 0;
     let badgeCls = crit > 0 ? "crit" : (c.expected_rollback || save > 0 ? "warn" : "ok");
-    let badgeTxt = crit > 0 ? `${crit} 雷 / 省¥${save}` : (save > 0 ? `可省 ¥${save}` : (c.expected_rollback ? "回滚护栏" : `${st.health_score ?? "--"}/100`));
+    let badgeTxt = crit > 0 ? `${crit} 项风险 / 省¥${save}` : (save > 0 ? `可省 ¥${save}` : (c.expected_rollback ? "回滚护栏" : `${st.health_score ?? "--"}/100`));
     return `
       <div class="picker-item ${active ? "active" : ""}" data-case="${esc(c.case_id)}">
         <div>
@@ -1377,6 +1419,7 @@ function updateTopAndOverview() {
   const ov = S.overview;
   if (!b || !ov) return;
 
+  renderReview();
   const curSo = currentSignoff();
   const chip = document.getElementById("top-status");
   const dot = document.getElementById("top-dot");
@@ -1395,7 +1438,7 @@ function updateTopAndOverview() {
     chip.className = isCrit ? "status-chip crit" : "status-chip ok";
     dot.className = isCrit ? "dot crit" : "dot ok";
     txt.textContent =
-      `[基线] ${b.health_score}/100 · ${b.critical_count} 雷` +
+      `[基线] ${b.health_score}/100 · ${b.critical_count} 项风险` +
       (b.total_potential_savings_rmb > 0 ? ` · 可省 ¥${b.total_potential_savings_rmb}` : "");
     scoreEl.textContent = String(b.health_score);
     saveLabelEl.textContent = "可省";
@@ -1409,11 +1452,11 @@ function updateTopAndOverview() {
     chip.className = "status-chip ok";
     dot.className = "dot ok";
     txt.textContent =
-      `${b.health_score} → ${a.health_score}/100 · ${a.critical_count} 雷` +
-      (savedAmt > 0 ? ` · 已省 ¥${savedAmt}` : (remainSav > 0 ? ` · 可省 ¥${remainSav}` : ""));
+      `${b.health_score} → ${a.health_score} · ${a.critical_count} 项风险` +
+      (savedAmt > 0 ? ` · 预计省 ¥${savedAmt}` : (remainSav > 0 ? ` · 可省 ¥${remainSav}` : ""));
     scoreEl.textContent = `${b.health_score} → ${a.health_score}`;
     if (savedAmt > 0) {
-      saveLabelEl.textContent = "已省";
+      saveLabelEl.textContent = "预计省";
       saveEl.textContent = `¥${savedAmt}`;
     } else if (remainSav > 0) {
       saveLabelEl.textContent = "可省";
@@ -1426,15 +1469,24 @@ function updateTopAndOverview() {
   } else if (res && res.status === "ROLLED_BACK") {
     chip.className = "status-chip ok";
     dot.className = "dot ok";
-    txt.textContent = "越界已拦截 · SHA-256 100%";
+    txt.textContent = res.rollback_verified ? "已回滚 · 摘要一致" : "回滚待核验";
+    if (!res.rollback_verified) { chip.className = "status-chip crit"; dot.className = "dot crit"; }
     scoreEl.textContent = String(curSo.health_score);
     saveLabelEl.textContent = "状态";
-    saveEl.textContent = "已复原";
+    saveEl.textContent = res.rollback_verified ? "已复原" : "待核验";
     lockEl.textContent = `${res.constraint_lock.locked_designators.length} 项`;
+  } else if (res?.status === "FAILED") {
+    chip.className = "status-chip crit";
+    dot.className = "dot crit";
+    txt.textContent = "执行失败 · 查看日志";
+    scoreEl.textContent = String(b.health_score);
+    saveLabelEl.textContent = "可省";
+    saveEl.textContent = `¥${b.total_potential_savings_rmb}`;
+    lockEl.textContent = `${S.impact?.constraint_lock?.locked_designators?.length ?? 0} 项`;
   } else if (b.critical_count > 0) {
     chip.className = "status-chip crit";
     dot.className = "dot crit";
-    txt.textContent = `${b.health_score}/100 · ${b.critical_count} 雷` + (b.total_potential_savings_rmb > 0 ? ` · 可省 ¥${b.total_potential_savings_rmb}` : "");
+    txt.textContent = `${b.health_score}/100 · ${b.critical_count} 项风险` + (b.total_potential_savings_rmb > 0 ? ` · 可省 ¥${b.total_potential_savings_rmb}` : "");
     scoreEl.textContent = String(b.health_score);
     saveLabelEl.textContent = "可省";
     saveEl.textContent = `¥${b.total_potential_savings_rmb}`;
@@ -1442,7 +1494,7 @@ function updateTopAndOverview() {
   } else {
     chip.className = "status-chip ok";
     dot.className = "dot ok";
-    txt.textContent = `${b.health_score}/100` + (b.total_potential_savings_rmb > 0 ? ` · 可省 ¥${b.total_potential_savings_rmb}` : " · 0 致命雷");
+    txt.textContent = `${b.health_score}/100` + (b.total_potential_savings_rmb > 0 ? ` · 可省 ¥${b.total_potential_savings_rmb}` : " · 0 严重问题");
     scoreEl.textContent = String(b.health_score);
     saveLabelEl.textContent = "可省";
     saveEl.textContent = `¥${b.total_potential_savings_rmb}`;
@@ -1457,6 +1509,7 @@ function updateTopAndOverview() {
   const spec = S.cases.find((c) => c.case_id === S.activeCaseId);
   const labelName = S.customProjectDir ? `本地: ${ov.project_name}` : (spec?.board_name || ov.project_name);
   document.getElementById("picker-name").textContent = labelName;
+  document.getElementById("picker-name").title = labelName;
   document.getElementById("picker-pill").textContent = `${ov.sch_parts_count} 器件 ▾`;
 
   document.getElementById("task-preview").textContent = document.getElementById("inp-instruction").value.trim() || "无改版指令";
@@ -1496,7 +1549,7 @@ function showComponentCard(des) {
   clsEl.className = "badge " + (cls === "Basic Part" ? "ok" : (cls === "Extended Part" ? "warn" : ""));
 
   const lockedSet = new Set(S.impact?.constraint_lock?.locked_designators || []);
-  const lockState = lockedSet.has(des) ? "0.00 mil 物理锁死" : "当前改版影响域";
+  const lockState = lockedSet.has(des) ? "已纳入位置约束" : "当前改版影响域";
   const netsStr = (comp.nets || []).slice(0, 6).join(", ") || "-";
 
   document.getElementById("cc-grid").innerHTML = `
@@ -1510,7 +1563,7 @@ function showComponentCard(des) {
   card.classList.add("open");
 }
 
-/* ==================== 物理仿真 HiDPI Canvas PCB 渲染器 ==================== */
+/* ==================== PCB 布局 HiDPI Canvas PCB 渲染器 ==================== */
 function fitBoardToCanvas() {
   if (!S.overview) return;
   const canvas = document.getElementById("pcb-canvas");
@@ -1531,8 +1584,7 @@ function focusOnDesignator(des) {
   S.selectedDes = des;
   showComponentCard(des);
   highlightInOfficialViewer([des]);
-  document.getElementById("inp-targets").value = des;
-  refreshImpact(false);
+  // 单击只定位，切换改版锚点需明确点击属性卡中的按钮。
 
   if (S.viewMode === "pcb") {
     const hit = S.compBboxes.find((c) => c.des === des);
@@ -1908,13 +1960,21 @@ function drawPcb() {
       ctx.restore();
     }
   };
+  const diff = document.getElementById("diff-layer")?.checked
+    ? new Map((S.lastRun?.eco_diff?.modified_components || []).map(m => [m.designator, m]))
+    : new Map();
   const zoomRatio = S.cam.baseScale > 0 ? S.cam.scale / S.cam.baseScale : 1;
   for (const box of newBboxes) {
-    if (critMap[box.des]) drawFocusFrame(box, "#ef4444", `${box.des} 隐患`, "#dc2626");
+    const changed = diff.get(box.des);
+    if (changed) {
+      const color = changed.changes?.value ? "#79dfff" : "#ffdb6d";
+      const name = changed.changes?.value ? "规格" : "其他";
+      drawFocusFrame(box, color, zoomRatio > 1.6 || S.hoveredDes === box.des ? box.des + " · " + name : "", "#123e46");
+    } else if (critMap[box.des]) drawFocusFrame(box, "#ef4444", `${box.des} 隐患`, "#dc2626");
     else if (saveMap[box.des]) {
       const showTag = S.selectedDes === box.des || S.hoveredDes === box.des || zoomRatio >= 1.85;
-      const saveAmt = Number(saveMap[box.des].estimated_savings_rmb ?? 20);
-      drawFocusFrame(box, "#f59e0b", showTag ? `${box.des} 省¥${saveAmt}` : "", "#b45309");
+      const saveAmt = Number(saveMap[box.des].estimated_savings_rmb ?? 0);
+      drawFocusFrame(box, "#f59e0b", showTag ? `${box.des} 所在组预计省 ¥${saveAmt}` : "", "#b45309");
     }
     if (S.selectedDes === box.des || S.hoveredDes === box.des) drawFocusFrame(box, "#38bdf8", "", "");
   }
@@ -2007,21 +2067,25 @@ function renderIssuesPane() {
 
   let summaryHtml = "";
   if (S.showingBaseline) {
-    summaryHtml = `<div class="summary-box ${so.critical_count > 0 ? "crit" : ""}"><div class="summary-title">[改版前基线] 检出 ${so.critical_count} 项漏报雷 + 可省换料费 ¥${so.total_potential_savings_rmb}</div><div class="summary-sub">当前正在对比查看改版前原始基线；点击底部「改版后」可切回自愈版本。</div></div>`;
+    summaryHtml = `<div class="summary-box ${so.critical_count > 0 ? "crit" : ""}"><div class="summary-title">[改版前基线] 检出 ${so.critical_count} 项严重问题 + 可省换料费 ¥${so.total_potential_savings_rmb}</div><div class="summary-sub">当前正在对比查看改版前原始基线；点击底部「改版后」可切回自愈版本。</div></div>`;
   } else if (S.signoffAfter && S.signoffBefore && S.lastRun?.status === "PASSED") {
     const feeB = S.lastRun.bom_before.estimated_extended_fee_rmb;
     const feeA = S.lastRun.bom_after ? S.lastRun.bom_after.estimated_extended_fee_rmb : S.signoffAfter.extended_fee_before_rmb;
     const saved = Math.max(0, feeB - feeA);
-    summaryHtml = `<div class="summary-box ok"><div class="summary-title">自愈与复验通过 · ${S.signoffBefore.health_score} → ${S.signoffAfter.health_score}/100</div><div class="summary-sub">致命隐患 ${S.signoffBefore.critical_count} → ${S.signoffAfter.critical_count}，SMT 扩展换料费 ¥${feeB} → ¥${feeA}${saved > 0 ? `（立省 ¥${saved}）` : ""}，锁定 ${S.lastRun.constraint_lock.locked_designators.length} 颗封装 0.00 mil。</div></div>`;
+    summaryHtml = `<div class="summary-box ok"><div class="summary-title">自愈与复验通过 · ${S.signoffBefore.health_score} → ${S.signoffAfter.health_score}/100</div><div class="summary-sub">致命隐患 ${S.signoffBefore.critical_count} → ${S.signoffAfter.critical_count}，SMT 扩展换料费 ¥${feeB} → ¥${feeA}${saved > 0 ? `（预计省 ¥${saved}）` : ""}，锁定 ${S.lastRun.constraint_lock.locked_designators.length} 个器件。</div></div>`;
   } else if (S.lastRun?.status === "ROLLED_BACK") {
-    summaryHtml = `<div class="summary-box ok"><div class="summary-title">安全护栏已阻断越界改版</div><div class="summary-sub">物理边界校验失败，已触发 SnapshotManager 将全部工程文件复原（SHA-256 100% 字节一致）。</div></div>`;
+    summaryHtml = S.lastRun.rollback_verified
+      ? '<div class="summary-box ok"><div class="summary-title">已阻止改版，回滚后文件摘要一致</div></div>'
+      : '<div class="summary-box crit"><div class="summary-title">回滚尚未核验，请检查执行日志</div></div>';
+  } else if (S.lastRun?.status === "FAILED") {
+    summaryHtml = '<div class="summary-box crit">本次任务未通过，请检查执行日志。当前显示原始工程。</div>';
   } else if (so.critical_count > 0 || so.total_potential_savings_rmb > 0) {
-    summaryHtml = `<div class="summary-box ${so.critical_count > 0 ? "crit" : ""}"><div class="summary-title">检出 ${so.critical_count} 项漏报雷 + 可省换料费 ¥${so.total_potential_savings_rmb}</div><div class="summary-sub">点击下方条目或位号即可在官方图纸与 PCB 上同步高亮定位；点右上角主按钮原地自愈。</div></div>`;
+    summaryHtml = `<div class="summary-box ${so.critical_count > 0 ? "crit" : ""}"><div class="summary-title">检出 ${so.critical_count} 项严重问题 + 可省换料费 ¥${so.total_potential_savings_rmb}</div><div class="summary-sub">点击位号在图中定位。修复仅写入工作副本。</div></div>`;
   } else {
-    summaryHtml = `<div class="summary-box ok"><div class="summary-title">投产体检通过 · ${so.health_score}/100</div><div class="summary-sub">未发现致命设计逻辑漏洞，机械边界与连接器完整锁定。</div></div>`;
+    summaryHtml = `<div class="summary-box ok"><div class="summary-title">投产体检通过 · ${so.health_score}/100</div><div class="summary-sub">当前规则未发现严重问题，请结合使用条件复核。</div></div>`;
   }
 
-  const actionable = (so.findings || []).filter((f) => f.severity !== "PASS");
+  const actionable = (so.findings || []).filter((f) => f.severity !== "PASS" && !(f.rule_id === "SIGNOFF-10" && so.cost_optimizations?.length));
   const passed = (so.findings || []).filter((f) => f.severity === "PASS");
 
   let bodyHtml = summaryHtml;
@@ -2047,14 +2111,14 @@ function renderIssuesPane() {
           </div>
         </div>`;
     }).join("");
-    bodyHtml += `<div class="sec-hd"><span>AI 深度电路语义审图（方向 9）</span><span class="mono">${esc(rev.model || "")} · ${rev.duration_ms || 0}ms</span></div>`;
+    bodyHtml += `<div class="sec-hd"><span>AI 电路审图</span><span class="mono">${esc(rev.model || "")} · ${rev.duration_ms || 0}ms</span></div>`;
     bodyHtml += `<div class="summary-box"><div class="summary-title">${esc(rev.summary || "已完成语义审图")}</div>${notesHtml}</div>${sfHtml}`;
   } else {
-    bodyHtml += `<div class="sec-hd"><span>AI 深度电路语义审图（方向 9）</span><button type="button" id="btn-run-ai-review" style="padding:2px 8px;font-size:11px;">运行深度审图</button></div>`;
+    bodyHtml += `<div class="sec-hd"><span>AI 电路审图</span><button type="button" id="btn-run-ai-review" style="padding:2px 8px;font-size:11px;">运行深度审图</button></div>`;
   }
 
   if (actionable.length) {
-    bodyHtml += `<div class="sec-hd"><span>电气逻辑与可制造性隐患</span><span>${actionable.length} 项</span></div>`;
+    bodyHtml += `<div class="sec-hd"><span>待处理事项</span><span>${actionable.length} 项</span></div>`;
     actionable.forEach((f) => {
       const cls = f.severity === "CRITICAL" ? "crit" : "warn";
       const pills = (f.designators || []).slice(0, 10).map((d) => `<span class="des-pill" data-pill-des="${esc(d)}">${esc(d)}</span>`).join("");
@@ -2071,7 +2135,7 @@ function renderIssuesPane() {
   }
 
   if ((so.cost_optimizations || []).length) {
-    bodyHtml += `<div class="sec-hd"><span>立创基础库无损平替方案（省换料费）</span><span>¥${so.total_potential_savings_rmb}</span></div>`;
+    bodyHtml += `<div class="sec-hd"><span>基础库替代建议</span><span>¥${so.total_potential_savings_rmb}</span></div>`;
     so.cost_optimizations.forEach((c) => {
       bodyHtml += `
         <div class="issue-item warn" data-focus-des="${esc(c.designators[0] || "")}">
@@ -2201,7 +2265,7 @@ function renderExecResult(res) {
     `<tr><td class="mono">网:${esc(w.net_name)}</td><td>铜皮加粗 ${w.segments_widened} 段：${w.min_width_before_mil} → <b>${w.min_width_after_mil} mil</b></td></tr>`
   ).join("");
   const reasoningHtml = plan.reasoning_summary
-    ? `<div class="summary-box" style="margin-bottom:8px;"><div class="summary-title">AI 规划推导链</div><div class="summary-sub">${esc(plan.reasoning_summary)}</div></div>`
+    ? `<div class="summary-box" style="margin-bottom:8px;"><div class="summary-title">改版依据</div><div class="summary-sub">${esc(plan.reasoning_summary)}</div></div>`
     : "";
   const traceHtml = trace.length
     ? `<div class="sec-hd"><span>AI 自主工具调用轨迹 (${trace.length} 次)</span><span class="mono">${rec ? `${rec.prompt_tokens}/${rec.completion_tokens} tok` : ""}</span></div>` +
@@ -2306,7 +2370,7 @@ async function refreshImpact(redraw = true, expectedEpoch = S.projectEpoch) {
   }
 }
 
-async function loadCurrentProjectViews(instruction, targets, hops, liveRecommended, actionLabel, expectedEpoch = S.projectEpoch) {
+async function loadCurrentProjectViews(instruction, targets, hops, _liveRecommended, actionLabel, expectedEpoch = S.projectEpoch) {
   S.signoffAfter = null;
   S.lastRun = null;
   S.aiReview = null;
@@ -2327,8 +2391,9 @@ async function loadCurrentProjectViews(instruction, targets, hops, liveRecommend
   document.getElementById("inp-instruction").value = instruction;
   document.getElementById("inp-targets").value = targets;
   document.getElementById("inp-hops").value = String(hops ?? 1);
-  document.getElementById("chk-live-eda").checked = Boolean(liveRecommended);
+  document.getElementById("chk-live-eda").checked = false;
   document.getElementById("btn-run").textContent = actionLabel;
+  document.getElementById("model-tip").hidden = true;
   renderExecSteps({});
   document.getElementById("exec-diff-host").innerHTML = `<div style="color:var(--text-3);font-size:12px">点击右上角「${esc(actionLabel)}」启动 4-Agent 检查与自愈。</div>`;
   document.getElementById("raw-logs").textContent = "暂无日志";
@@ -2344,6 +2409,9 @@ async function loadCurrentProjectViews(instruction, targets, hops, liveRecommend
     ]);
     if (expectedEpoch !== S.projectEpoch) return;
     S.overview = ov;
+    document.getElementById("btn-run").disabled = false;
+    document.getElementById("btn-export-menu").disabled = false;
+    document.getElementById("find-part").disabled = false;
     S.baselineOverview = ov;
     S.signoffBefore = so;
     S.dfmBefore = dfmRep;
@@ -2357,6 +2425,7 @@ async function loadCurrentProjectViews(instruction, targets, hops, liveRecommend
     renderBomPane();
     updateTopAndOverview();
     if (S.viewMode === "pcb") fitBoardToCanvas();
+    if (S.activeCaseId === exampleId) openReview();
     loadOfficialViewerProject(null, "baseline", expectedEpoch);
   } catch (err) {
     if (err?.name === "AbortError" || expectedEpoch !== S.projectEpoch) return;
@@ -2366,26 +2435,21 @@ async function loadCurrentProjectViews(instruction, targets, hops, liveRecommend
   }
 }
 
-async function selectCase(caseId) {
+async function selectCase(caseId, offline = false) {
   const epoch = beginProjectSwitch();
   S.customProjectDir = null;
   S.activeCaseId = caseId;
   const spec = S.cases.find((c) => c.case_id === caseId);
   if (!spec) return;
-  if (spec.requires_llm_reasoning && document.getElementById("sel-engine").value !== "custom") {
-    const readyProv = S.providers.find((p) => p.configured && p.id !== "ollama") || S.providers.find((p) => p.configured);
-    if (readyProv) {
-      document.getElementById("sel-engine").value = "custom";
-      document.getElementById("custom-llm-box").style.display = "block";
-      document.getElementById("llm-provider").value = readyProv.id;
-      S.autoSwitchedForLlm = true;
-      syncProviderPlaceholders();
-    }
-  } else if (!spec.requires_llm_reasoning && S.autoSwitchedForLlm) {
-    document.getElementById("sel-engine").value = "deterministic";
-    document.getElementById("custom-llm-box").style.display = "none";
-    S.autoSwitchedForLlm = false;
-    syncEngineBadge();
+  // 只有手动选择实时任务且当前厂商已就绪时才自动切换。离线复核不启用模型。
+  const engine = document.getElementById("sel-engine");
+  const selected = getSelectedProviderSpec();
+  if (!offline && spec.requires_llm_reasoning && engine.value !== "custom"
+      && selected?.configured && selected.id !== "ollama") {
+    S.autoSwitchedForLlm = true;
+    engine.value = "custom";
+    document.getElementById("custom-llm-box").style.display = "block";
+    syncProviderPlaceholders();
   }
   await loadCurrentProjectViews(
     spec.instruction,
@@ -2417,7 +2481,7 @@ async function loadLocalProject(rawDir) {
       (info.default_targets || ["R1"]).join(","),
       1,
       false,
-      info.critical_count > 0 || info.potential_savings_rmb > 0 ? "一键排雷并自愈" : "运行全板体检审计",
+      info.critical_count > 0 || info.potential_savings_rmb > 0 ? "检查并修复" : "运行全板体检审计",
       epoch
     );
   } catch (err) {
@@ -2428,21 +2492,20 @@ async function loadLocalProject(rawDir) {
 
 async function bootstrap() {
   try {
-    try {
-      const h = await fetchJson("/api/health");
+    fetchJson("/api/health").then((h) => {
       document.getElementById("cli-dot").className = (h.lceda_available && h.lceda_doctor && !h.lceda_doctor.error) ? "dot ok" : "dot";
-    } catch { /* ignore */ }
+    }).catch(() => {});
 
     const [casesRes, benchRes, provRes] = await Promise.all([
       fetchJson("/api/cases"),
-      fetchJson("/api/benchmark"),
-      fetchJson("/api/providers"),
+      fetchJson("/api/benchmark").catch(() => ({rows: []})),
+      fetchJson("/api/providers").catch(() => ({providers: []})),
     ]);
     S.cases = casesRes.cases || [];
     S.providers = provRes.providers || [];
     const provSel = document.getElementById("llm-provider");
     if (S.providers.length) {
-      const preferred = S.providers.find((p) => p.id === "deepseek" && p.configured) || S.providers.find((p) => p.configured) || S.providers[0];
+      const preferred = S.providers.find((p) => p.id === "scnet" && p.configured) || S.providers.find((p) => p.id === "deepseek" && p.configured) || S.providers.find((p) => p.configured) || S.providers[0];
       provSel.innerHTML = S.providers.map((p) => {
         const tag = p.configured ? (p.uses_relay ? " [已就绪·网关]" : " [已就绪]") : "";
         return `<option value="${esc(p.id)}">${esc(p.id)} · ${esc(p.vendor)} (${esc(p.effective_model)})${esc(tag)}</option>`;
@@ -2480,6 +2543,12 @@ async function bootstrap() {
 
 async function runWorkflow() {
   if (S.running || (!S.activeCaseId && !S.customProjectDir)) return;
+  if (S.activeCaseId === "case5-agent-semantic-eco" && document.getElementById("sel-engine").value !== "custom") {
+    document.getElementById("btn-open-settings").click();
+    document.getElementById("sel-engine").focus();
+    document.getElementById("model-tip").hidden = false;
+    return;
+  }
   if (document.getElementById("sel-engine").value === "custom" && !validateApiKeyNotUrl()) {
     mask.classList.add("open");
     document.getElementById("llm-key").focus();
@@ -2491,6 +2560,7 @@ async function runWorkflow() {
   S.sseAbortCtrl = ctrl;
 
   S.running = true;
+  document.getElementById("replay-open").disabled = true;
   const btn = document.getElementById("btn-run");
   const prevLabel = btn.textContent;
   btn.disabled = true;
@@ -2551,12 +2621,21 @@ async function runWorkflow() {
       }
     } else if (evName === "result") {
       gotTerminal = true;
+      S.diffVisible = true;
+      const hadRevision = !!S.loadedProjectDir;
+      S.loadedProjectDir = S.healedOverview = S.signoffAfter = S.dfmAfter = null;
+      S.showingBaseline = false;
+      S.overview = S.baselineOverview;
+      S.dfm = S.dfmBefore;
+      document.getElementById("rev-switch-wrap").style.display = "none";
+      S.qaHistory = [];
+      document.getElementById("qa-messages").textContent = "本次执行已结束，已重置之前的问答上下文。";
       S.lastRun = parsed;
-      if (parsed.ai_review) S.aiReview = parsed.ai_review;
+      S.aiReview = parsed.ai_review || null;
       if (parsed.signoff_before) S.signoffBefore = parsed.signoff_before;
-      if (parsed.signoff_after) S.signoffAfter = parsed.signoff_after;
+      if (parsed.status === "PASSED" && parsed.signoff_after) S.signoffAfter = parsed.signoff_after;
       if (parsed.dfm_before) S.dfmBefore = parsed.dfm_before;
-      if (parsed.dfm_after) {
+      if (parsed.status === "PASSED" && parsed.dfm_after) {
         S.dfmAfter = parsed.dfm_after;
         S.dfm = parsed.dfm_after;
       } else if (parsed.status === "PASSED" && parsed.work_project_dir) {
@@ -2569,32 +2648,46 @@ async function runWorkflow() {
       }
       const hasChanges = Boolean(parsed.eco_diff?.modified_components?.length || parsed.eco_diff?.widened_net_tracks?.length);
       if (parsed.status === "PASSED" && parsed.work_project_dir && hasChanges) {
-        S.loadedProjectDir = parsed.work_project_dir;
-        S.showingBaseline = false;
         try {
           const healedOv = await fetchJson(`/api/project/overview?${projectQueryParam(parsed.work_project_dir)}`, { signal: ctrl.signal });
           if (epoch !== S.projectEpoch) return;
+          S.loadedProjectDir = parsed.work_project_dir;
           S.healedOverview = healedOv;
           S.overview = healedOv;
-        } catch { /* ignore */ }
+        } catch (error) {
+          if (epoch !== S.projectEpoch) return;
+          S.showingBaseline = true;
+          if (hadRevision) loadOfficialViewerProject(null, "baseline", epoch);
+          renderExecResult(parsed);
+          renderIssuesPane();
+          renderBomPane();
+          updateTopAndOverview();
+          throw new Error("改版已完成，但加载副本失败。当前显示原始基线。" + error.message);
+        }
         document.getElementById("rev-switch-wrap").style.display = "inline-flex";
         document.getElementById("btn-rev-base").classList.remove("active");
         document.getElementById("btn-rev-healed").classList.add("active");
         loadOfficialViewerProject(parsed.work_project_dir, `healed_${Date.now()}`, epoch);
+      } else if (hadRevision) {
+        loadOfficialViewerProject(null, "baseline", epoch);
       }
+      await refreshImpact(false, epoch);
+      if (epoch !== S.projectEpoch) return;
+      showComponentCard(S.selectedDes);
       renderExecResult(parsed);
       renderIssuesPane();
       renderBomPane();
       updateTopAndOverview();
       if (S.viewMode === "pcb") drawPcb();
       if (
+        hasChanges || parsed.rollback_triggered ||
         (parsed.signoff_after && parsed.signoff_before &&
           (parsed.signoff_after.critical_count < parsed.signoff_before.critical_count ||
            parsed.signoff_after.health_score > parsed.signoff_before.health_score)) ||
         (parsed.dfm_after && parsed.dfm_before &&
           parsed.dfm_after.dfm_score > parsed.dfm_before.dfm_score)
       ) {
-        document.querySelector('.tab-btn[data-tab="pane-issues"]').click();
+        openReview();
       }
     } else if (evName === "error") {
       gotTerminal = true;
@@ -2654,6 +2747,7 @@ async function runWorkflow() {
     if (S.sseAbortCtrl === ctrl) S.sseAbortCtrl = null;
     if (epoch === S.projectEpoch) {
       S.running = false;
+      document.getElementById("replay-open").disabled = !S.cases.some(c => c.case_id === exampleId);
       btn.disabled = false;
       btn.textContent = prevLabel;
     }
@@ -2721,7 +2815,7 @@ window.addEventListener("mousemove", (e) => {
       const c = hit.comp;
       const { critMap, saveMap } = getOverlayMaps();
       const warnTag = critMap[c.designator] ? ` · <b style="color:var(--crit)">${esc(critMap[c.designator].title)}</b>`
-        : (saveMap[c.designator] ? ` · <b style="color:var(--warn)">可省 ¥${Number(saveMap[c.designator].estimated_savings_rmb ?? 20)} (${esc(saveMap[c.designator].new_lcsc)})</b>` : "");
+        : (saveMap[c.designator] ? ` · <b style="color:var(--warn)">可省 ¥${Number(saveMap[c.designator].estimated_savings_rmb ?? 0)} (${esc(saveMap[c.designator].new_lcsc)})</b>` : "");
       hud.innerHTML = `<span class="mono"><b>${esc(c.designator)}</b> ${esc(c.value || "-")} · ${esc(c.footprint || "-")} · ${esc(c.lcsc_part || "未绑料号")}</span>${warnTag}`;
       hud.style.display = "block";
       canvas.style.cursor = "pointer";
@@ -2743,15 +2837,15 @@ window.addEventListener("mouseup", (e) => {
     S.selectedNets = [];
     S.selectedDes = hit ? hit.des : null;
     showComponentCard(S.selectedDes);
-    if (hit) {
-      document.getElementById("inp-targets").value = hit.des;
-      refreshImpact(false);
-    }
     drawPcb();
   }
 });
 
-window.addEventListener("resize", drawPcb);
+window.addEventListener("resize", () => {
+  if (S.viewMode !== "pcb") return;
+  if (Math.abs(S.cam.scale - S.cam.baseScale) < 0.001) fitBoardToCanvas();
+  else drawPcb();
+});
 document.getElementById("btn-run").addEventListener("click", runWorkflow);
 document.getElementById("view-viewer").addEventListener("click", () => switchView("viewer"));
 document.getElementById("view-pcb").addEventListener("click", () => switchView("pcb"));
@@ -2903,7 +2997,14 @@ document.getElementById("export-pop").querySelectorAll("button[data-export]").fo
     const kind = btn.getAttribute("data-export");
     const ep = kind === "bom" ? "bom.csv" : (kind === "cpl" ? "cpl.csv" : "report.html");
     const targetDir = activeProjectDir();
-    const url = `/api/project/export/${ep}?${projectQueryParam(targetDir)}`;
+    const extra = kind === "report" ? rateParams() : "";
+    if (extra === null) {
+      openReview();
+      document.getElementById("export-pop").classList.remove("open");
+      document.querySelector(".rate-fields input:invalid")?.reportValidity();
+      return;
+    }
+    const url = `/api/project/export/${ep}?${projectQueryParam(targetDir)}${extra}`;
     const a = document.createElement("a");
     a.href = url;
     a.download = "";
@@ -3012,8 +3113,17 @@ function syncProviderPlaceholders() {
   const urlInp = document.getElementById("llm-url");
   const modInp = document.getElementById("llm-model");
   if (spec) {
+    if (urlInp.dataset.provider && urlInp.dataset.provider !== spec.id) {
+      document.getElementById("llm-key").value = "";
+      document.getElementById("llm-key-warn").style.display = "none";
+      document.getElementById("llm-test-status").textContent = "";
+    }
+    urlInp.dataset.provider = spec.id;
+    urlInp.readOnly = spec.id === "scnet";
+    document.getElementById("scnet-help").hidden = !urlInp.readOnly;
+    if (urlInp.readOnly) urlInp.value = spec.default_base_url;
     urlInp.placeholder = spec.has_env_url
-      ? "本机 .env 已配置专属端点（留空自动生效）"
+      ? "本机已配置服务地址（留空自动生效）"
       : `留空默认使用 ${spec.default_base_url}`;
     modInp.placeholder = `留空默认使用 ${spec.effective_model}`;
   }
@@ -3076,12 +3186,15 @@ function validateApiKeyNotUrl() {
   const keyVal = document.getElementById("llm-key").value.trim();
   const warnEl = document.getElementById("llm-key-warn");
   const isUrl = /^https?:\/\//i.test(keyVal);
-  if (warnEl) warnEl.style.display = isUrl ? "block" : "none";
-  return !isUrl;
+  const planKey = keyVal.startsWith("sk-tp-");
+  warnEl.textContent = planKey ? "套餐密钥请在支持的客户端中配置，工作台直连需要通用密钥。" : "这里需要 API Key，请把网址填在 Base URL 栏。";
+  warnEl.style.display = isUrl || planKey ? "block" : "none";
+  return !isUrl && !planKey;
 }
 document.getElementById("llm-key").addEventListener("input", validateApiKeyNotUrl);
 document.getElementById("sel-engine").addEventListener("change", (e) => {
   S.autoSwitchedForLlm = false;
+  document.getElementById("model-tip").hidden = true;
   document.getElementById("custom-llm-box").style.display = e.target.value === "custom" ? "block" : "none";
   syncEngineBadge();
 });
@@ -3111,7 +3224,7 @@ document.getElementById("btn-test-llm").addEventListener("click", async () => {
   const st = document.getElementById("llm-test-status");
   if (!validateApiKeyNotUrl()) {
     st.style.color = "var(--crit)";
-    st.textContent = "API Key 不可填写 http(s) URL，请填入上方 Base URL 框";
+    st.textContent = document.getElementById("llm-key-warn").textContent;
     return;
   }
   const btn = document.getElementById("btn-test-llm");
@@ -3172,7 +3285,8 @@ document.getElementById("btn-activate-eda").addEventListener("click", async () =
   finally { b.disabled = false; }
 });
 
-bootstrap();
 </script>
+<script src="/studio/review.js"></script>
+<script>switchView("pcb"); bootstrap();</script>
 </body>
 </html>

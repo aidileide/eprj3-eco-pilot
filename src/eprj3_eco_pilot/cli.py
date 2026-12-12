@@ -262,9 +262,9 @@ def validate(
 
 @app.command()
 def providers() -> None:
-    """列出内置支持的 13 家主流大模型厂商及当前 .env / 中转站凭据状态。"""
+    """列出内置支持的 14 家主流大模型厂商及当前 .env / 中转站凭据状态。"""
     load_dotenv_if_present()
-    table = Table(title="EPRJ3-ECO-Pilot 内置多模型适配清单（13 家，兼容中转站）")
+    table = Table(title="EPRJ3-ECO-Pilot 内置多模型适配清单（14 家，兼容中转站）")
     table.add_column("ID", style="cyan")
     table.add_column("厂商")
     table.add_column("生效模型")
@@ -298,7 +298,7 @@ def eco(
     instruction: str = typer.Option(..., "--instruction", "-i", help="自然语言硬件改版或审计需求"),
     targets: Optional[str] = typer.Option(None, "--targets", "-t", help="可选逗号分隔锚点位号，如 R3"),
     hops: int = typer.Option(1, "--hops", min=0, help="影响子图邻域跳数"),
-    provider: str = typer.Option("deterministic", "--provider", "-p", help="规划引擎：deterministic 或 13 家厂商 ID"),
+    provider: str = typer.Option("deterministic", "--provider", "-p", help="规划引擎：deterministic 或 14 家厂商 ID"),
     model: Optional[str] = typer.Option(None, "--model", "-m", help="覆盖厂商默认模型"),
     live: bool = typer.Option(False, "--live/--no-live", help="是否驱动可见桌面嘉立创EDA完成查库与 SCH/PCB DRC"),
     keep_open: bool = typer.Option(True, "--keep-open/--no-keep-open", help="实机运行后是否保持桌面 EDA 窗口可见置顶"),
@@ -713,7 +713,7 @@ def llm_test(
 def ask(
     project_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="目标 .eprj3 工程目录"),
     question: str = typer.Option(..., "--question", "-q", help="针对当前硬件工程的自然语言问题"),
-    provider: str = typer.Option("deterministic", "--provider", "-p", help="推理引擎：deterministic 或 13 家厂商 ID"),
+    provider: str = typer.Option("deterministic", "--provider", "-p", help="推理引擎：deterministic 或 14 家厂商 ID"),
     model: Optional[str] = typer.Option(None, "--model", "-m", help="可选覆盖默认模型名"),
 ) -> None:
     """只读交互式电路顾问：查询原理图网表、走线宽度与立创物料库回答工程问题（零文件修改）。"""

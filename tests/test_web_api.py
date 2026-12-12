@@ -90,7 +90,8 @@ def test_web_studio_v22_viewer_five_boards_and_local_inspect(tmp_path: Path) -> 
 
     # 多模型厂商清单与评测数据接口
     prov = client.get("/api/providers").json()
-    assert len(prov["providers"]) == 13
+    assert len(prov["providers"]) == 14
+    assert any(p["id"] == "scnet" for p in prov["providers"])
     assert all("default_base_url" in p and "has_env_url" in p for p in prov["providers"])
     assert client.get("/api/benchmark").status_code == 200
 

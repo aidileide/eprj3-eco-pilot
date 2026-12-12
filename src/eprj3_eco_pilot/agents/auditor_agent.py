@@ -24,6 +24,7 @@ from eprj3_eco_pilot.pcb_dfm import run_pcb_dfm_audit, verify_track_widening_cle
 from eprj3_eco_pilot.signoff import (
     ALL_VERIFIED_PARTS,
     SignoffReport,
+    normalize_footprint,
     parse_capacitance_farads,
     parse_resistance_ohms,
     render_signoff_comparison_markdown,
@@ -379,6 +380,7 @@ def verify_semantic_eco_checks(
     semantic_checks: dict[str, Any],
     *,
     modified_count: int | None = None,
+    before_project: ProjectModel | None = None,
 ) -> tuple[bool, str]:
     """核验开放式电路语义改版（如芯片设定电阻/RC 定时参数计算与最少变更项数）是否达成物理规格目标。"""
     comp_checks = list(semantic_checks.get("component_checks") or [])
@@ -395,12 +397,20 @@ def verify_semantic_eco_checks(
     if min_mod > 0 and modified_count is not None and modified_count < min_mod:
         failures.append(f"实际改版器件数 {modified_count} 低于语义要求的最小变更数 {min_mod}")
 
+    pads = {(p.net_name, f"{p.designator}.{p.pad_num}") for p in after_project.pad_nets}
+    original = {c.designator: c for c in before_project.sch_components
+                if c.designator and not c.is_power_or_port} if before_project else {}
     for rule in comp_checks:
         des = str(rule.get("designator") or "").strip()
         sc = sch_by_des.get(des)
         if sc is None:
             failures.append(f"未找到目标验证器件 {des}")
             continue
+
+        for net, pins in rule.get("required_net_pads", {}).items():
+            missing = [pin for pin in pins if (net, pin) not in pads]
+            if missing:
+                failures.append(f"{net} 缺少焊盘 {', '.join(missing)}")
 
         allowed_lcsc = [str(x).upper() for x in (rule.get("allowed_lcsc") or [])]
         cur_lcsc = (sc.lcsc_part or "").strip().upper()
@@ -428,6 +438,43 @@ def verify_semantic_eco_checks(
             if farads is None or not (lo <= farads <= hi):
                 failures.append(f"{des} 当前容值 {sc.value} ({farads}F) 未落入目标定时区间 [{lo:.2e}, {hi:.2e}]F")
                 continue
+
+        if rule.get("match_catalog"):
+            part = next((p for p in ALL_VERIFIED_PARTS if p["lcsc_part"] == cur_lcsc), None)
+            if not part or normalize_footprint(sc.footprint_name) != part["footprint"]:
+                failures.append(f"{des} 封装与目录料号 {cur_lcsc} 不符或缺少目录证据")
+                continue
+            parse, key = ((parse_resistance_ohms, "ohms") if part["kind"] == "R"
+                          else (parse_capacitance_farads, "farads"))
+            value = parse(sc.value)
+            if value is None or abs(value - part[key]) > abs(part[key]) * 1e-6:
+                failures.append(f"{des} 标注值与料号 {cur_lcsc} 不符")
+                continue
+
+        if limits := rule.get("prog_current_ma"):
+            resistance = parse_resistance_ohms(sc.value)
+            current = 1_200_000 / resistance if resistance and resistance > 0 else None
+            if current is None or not limits[0] <= current <= limits[1]:
+                failures.append(f"{des} 设定电流未落入 {limits} mA")
+            else:
+                verified_items.append(f"估算充电电流 {current:.1f} mA")
+
+        if limits := rule.get("period_ratio_range"):
+            resistor = rule["timing_resistor"]
+
+            def rc(parts: dict[str, Any]) -> float | None:
+                if resistor not in parts or des not in parts:
+                    return None
+                r = parse_resistance_ohms(parts[resistor].value)
+                c = parse_capacitance_farads(parts[des].value)
+                return r * c if r and c and r > 0 and c > 0 else None
+
+            baseline, updated = rc(original), rc(sch_by_des)
+            ratio = updated / baseline if baseline and updated else None
+            if ratio is None or not limits[0] <= ratio <= limits[1]:
+                failures.append(f"{des} 缺少可用基线或 RC 周期比未落入 {limits}")
+            else:
+                verified_items.append(f"估算周期为原来的 {ratio:.1%}")
 
         verified_items.append(f"{des}={sc.value}({cur_lcsc})")
 
@@ -552,6 +599,7 @@ class HardwareAuditorAgent:
                 after_project,
                 request.semantic_checks,
                 modified_count=len(eco_diff.modified_components),
+                before_project=before_project,
             )
             audits.append(
                 ElectricalAuditItem(
