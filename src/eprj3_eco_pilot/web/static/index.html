@@ -873,6 +873,9 @@
   </header>
 
   <main class="main">
+    <nav id="quick-views" aria-label="工作台视图">
+      <button id="quick-check" class="seg-btn" aria-controls="inspector" aria-pressed="false">检查与改版<span id="quick-count" hidden></span></button>
+    </nav>
     <section class="viewport" id="viewport">
       <div class="review-tools">
         <form id="find-form" role="search">
@@ -965,7 +968,7 @@
       </div>
     </section>
 
-    <aside class="inspector">
+    <aside class="inspector" id="inspector">
       <div class="ins-overview">
         <div class="score-row">
           <div><span class="score-num" id="ov-score">--</span><span class="score-denom">/100</span></div>
@@ -1250,6 +1253,8 @@ function beginProjectSwitch() {
     syncEngineBadge();
   }
   resetReview();
+  showInspection(false);
+  document.getElementById("quick-count").hidden = true;
   resetDivider();
   S.overview = S.signoffBefore = S.dfm = S.impact = null;
   refresh3D();
@@ -1528,6 +1533,10 @@ function updateTopAndOverview() {
   }
 
   critEl.textContent = String(curSo.critical_count);
+  const count = document.getElementById("quick-count");
+  count.hidden = !curSo.critical_count;
+  count.textContent = critEl.textContent;
+  count.setAttribute("aria-label", critEl.textContent + " 项严重问题");
   const pct = Math.max(0, Math.min(100, curSo.health_score));
   fill.style.width = `${pct}%`;
   fill.className = "score-fill " + (curSo.critical_count > 0 ? "crit" : (pct < 90 ? "warn" : ""));
@@ -1606,6 +1615,8 @@ function fitBoardToCanvas() {
 }
 
 function focusOnDesignator(des) {
+  showInspection(false);
+  if (compactLayout.matches && !["3d","pcb"].includes(S.viewMode)) switchView("pcb");
   S.selectedNets = [];
   S.selectedDes = des;
   showComponentCard(des);
@@ -2083,10 +2094,46 @@ async function refresh3D(center = false) {
   }
 }
 document.getElementById("view-3d").onclick = () => switchView("3d");
+// 窄屏把原有视图按钮移到同一行，保留事件、焦点和电路状态。
+const compactLayout = matchMedia("(max-width:760px)");
+const quickViews = document.getElementById("quick-views");
+const quickCheck = document.getElementById("quick-check");
+const workspace = document.querySelector(".main");
+const viewBar = document.querySelector(".viewport-bar");
+const viewButtons = ["viewer", "pcb", "3d", "topo"].map(mode => document.getElementById("view-" + mode));
+
+function showInspection(enabled) {
+  const checking = compactLayout.matches && enabled;
+  workspace.classList.toggle("checking", checking);
+  quickCheck.classList.toggle("active", checking);
+  quickCheck.setAttribute("aria-pressed", String(checking));
+  for (const button of viewButtons) {
+    button.setAttribute("aria-pressed", String(!checking && button.id === "view-" + S.viewMode));
+  }
+}
+function arrangeViews() {
+  const active = document.activeElement;
+  if (compactLayout.matches) quickViews.prepend(...viewButtons);
+  else viewBar.prepend(...viewButtons);
+  showInspection(false);
+  if (viewButtons.includes(active)) active.focus({preventScroll:true});
+}
+compactLayout.addEventListener("change", arrangeViews);
+quickCheck.onclick = () => showInspection(true);
+arrangeViews();
+window.addEventListener("hashchange", () => {
+  if (location.hash === "#3d") switchView("3d");
+  else if (!location.hash && S.viewMode === "3d") switchView("pcb");
+});
+
 function switchView(mode) {
   document.getElementById("board-3d").hidden = mode !== "3d";
   document.getElementById("view-3d").classList.toggle("active", mode === "3d");
   S.viewMode = mode;
+  showInspection(false);
+  if ((mode === "3d") !== (location.hash === "#3d")) {
+    history.replaceState(null, "", location.pathname + location.search + (mode === "3d" ? "#3d" : ""));
+  }
   refresh3D();
   document.getElementById("view-viewer").classList.toggle("active", mode === "viewer");
   document.getElementById("view-pcb").classList.toggle("active", mode === "pcb");
@@ -2337,6 +2384,7 @@ function renderExecResult(res) {
 }
 
 function focusOnNets(netList) {
+  showInspection(false);
   const clean = (netList || []).map((x) => String(x || "").trim()).filter(Boolean);
   if (!clean.length) return;
   S.selectedNets = clean;
@@ -2617,6 +2665,7 @@ async function runWorkflow() {
   btn.disabled = true;
   btn.textContent = "执行中...";
 
+  showInspection(true);
   document.querySelector('.tab-btn[data-tab="pane-exec"]').click();
   const stepState = {};
   const logs = [];

@@ -85,3 +85,50 @@ def test_unlinked_does_not_imply_basic():
     check = next(f for f in run_hardware_signoff(p).findings if f.rule_id == "SIGNOFF-10")
     assert "100%" not in check.title
     assert "未关联" in check.detail
+
+
+def _divider_plan(instruction, targets=None):
+    from eprj3_eco_pilot.agents import EcoRequest
+    from eprj3_eco_pilot.agents.planner_agent import EcoPlannerAgent
+    from eprj3_eco_pilot.models import ImpactAnalysis
+
+    project = board()
+    for c in project.sch_components:
+        c.footprint_name = "R0603"
+    project.pcb_components = []
+    project.nets = {p.net_name for p in project.pad_nets}
+    return EcoPlannerAgent().plan(
+        EcoRequest(project_dir=".", instruction=instruction), project,
+        ImpactAnalysis(target_designators=targets or ["R9", "R198"]), Record(groups=[], estimated_extended_fee_rmb=0),
+    )
+
+
+@pytest.mark.parametrize("instruction", [
+    "输入 3.3 V，输出 OUT 空载目标 2.245 V ±1%。",
+    "输入 3.3 V，输出 OUT 带载目标 2.245 V ±1%，只允许修改一个电阻。",
+    "输入 3.3 V，输出 OUT 目标 2.245 V ±1%，只允许修改一个电阻。",
+    "分压输出 OUT 调整到 2.245 V。",
+    "评估并调整分压输出 OUT 到 2.245 V。",
+    "不修改 R9，只调整分压输出到 1.67 V。",
+    "输入5V，输出 OUT 目标 1.67V ±1%",
+    "输入 3.3 V，输出 AUDIT_OUT 空载目标 2.245 V ±1%。",
+])
+def test_incomplete_divider_task_cannot_fall_back_to_audit(instruction):
+    plan = _divider_plan(instruction)
+    assert not plan.actions
+    assert any("分压" in error for error in plan.validation_errors)
+
+
+def test_output_led_change_is_not_a_divider_task():
+    plan = _divider_plan("将 5V 输出端的指示灯限流电阻 R9 改为 330R", ["R9"])
+    assert not plan.validation_errors
+    assert [a.designator for a in plan.actions] == ["R9"]
+
+
+def test_divider_read_only_and_already_satisfied_are_valid_noops():
+    goal = "输入 3.3 V，输出 OUT 空载目标 1.65 V ±1%，只允许修改一个电阻。"
+    audit = _divider_plan("只读评估：" + goal.replace("1.65", "2.245"))
+    assert not audit.actions and not audit.validation_errors
+    satisfied = _divider_plan(goal)
+    assert not satisfied.actions and not satisfied.validation_errors
+    assert "已满足" in satisfied.summary and satisfied.risk_notes

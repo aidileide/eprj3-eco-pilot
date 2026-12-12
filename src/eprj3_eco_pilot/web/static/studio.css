@@ -73,11 +73,35 @@
   .tab-btn {font-size:12px}
   .top-right #btn-open-settings {max-width:140px}
 }
+#quick-views {display:none}
 @media(max-width:760px){
-  .main {display:flex;flex-direction:column;overflow:auto}
-  .viewport {flex:0 0 clamp(265px,42dvh,470px)}
-  .inspector {flex:1 0 470px;border-left:none;overflow:visible}
-  .ins-body {overflow:visible}
+  .main {display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+  #quick-views {display:flex;align-items:center;gap:2px;padding:6px;background:white;border-bottom:1px solid var(--border)}
+  #quick-views button {flex:auto;white-space:nowrap;font-size:12px;min-height:33px;padding:5px 2px}
+  #quick-count:not([hidden]) {display:inline-block;background:#fee9e4;color:#a92a18;margin-left:4px;padding:1px 4px;border-radius:6px;font:600 11px var(--mono)}
+  .checking #quick-views button:not(#quick-check) {color:var(--text-2);background:transparent}
+  .checking #quick-views .seg-btn.active:not(#quick-check) {border-color:transparent}
+  .main.checking .viewport,.main:not(.checking) .inspector {display:none}
+  .inspector {border-left:none}
+  .ins-body {overscroll-behavior:contain}
+  .viewport-bar {min-height:34px}
+  .viewport-bar .cad-status {font-size:10px}
+  #board-3d .orbit-info {left:12px;top:12px;right:12px}
+  #board-3d .orbit-info span {font-size:10px;line-height:1.5}
+  .comp-card.open {left:10px;right:10px;bottom:8px;width:auto;max-width:none;max-height:40%;overflow:auto}
+  .comp-card .cc-hd {position:sticky;top:-10px;background:white;padding-top:4px}
+  @media(max-width:360px) {
+    #quick-views button {font-size:11px}
+    .top-left .app-title {font-size:11px}
+    .brand {gap:4px}
+    #picker-btn {padding-inline:5px}
+    .top-right {gap:3px}
+    .mini-stats {gap:5px}
+  }
+  @media(max-height:580px) {
+    .inspector {overflow:auto}
+    .ins-body {overflow:visible;flex:none}
+  }
   .top-right #btn-open-settings {max-width:58px}
   #engine-badge {display:none}
   #btn-open-settings:after {content:"设置"}

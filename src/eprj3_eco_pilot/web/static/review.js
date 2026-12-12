@@ -6,6 +6,7 @@ let quoteTimer, quoteVersion = 0, replayVersion = 0;
 const money = (fen) => "¥" + (fen / 100).toFixed(2);
 
 function openReview() {
+  showInspection(true);
   document.querySelector('[data-tab="pane-review"]').click();
 }
 
@@ -122,9 +123,14 @@ function renderReview() {
   ].filter(([, items]) => items?.length);
   const labels = {value:"规格",name:"名称",lcsc_part:"立创料号",manufacturer_part:"厂家型号",jlcpcb_part_class:"库别"};
   const audit = (result.electrical_audits || []).find(a => a.check.includes("语义") || a.check.includes("分压目标"));
+  const unchanged = !total && !widened.length && !other.length && !diff.board_outline_changed;
+  const passedTitle = audit?.check.includes("分压目标") ? "空载标称值达标" :
+    unchanged ? "执行完成，工程未改动" : "复核通过";
   const view = S.showingBaseline ? "改版前基线" : S.loadedProjectDir ? "工作副本" : "原始工程";
   host.innerHTML = `<div class="eyebrow">本次执行 · 画布显示${view}</div>
-    <h3>${ok ? "复核通过" : result.rollback_verified ? "已回滚，摘要一致" : "未通过，请检查日志"}</h3>
+    <h3>${ok ? passedTitle : result.rollback_verified ? "已回滚，摘要一致" : "未通过，请检查日志"}</h3>
+    ${ok && unchanged && result.plan?.summary ? '<p>' + esc(result.plan.summary) + '</p>' : ""}
+    ${(result.plan?.validation_errors || []).map(msg => '<div class="summary-box crit">' + esc(msg) + '</div>').join("")}
     <p>${ok ? "实际改动" : "尝试改动（未采纳）"} · ${total} 个器件 · ${widened.length} 条加宽网络${diff.board_outline_changed ? " · 板框变动" : ""}</p>
     ${violations.map(v => `<div class="summary-box crit"><b>${esc(v.target)}${v.delta_mil != null ? " · " + esc(v.delta_mil) + " mil" : ""}</b><br>${esc(v.detail)}</div>`).join("")}
     ${moved.map(m => `<div class="change">${refLink(m.designator)} <div>位移 ${m.delta_mil} mil · 角度 ${m.before_angle}° → ${m.after_angle}° · 层 ${m.before_layer} → ${m.after_layer}</div></div>`).join("")}
@@ -151,7 +157,10 @@ reviewEl("review-host").addEventListener("click", e => {
   if (!b) return;
   if (b.dataset.ref) locate(b.dataset.ref);
   if (b.dataset.net) { fitBoardToCanvas(); focusOnNets([b.dataset.net]); }
-  if (b.id === "review-swap") switchRevisionView(!S.showingBaseline);
+  if (b.id === "review-swap") {
+    showInspection(false);
+    switchRevisionView(!S.showingBaseline);
+  }
 });
 reviewEl("replay-open").addEventListener("click", async () => {
   if (S.running) return;
@@ -192,7 +201,7 @@ document.addEventListener("keydown", e => {
     return;
   }
   if (e.key === "/" && !mask.classList.contains("open") && !e.target.closest("input,textarea,select,[contenteditable]")) {
-    e.preventDefault(); reviewEl("find-part").select();
+    e.preventDefault(); showInspection(false); reviewEl("find-part").select();
   }
 });
 

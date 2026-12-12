@@ -32,6 +32,21 @@ def parse_goal(text: str) -> Goal | None:
     return Goal(float(m[1]), m[2], float(m[3]), float(m[4])) if m else None
 
 
+def looks_like_divider_goal(text: str) -> bool:
+    """识别需要分压复算的意图，不能据此推断缺失的约束或执行改版。"""
+    compact = "".join(text.split())
+    if "输出" not in compact and "分压" not in compact:
+        return False
+    single_resistor = re.search(r"只允许修改(?:一|1)(?:个|颗)电阻", compact)
+    voltage = r"\d+(?:\.\d+)?(?:m?v|伏)"
+    # 区分“5V 输出端的限流电阻”与“输出 OUT 需要 1.67V”。
+    target = re.search(r"输出[^，。；,;]*(?:目标|需要|调整到|调到|改为|为)" + voltage, compact, re.I)
+    context = any(word in compact for word in ("分压", "空载", "带载", "负载"))
+    return bool(single_resistor or (re.search(voltage, compact, re.I) and (
+        context or (target and ("输入" in compact or "电阻" in compact))
+    )))
+
+
 def tolerance_window(goal: Goal, upper: float, lower: float,
                      upper_pct: float = 1, lower_pct: float = 1) -> dict:
     """仅考虑两个电阻各自独立的误差，输入和负载保持理想。"""

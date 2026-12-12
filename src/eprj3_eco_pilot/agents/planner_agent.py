@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from eprj3_eco_pilot.divider import divider, parse_goal
+from eprj3_eco_pilot.divider import divider, looks_like_divider_goal, parse_goal
 
 import json
 import re
@@ -436,8 +436,6 @@ class EcoPlannerAgent:
                 )
             except ValueError as exc:
                 validation_errors.append(str(exc))
-        elif "空载" in inst and "输出" in inst and "只允许修改一个电阻" in inst and not actions:
-            validation_errors.append("缺少明确的分压目标，请指定输入电压、输出网名、目标电压及允许偏差")
         elif not actions:
             # 1) 审计/只读模式（如 4 层板 294 器件全板审查）
             is_audit_only = any(kw in inst_lower for kw in ("审计", "audit", "只读", "评估", "盘点", "不修改"))
@@ -1135,6 +1133,25 @@ class EcoPlannerAgent:
                 emit(AgentEvent(agent="planner", phase=phase, status=status, message=message, payload=dict(payload)))
 
         log("plan_start", "started", f"正在使用引擎 [{request.provider}] 解析指令并规划最小变更动作...")
+        inst = request.instruction
+        if not request.explicit_actions and not parse_goal(inst) and looks_like_divider_goal(inst):
+            # 两种规划器共用前置检查，避免未复算的分压任务退化成成功的空操作。
+            # “不修改 R58，只调整输出”仍是改版；“只允许修改…”仅是范围限制。
+            intent = re.sub(r"不修改|只允许修改", "", inst)
+            audit = re.search(r"只读|不修改|审计|\baudit\b|评估|盘点", inst, re.I) and not re.search(
+                r"改|调|换|优化|设为|升至|降至", intent
+            )
+            message = (
+                "只读审计，未执行分压改版或验证目标电压" if audit else
+                "无法复核分压目标。请按格式填写：输入 <电压> V，输出 <网名> 空载目标 <电压> V "
+                "±<偏差>%，只允许修改一个电阻。带载情况需另行分析。"
+            )
+            log("plan_ready", "passed" if audit else "failed", message, actions=[], lcsc_verifications=[])
+            return EcoPlan(
+                provider_id="deterministic", model="rule-engine-v1",
+                target_designators=impact.target_designators, hops=impact.hops,
+                summary=message, reasoning_summary=message, validation_errors=[] if audit else [message],
+            )
         if request.provider == "deterministic":
             plan = self._plan_deterministic(request, project, impact, bom_report, signoff_before=signoff_before)
         else:
