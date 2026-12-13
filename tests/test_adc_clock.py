@@ -82,8 +82,75 @@ def test_missing_pin_blocks_selection():
     dict(adc_clock_hz=0), dict(adc_clock_hz=True), dict(sample_cycles=[]),
     dict(sample_cycles=[float("nan")]), dict(sample_cycles=[0]), dict(sample_cycles=[True]),
     dict(sample_cycles=[1.5] * 33), dict(conversion_cycles=-1), dict(min_rate_sps=0),
-    dict(acquisition_ns=504),
+    dict(acquisition_ns=504), dict(clock_tolerance_ppm=-1), dict(clock_tolerance_ppm=1_000_000),
+    dict(clock_tolerance_ppm=True), dict(clock_tolerance_ppm=float("nan")),
 ])
 def test_clock_rejects_ambiguous_or_invalid_settings(invalid):
     with pytest.raises(ValidationError):
         request(**invalid)
+
+
+def test_slow_clock_can_invalidate_an_exact_nominal_rate():
+    board = load_project(ROOT / "LoadTap-verified")
+    assert plan_adc_clock(board, request()) == plan_adc_clock(board, request(clock_tolerance_ppm=0))
+    report = plan_adc_clock(board, request(clock_tolerance_ppm=50))
+    assert report["clock_bounds_hz"] == {"min": 11_999_400, "max": 12_000_600}
+    assert report["selected"] is None and report["decision"] == "no_solution"
+    row = report["rows"][1]
+    assert row["electrical_decision"] == "keep" and not row["rate_ok"]
+    assert row["rate_sps"] == 599970 and row["rate_margin_sps"] == -30
+    # 边界恰好相等应通过，不能用 round 隐去任何差额。
+    assert plan_adc_clock(board, request(clock_tolerance_ppm=50, min_rate_sps=599970))["selected"]
+    assert not plan_adc_clock(board, request(clock_tolerance_ppm=50, min_rate_sps=599970.001))["selected"]
+
+
+@pytest.mark.parametrize("board,decision", [("verified", "keep"), ("checked", "propose")])
+def test_tolerance_combines_both_endpoints_and_verifies_the_selected_plan(board, decision):
+    project = load_project(ROOT / f"LoadTap-{board}")
+    inputs = dict(sample_pf=14.8, min_rate_sps=450000)
+    nominal = plan_adc_clock(project, request(**inputs))
+    assert nominal["selected"]["sample_cycles"] == 7.5
+    robust = plan_adc_clock(project, request(**inputs, clock_tolerance_ppm=10000))
+    slow = plan_adc_clock(project, request(**inputs, adc_clock_hz=11_880_000))
+    fast = plan_adc_clock(project, request(**inputs, adc_clock_hz=12_120_000))
+    for row, lo, hi in zip(robust["rows"], slow["rows"], fast["rows"], strict=True):
+        assert row["rate_sps"] == lo["rate_sps"]
+        assert row["acquisition_ns"] == hi["acquisition_ns"]
+        assert row["feasible"] == (lo["rate_ok"] and hi["electrical_decision"] != "no_solution")
+    assert robust["decision"] == decision
+    assert robust["rows"][1]["electrical_decision"] == "no_solution"
+    assert robust["selected"]["sample_cycles"] == 13.5
+    assert robust["selected"]["plan"] == fast["selected"]["plan"]
+
+
+def test_clock_tolerance_mcp_discovery_and_renamed_project(tmp_path):
+    import shutil
+
+    board = shutil.copytree(ROOT / "LoadTap-verified", tmp_path / "unknown")
+    # 同步更名，不更改阻值或拓扑。调用方只给定负载位号和电气约束。
+    for path in board.rglob("*"):
+        if path.suffix in (".esch2", ".epcb2"):
+            data = path.read_bytes().replace(b"MON_OUT", b"PROBE_9")
+            for before, after in [(b"R26", b"R61"), (b"R45", b"R73"), (b"R81", b"R25")]:
+                data = data.replace(b'"' + before + b'"', b'"' + after + b'"')
+            path.write_bytes(data)
+    listing = handle_jsonrpc_message(dict(jsonrpc="2.0", id=1, method="tools/list", params={}))
+    schema = next(t["inputSchema"] for t in listing["result"]["tools"] if t["name"] == "plan_adc_clock")
+    assert schema["properties"]["clock_tolerance_ppm"]["default"] == 0
+    assert "clock_tolerance_ppm" not in schema["required"]
+
+    def call(name, **params):
+        msg = dict(jsonrpc="2.0", id=2, method="tools/call",
+                   params=dict(name=name, arguments={"project_dir": str(board), **params}))
+        result = handle_jsonrpc_message(msg)["result"]
+        assert not result["isError"], result["content"]
+        return json.loads(result["content"][0]["text"])
+
+    network, = call("discover_dividers")["rows"]
+    assert network["status"] == "choose_load" and network["tap"] == "PROBE_9"
+    assert network["load_choices"] == ["R61", "R73"]
+    params = request(tap=network["tap"], load_ref="R73", clock_tolerance_ppm=12.5).model_dump()
+    result = call("plan_adc_clock", **params)
+    assert result["selected"] is None and result["rows"][1]["rate_margin_sps"] == -7.5
+    retry = call("plan_adc_clock", **{**params, "min_rate_sps": 599992.5})
+    assert retry["decision"] == "keep" and retry["selected"]["plan"]["upper"] == "R25"

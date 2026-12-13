@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from fractions import Fraction
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -29,7 +30,9 @@ class ADCRequest(DCRequest, SamplingSettings):
 
 class ADCClockRequest(DCRequest, SamplingParameters):
     """按手册提供的有效采样档位和转换开销复算单通道串行采样速率。"""
-    adc_clock_hz: int = Field(ge=1, le=10**10, description="实际 ADC 时钟频率，Hz")
+    adc_clock_hz: int = Field(ge=1, le=10**10, description="ADC 标称时钟频率，Hz")
+    clock_tolerance_ppm: float = Field(
+        0, ge=0, lt=1_000_000, description="ADC 时钟双向最大相对偏差，单位 ppm。省略按固定时钟计算")
     sample_cycles: list[Annotated[float, Field(gt=0, le=1e6)]] = Field(
         min_length=1, max_length=32, description="允许的有效采集周期数列表，最多 32 档，支持半周期")
     conversion_cycles: float = Field(gt=0, le=1e6, description="每次转换除采集外的总固定周期数")
@@ -38,21 +41,28 @@ class ADCClockRequest(DCRequest, SamplingParameters):
 
 def plan_adc_clock(project: ProjectModel, req: ADCClockRequest) -> dict:
     """在固定采样档位内求解，不把任意整数纳秒值误报为可配置的档位。"""
-    params = req.model_dump(exclude={"adc_clock_hz", "sample_cycles", "conversion_cycles", "min_rate_sps"})
+    params = req.model_dump(include=set(ADCRequest.model_fields))
+    # 频率越高，采集时间越短。频率越低，吞吐量越小。先用十进制输入的有理数比较速率边界。
+    offset = req.adc_clock_hz * Fraction(str(req.clock_tolerance_ppm)) / 1_000_000
+    slow_hz, fast_hz = req.adc_clock_hz - offset, req.adc_clock_hz + offset
+    minimum_rate = Fraction(str(req.min_rate_sps))
+    overhead = Fraction(str(req.conversion_cycles))
     rows = []
     selected = None
     ranking = None
     for cycles in sorted(set(req.sample_cycles)):
-        window_ns = 1e9 * cycles / req.adc_clock_hz
-        rate = req.adc_clock_hz / (cycles + req.conversion_cycles)
+        sample = Fraction(str(cycles))
+        window_ns = float(1_000_000_000 * sample / fast_hz)
+        rate = slow_hz / (sample + overhead)
         request = ADCRequest(**params, acquisition_ns=window_ns)
         answer = _plan(project, request, allow_trial=False)
         if answer["unchecked_refs"]:
             raise ValueError("缺少逐脚网络证据，暂停选择采样档位：" + "、".join(answer["unchecked_refs"]))
         electrical = answer["decision"]
         state = answer["candidate"] or answer["current"]
-        rate_ok = rate >= req.min_rate_sps
-        row = dict(sample_cycles=cycles, acquisition_ns=window_ns, rate_sps=rate, rate_ok=rate_ok,
+        rate_ok = rate >= minimum_rate
+        row = dict(sample_cycles=cycles, acquisition_ns=window_ns, rate_sps=float(rate), rate_ok=rate_ok,
+                   rate_margin_sps=float(rate - minimum_rate),
                    electrical_decision=electrical, feasible=rate_ok and electrical != "no_solution",
                    error_lsb=state["sampling"]["error_lsb"], designator=state.get("designator"),
                    ohm=state.get("ohm"))
@@ -71,8 +81,10 @@ def plan_adc_clock(project: ProjectModel, req: ADCClockRequest) -> dict:
     else:
         reason = "给定档位和单阻候选范围内无电气可行解。"
     return dict(decision=selected["electrical_decision"] if selected else "no_solution",
+                clock_bounds_hz=dict(min=float(slow_hz), max=float(fast_hz)),
                 selected=selected, rows=rows, assumptions=req.model_dump(), reason=reason,
-                scope=SAMPLING_SCOPE + "按单通道非重叠转换估算理论速率。时钟、档位与固定开销均由调用方提供，未验证芯片配置。")
+                scope=SAMPLING_SCOPE + "按单通道非重叠转换估算。acquisition_ns 取最快时钟的最短窗口，"
+                "rate_sps 取最慢时钟的最低理论速率。未验证芯片时钟范围、抖动和实际配置。")
 
 
 def _network(project: ProjectModel, req: DCRequest, goal: Goal):

@@ -177,13 +177,13 @@ X86 样例有 1098 个原理图位号、1066 个 PCB 封装，1066 个位号在�
 
 ## ADC 时钟档位与最低采样速率
 
-plan_adc_sampling 给出的 504 ns 是数学模型下的整纳秒试算。芯片只支持有限档位时，Agent 可接着调用只读 MCP 工具 plan_adc_clock。先用 discover_dividers 核对网络和负载，再提供实际时钟、手册允许的有效采集周期列表、每次采样的其余固定开销和最低采样速率。不要把寄存器编码当成周期数。
+plan_adc_sampling 给出的 504 ns 是数学模型下的整纳秒试算。芯片只支持有限档位时，Agent 可接着调用只读 MCP 工具 plan_adc_clock。先用 discover_dividers 核对网络和负载，再提供标称时钟、手册允许的有效采集周期列表、每次采样的其余固定开销和最低采样速率。不要把寄存器编码当成周期数。
 
 ~~~json
 {"project_dir":"eval/LoadTap-verified","tap":"MON_OUT","load_ref":"R45","vin":5,"target":2,"percent":2,"bits":12,"reference_v":3.3,"sample_pf":12,"switch_ohm":1000,"adc_clock_hz":12000000,"sample_cycles":[1.5,7.5,13.5,28.5,41.5,55.5,71.5,239.5],"conversion_cycles":12.5,"min_rate_sps":600000}
 ~~~
 
-档位及 12.5 周期转换时间参考 [ST RM0008 第 11 章](https://www.st.com/resource/en/reference_manual/rm0008-stm32f103xx-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=244)。12 MHz 与 LoadTap 的开关电阻、采样电容均为本次实验输入。未将样板识别为某款 MCU。
+档位及 12.5 周期转换时间参考 [ST RM0008 第 11 章](https://www.st.com/resource/en/reference_manual/rm0008-stm32f101xx-stm32f102xx-stm32f103xx-advanced-arm-based-32-bit-mcus-stmicroelectronics.pdf#page=225)。12 MHz 与 LoadTap 的开关电阻、采样电容均为本次实验输入。未将样板识别为某款 MCU。
 
 - 单通道、采集和转换不重叠时，有效窗口等于采集周期数除以时钟频率，理论速率等于时钟频率除以每次采样总周期数。若有额外固定开销，应一并计入 conversion_cycles。
 - rows 逐档列出电气判断和速率。只有 selected 同时满足直流、公差、量程、采样残差与速率要求。优先保留电阻，再选择同类方案里的最快档位。selected 为空时不得用表中其他行改版。缺少逐脚证据时暂停选择。
@@ -194,4 +194,19 @@ plan_adc_sampling 给出的 504 ns 是数学模型下的整纳秒试算。芯片
 
 ~~~powershell
 uv run python scripts/verify_adc_clock.py --out runs/adc-clock --ngspice ngspice
+~~~
+
+### 时钟有偏差时还能达标吗
+
+在上方 MCP 请求里加入 "clock_tolerance_ppm": 50，表示 ADC 时钟相对标称值最多偏差 ±50 ppm。省略时按固定时钟计算。输入应覆盖实际时钟链的总偏差。晶体负载和温度也可能改变频率，参见 [ST AN2867 第 28 页](https://www.st.com/resource/en/application_note/cd00221665.pdf#page=28)。此工具不推断时钟源，不检查芯片最高频率、逐周期抖动或外设传输瓶颈。
+
+- clock_bounds_hz 给出最低和最高频率。对同一档位，用最快时钟算最短采集窗口 acquisition_ns，再用最慢时钟算保底理论速率 rate_sps。两者来自不同端点。rate_margin_sps 是后者减去要求值。
+- 12 MHz、±50 ppm、采集 7.5 周期和转换 12.5 周期时，下限为 11,999,400 Hz，除以 20 得每秒 599,970 次。即使标称值刚好满足每秒 600,000 次，保证值仍差 30 次。此时 selected 为空。Agent 应报告缺口，不能擅自放宽速率要求。
+- 另一个实验使用 14.8 pF、±10,000 ppm 和最低每秒 450,000 次，其他输入不变。偏差是刻意放大的测试输入。LoadTap-verified 在 12 MHz、7.5 周期时，ngspice 算得残差约 0.468 LSB。频率升至 12.12 MHz 后，残差约 0.512 LSB，超过半个 LSB。改成 13.5 周期后降至 0.00039 LSB，低频端每秒约 456,923 次，仍满足速率要求。结果仅针对上述 RC 模型。
+
+运行下列命令复核两块 LoadTap。保留公差实验和原有对照共 8 份网表。clock.json 与 tolerance.json 分别记录固定时钟和时钟偏差结果。仿真复核残差，吞吐量按周期数独立计算。仅生成网表时 readings 为空。
+
+~~~powershell
+uv run python scripts/verify_adc_clock.py --out runs/adc-bounds --tolerance --ngspice ngspice
+uv run python scripts/verify_adc_clock.py --out runs/adc-bounds --tolerance --check-logs
 ~~~

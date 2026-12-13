@@ -84,7 +84,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "plan_adc_clock",
-        "description": "只读复算手册允许的采集周期与单通道采样速率。须提供实际 ADC 时钟、档位和最低速率。"
+        "description": "只读复算手册允许的采集周期与单通道采样速率。提供标称 ADC 时钟、档位和最低速率。"
+                       "可给出 clock_tolerance_ppm，最快时钟验采集、最慢时钟验速率。"
                        "仅 selected 是可行建议，rows 记录各档电气与速率判定。不会更改固件或硬件。",
         "inputSchema": {
             "type": "object", "additionalProperties": False,
