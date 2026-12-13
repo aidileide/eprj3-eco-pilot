@@ -304,11 +304,19 @@ def test_p0_3_polygon_pad_real_geometry_and_pcb_geometry_contracts() -> None:
     rd_ra = extract_pcb_render_data(p_ra)
     for nets in rd_ra["component_signal_nets"].values():
         assert "+5V" not in nets and "+3V3" not in nets
-    # C5/C6/C10/C11 焊盘在 (0,0) 与 (33.46, 0)，中心为 16.73，若生成兜底 body 应围绕 ~16.73 居中
+    # C5 的封装画布原点为 16.7323 mil。局部坐标居中后，旋转 90° 的焊盘应贴合实板走线。
     c5_fp = rd_ra["footprints"][rd_ra["component_fp_uuids"]["C5"]]
-    if c5_fp["bodies"]:
-        bxs = [pt[0] for pt in c5_fp["bodies"][0]]
-        assert abs((min(bxs) + max(bxs)) / 2.0 - 16.73) < 2.0
+    assert c5_fp["origin"] == pytest.approx([16.7323, 0.0])
+    assert sorted(pad["cx"] for pad in c5_fp["pads"]) == pytest.approx([-16.73, 16.73])
+    bxs = [pt[0] for pt in c5_fp["bodies"][0]]
+    assert (min(bxs) + max(bxs)) / 2 == pytest.approx(0.0, abs=0.01)
+    from eprj3_eco_pilot.pcb_dfm import _extract_world_smd_and_th_pads
+    c5 = [p for p in _extract_world_smd_and_th_pads(p_ra) if p["designator"] == "C5"]
+    assert {p["net_name"] for p in c5} == {"GND", "XCIN"}
+    for pad in c5:
+        endpoints = [(x, y) for t in p_ra.pcb_tracks if t.net_name == pad["net_name"]
+                     for x, y in [(t.start_x, t.start_y), (t.end_x, t.end_y)]]
+        assert min((x - pad["wx"]) ** 2 + (y - pad["wy"]) ** 2 for x, y in endpoints) < 0.5 ** 2
 
 
 def test_p1_5_p1_7_p2_3_dfm_empty_circular_rotated_outside_lshape_and_6layer() -> None:

@@ -558,6 +558,7 @@ def _extract_pcb_data(
             pcb_components.append(
                 PcbComponent(
                     record_id=rec.id,
+                    designator_is_fallback=not (des_rec and des_rec.body.get("value")),
                     designator=designator,
                     footprint=str(fp_rec.body.get("value")) if fp_rec and fp_rec.body.get("value") else None,
                     device_name=str(dev_info["name"]) if dev_info.get("name") else None,

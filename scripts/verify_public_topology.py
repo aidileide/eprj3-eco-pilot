@@ -7,7 +7,9 @@ import json
 from pathlib import Path
 
 from eprj3_eco_pilot.mcp_server import handle_jsonrpc_message
+from eprj3_eco_pilot.graph import compare_designators
 from eprj3_eco_pilot.parser import load_project
+from eprj3_eco_pilot.pcb_dfm import _extract_world_smd_and_th_pads, extract_board_bounds
 from eprj3_eco_pilot.signoff import run_hardware_signoff
 
 # 对照值逐项取自原始 PCB 的 PAD_NET 与 Designator 记录，不从待测扫描器生成。
@@ -36,6 +38,38 @@ def call(folder: Path, name: str, **arguments) -> dict:
     if not result or "error" in result or result["result"].get("isError"):
         raise ValueError(f"{folder.name} 调用 {name} 失败")
     return json.loads(result["result"]["content"][0]["text"])
+
+
+def verify_placement(project, name):
+    check = compare_designators(project)
+    actual = (check["schematic_refs"], check["pcb_records"], len(check["schematic_only_ni"]))
+    x86 = name == "X86-PC-eprj3"
+    expected = (1098, 1066, 31) if x86 else (1060, 1060, 0)
+    if actual != expected or check["matched_refs"] != expected[1]:
+        raise ValueError(f"{name} 位号对照有变动 {actual}")
+    result = dict(schematic_refs=actual[0], pcb_records=actual[1], matched_refs=check["matched_refs"],
+                  schematic_only=check["schematic_only"], ni_count=actual[2])
+    if not x86:
+        return result
+    bounds = extract_board_bounds(project)
+    pads = [p for p in _extract_world_smd_and_th_pads(project) if p["designator"] == "PCIEX1_1"]
+    if len(pads) != 38 or not all(
+        bounds["x_min"] <= p["wx"] <= bounds["x_max"] and bounds["y_min"] <= p["wy"] <= bounds["y_max"]
+        for p in pads
+    ):
+        raise ValueError("PCIEX1_1 焊盘记录缺失或中心超出板框外包络")
+    # 校验与同网走线端点重合的已知锚点。其他焊盘可能接覆铜或从焊盘边缘引出。
+    anchors = {"A10", "A11", "A13", "A14", "A16", "A17", "B11", "B14", "B15", "B17", "B6", "B8"}
+    endpoints = {}
+    for t in project.pcb_tracks:
+        endpoints.setdefault(t.net_name, []).extend([(t.start_x, t.start_y), (t.end_x, t.end_y)])
+    matched = {p["pad_num"] for p in pads if p["pad_num"] in anchors and any(
+        (x - p["wx"]) ** 2 + (y - p["wy"]) ** 2 <= 0.1 ** 2
+        for x, y in endpoints.get(p["net_name"], []))}
+    if matched != anchors:
+        raise ValueError(f"PCIEX1_1 焊盘与同网走线不符 {sorted(anchors - matched)}")
+    result.update(slot_pad_records=len(pads), matched_anchor_pads=sorted(matched))
+    return result
 
 
 def verify(folder: Path) -> dict:
@@ -75,6 +109,7 @@ def verify(folder: Path) -> dict:
             token in clock.detail for token in ("YC", "YR")):
         raise ValueError("晶振候选与标注不一致")
     return dict(project=folder.name, pcb_sha256=checksum, review=total, networks_checked=len(expected),
+                placement=verify_placement(project, folder.name),
                 pads_checked=sum(len(v.split()) for v in expected.values()), fan_nets=fan["inspect_nets"],
                 fan_components=refs, clock_check=clock.detail, clock_result=clock.severity)
 

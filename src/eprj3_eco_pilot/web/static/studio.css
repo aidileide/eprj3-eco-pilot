@@ -204,3 +204,7 @@
   #tap-dc:not([hidden]) {grid-template-columns:1.35fr 1fr 1fr}
   #adc-demo {font-size:11px;padding-inline:8px}
 }
+#bom-compare:not(:empty) {margin-bottom:10px;padding:9px 12px;border:1px solid #c8dcd5;border-radius:6px;background:#f0f6f3;color:#385b55;font-size:12px;line-height:1.65;overflow-wrap:anywhere}
+#bom-compare summary {cursor:pointer;color:#116252;font-weight:600}
+#bom-compare details div {margin:5px 0}
+#bom-compare .ref-list {font-family:var(--mono);max-height:160px;overflow:auto;user-select:text}

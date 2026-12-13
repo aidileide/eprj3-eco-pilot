@@ -19,6 +19,7 @@ from eprj3_eco_pilot.cli_bridge import LcedaCliBridge, find_lceda_executable
 from eprj3_eco_pilot.export_pack import export_production_pack
 from eprj3_eco_pilot.graph import (
     audit_bom_and_supply_chain,
+    compare_designators,
     compute_impact_subgraph,
     suggest_constraint_locks,
 )
@@ -121,7 +122,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "inspect_eprj3_bom_cost",
-        "description": "审计 .eprj3 工程原理图 BOM，区分立创 Basic/Extended 库（兼容中英文标签）并输出无损阻容降本替代方案。",
+        "description": "审计 .eprj3 工程原理图 BOM，对照 PCB 位号。designator_check 列出两侧独有、重复及待定的位号，差异需人工核对。区分立创 Basic/Extended 库（兼容中英文标签）并输出无损阻容降本替代方案。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -364,6 +365,7 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return {
             "project_name": proj.name,
             "bom": bom.model_dump(mode="json"),
+            "designator_check": compare_designators(proj),
             "cost_optimizations": [c.model_dump(mode="json") for c in so.cost_optimizations],
             "total_potential_savings_rmb": so.total_potential_savings_rmb,
         }

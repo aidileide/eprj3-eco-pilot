@@ -34,6 +34,7 @@ from eprj3_eco_pilot.export_pack import (
 from eprj3_eco_pilot.graph import (
     _normalize_jlcpcb_class,
     audit_bom_and_supply_chain,
+    compare_designators,
     compute_impact_subgraph,
     DEFAULT_SETUP_FEE_RMB,
     setup_quote,
@@ -687,6 +688,7 @@ def create_app(
             "layers_count": rd.get("board_layers_count", 2),
             "board_width_mm": round(bounds["width"] * 0.0254, 2),
             "board_height_mm": round(bounds["height"] * 0.0254, 2),
+            "designator_check": compare_designators(proj),
             "sch_parts_count": bom.total_parts,
             "pcb_parts_count": len(proj.pcb_components),
             "nets_count": len(proj.nets),

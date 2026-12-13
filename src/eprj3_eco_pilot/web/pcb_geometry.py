@@ -133,6 +133,24 @@ def _parse_poly_path(raw: Any) -> tuple[list[list[list[float]]], list[list[float
 
 def _extract_footprint_dict(fp_doc: Any) -> dict[str, Any]:
     """提取单个嵌入式 FOOTPRINT 文档的焊盘、钻孔、器件实体与丝印轮廓。"""
+    # 封装坐标以自身 CANVAS 原点为基准。先平移，再由各视图执行翻面和旋转。
+    canvas = next((rec.body for rec in fp_doc.records
+                   if rec.type == "CANVAS" and not rec.body_is_empty and rec.body), {})
+    ox = float(canvas.get("originX") or 0)
+    oy = float(canvas.get("originY") or 0)
+
+    def local_path(path):
+        lines, circles = _parse_poly_path(path)
+        if ox or oy:
+            for line in lines:
+                for point in line:
+                    point[0] = round(point[0] - ox, 2)
+                    point[1] = round(point[1] - oy, 2)
+            for circle in circles:
+                circle[0] = round(circle[0] - ox, 2)
+                circle[1] = round(circle[1] - oy, 2)
+        return lines, circles
+
     pads: list[dict[str, Any]] = []
     silk_lines: list[dict[str, Any]] = []
     silk_circles: list[dict[str, Any]] = []
@@ -158,8 +176,8 @@ def _extract_footprint_dict(fp_doc: Any) -> dict[str, Any]:
         if rec.type == "PAD":
             dp = b.get("defaultPad") or {}
             shape = str(dp.get("padType") or "RECT").upper()
-            cx = float(b.get("centerX") or 0.0)
-            cy = float(b.get("centerY") or 0.0)
+            cx = float(b.get("centerX") or 0.0) - ox
+            cy = float(b.get("centerY") or 0.0) - oy
             ang = float(b.get("padAngle") or 0.0)
             layer = int(b.get("layerId") or 1)
             raw_w = dp.get("width")
@@ -180,7 +198,7 @@ def _extract_footprint_dict(fp_doc: Any) -> dict[str, Any]:
                 "radius": round(radius, 2),
             }
             if shape == "POLYGON" and isinstance(dp.get("path"), list):
-                lines, _ = _parse_poly_path(dp["path"])
+                lines, _ = local_path(dp["path"])
                 if lines and lines[0]:
                     poly_pts = lines[0]
                     pad_entry["poly"] = poly_pts
@@ -223,7 +241,7 @@ def _extract_footprint_dict(fp_doc: Any) -> dict[str, Any]:
 
         elif rec.type in ("POLY", "FILL"):
             layer = int(b.get("layerId") or 0)
-            lines, circles = _parse_poly_path(b.get("path"))
+            lines, circles = local_path(b.get("path"))
             width = float(b.get("width") or 4.0)
 
             for poly in lines:
@@ -266,6 +284,7 @@ def _extract_footprint_dict(fp_doc: Any) -> dict[str, Any]:
             bodies.append([[round(bx0, 1), round(by0, 1)], [round(bx1, 1), round(by0, 1)], [round(bx1, 1), round(by1, 1)], [round(bx0, 1), round(by1, 1)]])
 
     return {
+        "origin": [ox, oy],
         "bbox": [round(min_x, 2), round(min_y, 2), round(max_x, 2), round(max_y, 2)],
         "pads": pads,
         "silk_lines": silk_lines,

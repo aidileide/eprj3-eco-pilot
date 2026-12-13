@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections import deque
+from collections import Counter, deque
 from typing import Any
 
 import networkx as nx
@@ -478,6 +478,27 @@ def setup_quote(groups: int, replacements: int, unit_fen: int, free: int) -> dic
     after = max(0, groups - replacements - free) * unit_fen
     return dict(groups=groups, replacements=replacements, unit_fen=unit_fen, free=free,
                 before_fen=before, after_fen=after, savings_fen=before - after)
+
+
+def compare_designators(project: ProjectModel) -> dict[str, Any]:
+    """按原文对照 BOM 位号与 PCB 记录。集合差异只能用于复核，不能据此推断漏装。"""
+    schematic = {c.designator for c in project.sch_components if c.designator and not c.is_power_or_port}
+    counts = Counter(c.designator for c in project.pcb_components if c.designator and not c.designator_is_fallback)
+    pcb = set(counts)
+    # /NI 是原始文本线索，不据此删除 BOM 条目或自动判断不装。
+    marked = {c.designator for c in project.sch_components if c.designator and not c.is_power_or_port
+              and (c.value or "").strip().upper().endswith("/NI")}
+    return {
+        "schematic_refs": len(schematic),
+        "pcb_records": len(project.pcb_components),
+        "matched_refs": len(schematic & pcb),
+        "schematic_only": sorted(schematic - pcb),
+        "schematic_only_ni": sorted(marked - pcb),
+        "pcb_only": sorted(pcb - schematic),
+        "pcb_duplicates": {ref: n for ref, n in sorted(counts.items()) if n > 1},
+        "pcb_unnamed": len(project.pcb_components) - sum(counts.values()),
+        "unresolved_refs": sorted(ref for ref in schematic | pcb if "?" in ref),
+    }
 
 
 def audit_bom_and_supply_chain(project: ProjectModel) -> BomAuditReport:

@@ -60,6 +60,7 @@ class PcbComponent(BaseModel):
 
     record_id: str
     designator: str
+    designator_is_fallback: bool = False
     footprint: str | None = None
     pcb_value: str | None = None
     pcb_name: str | None = None

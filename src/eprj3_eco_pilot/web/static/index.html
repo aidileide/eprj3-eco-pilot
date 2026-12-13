@@ -1089,6 +1089,7 @@
             <button class="seg-btn bom-flt" data-flt="ext">仅扩展库</button>
             <button class="seg-btn bom-flt" data-flt="basic">仅基础库</button>
           </div>
+          <div id="bom-compare"></div>
           <div id="bom-host"></div>
         </div>
         <div class="pane" id="pane-qa">
@@ -1575,7 +1576,9 @@ function updateTopAndOverview() {
   const labelName = S.customProjectDir ? `本地: ${ov.project_name}` : (spec?.board_name || ov.project_name);
   document.getElementById("picker-name").textContent = labelName;
   document.getElementById("picker-name").title = labelName;
-  document.getElementById("picker-pill").textContent = `${ov.sch_parts_count} 器件 ▾`;
+  const pill = document.getElementById("picker-pill");
+  pill.textContent = (ov.primary_pcb_file ? "PCB " + ov.pcb_parts_count : "原理图 " + ov.sch_parts_count) + " ▾";
+  pill.title = "原理图 " + ov.sch_parts_count + " 个位号，PCB " + ov.pcb_parts_count + " 个封装。详见物料。";
 
   document.getElementById("task-preview").textContent = document.getElementById("inp-instruction").value.trim() || "无改版指令";
   updateCadStatus();
@@ -1589,7 +1592,7 @@ function updateCadStatus() {
     ? `X ${S.cursorWorld[0].toFixed(1)} · Y ${S.cursorWorld[1].toFixed(1)} mm (${Math.round(S.cursorWorld[0] / 0.0254)} mil)  |  `
     : "";
   const statusText =
-    `${revTag}${cursorPart}${ov.board_width_mm} × ${ov.board_height_mm} mm · ${ov.layers_count} 层 · ${ov.sch_parts_count} 器件 · ${ov.nets_count} 网络 · ${ov.tracks_count} 走线 · ${ov.vias_count} 过孔`;
+    `${revTag}${cursorPart}${ov.board_width_mm} × ${ov.board_height_mm} mm · ${ov.layers_count} 层 · PCB ${ov.pcb_parts_count} 个封装 · ${ov.nets_count} 网络 · ${ov.tracks_count} 走线 · ${ov.vias_count} 过孔`;
   const statusEl = document.getElementById("cad-status");
   statusEl.textContent = statusText;
   statusEl.title = statusText;
@@ -2437,7 +2440,51 @@ function focusOnNets(netList) {
   document.getElementById("cad-status").textContent = `已高亮铜皮网络 [${clean.join(", ")}] · 共 ${segs} 段走线${minW < Infinity ? ` · 最小线宽 ${minW} mil` : ""}`;
 }
 
+function renderDesignatorCheck(overview) {
+  const host = document.getElementById("bom-compare");
+  host.replaceChildren();
+  const check = overview?.designator_check;
+  if (!check) return;
+  const numbers = document.createElement("strong");
+  numbers.textContent = "原理图 " + check.schematic_refs + " 个位号 · PCB " + check.pcb_records + " 个封装";
+  host.append(numbers);
+  if (!overview.primary_pcb_file) {
+    host.append(document.createElement("br"), "未载入 PCB，无法对照位号。");
+    return;
+  }
+  const groups = [
+    ["仅原理图",check.schematic_only],
+    ["仅 PCB",check.pcb_only],
+    ["PCB 位号重复",Object.entries(check.pcb_duplicates).map(([ref,n])=>ref+" × "+n)],
+    ["位号待定",check.unresolved_refs]
+  ].filter(([,refs])=>refs.length);
+  if (!groups.length && !check.pcb_unnamed) {
+    host.append(document.createElement("br"), "两侧位号集合一致。");
+    return;
+  }
+  const details = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = "共同位号 " + check.matched_refs + " · 查看差异";
+  details.append(summary);
+  for (const [label, refs] of groups) {
+    const section = document.createElement("div");
+    const title = document.createElement("b");
+    title.textContent = label + " " + refs.length;
+    if (refs === check.schematic_only && check.schematic_only_ni?.length)
+      title.textContent += " · 其中 " + check.schematic_only_ni.length + " 个标有 /NI";
+    const list = document.createElement("div");
+    list.className = "ref-list";
+    list.textContent = refs.join("、");
+    section.append(title, list);
+    details.append(section);
+  }
+  if (check.pcb_unnamed) details.append("无位号的 PCB 记录 " + check.pcb_unnamed + " 条。");
+  details.append("按原文比对，待定位号可能与其他分组重叠。请核对选装标注和工程版本。");
+  host.append(details);
+}
+
 function renderBomPane() {
+  renderDesignatorCheck(S.overview);
   const bom = S.showingBaseline ? S.overview?.bom : (S.lastRun?.bom_after || S.overview?.bom);
   if (!bom) return;
   let groups = bom.groups || [];
@@ -2461,13 +2508,20 @@ function renderBomPane() {
     ? (S.showingBaseline ? ` <span class="badge warn">当前查看：改版前基线</span>` : ` <span class="badge ok">当前查看：改版后</span>`)
     : "";
   host.innerHTML =
-    `<div style="font-size:12px;color:var(--text-2);margin-bottom:6px">共 <b>${bom.total_parts}</b> 颗物理器件（唯一 <b>${bom.unique_parts}</b> 种），基础库 <b>${bom.basic_part_refs}</b> / 扩展库 <b>${bom.extended_part_refs}</b>，预估换料费 <b>¥${bom.estimated_extended_fee_rmb}</b>${revHint}</div>` +
+    `<div style="font-size:12px;color:var(--text-2);margin-bottom:6px">共 <b>${bom.total_parts}</b> 个原理图位号（唯一 <b>${bom.unique_parts}</b> 种），基础库 <b>${bom.basic_part_refs}</b> / 扩展库 <b>${bom.extended_part_refs}</b>，预估换料费 <b>¥${bom.estimated_extended_fee_rmb}</b>${revHint}</div>` +
     `<table class="clean-tbl"><thead><tr><th>立创号</th><th>规格与封装</th><th>数量</th><th>库别</th></tr></thead><tbody>${rows}</tbody></table>`;
   host.querySelectorAll(".bom-row").forEach((tr) => {
     tr.addEventListener("click", () => {
       const first = tr.dataset.bomDes;
       const all = (tr.dataset.bomAll || "").split(",").filter(Boolean);
-      if (first) focusOnDesignator(first);
+      const onBoard = new Set((S.overview?.pcb_components || []).map(c => c.designator));
+      const target = all.find(ref => onBoard.has(ref)) || (onBoard.has(first) ? first : null);
+      if (target) focusOnDesignator(target);
+      else {
+        const detail = document.querySelector("#bom-compare details");
+        if (detail) detail.open = true;
+        document.getElementById("bom-compare").scrollIntoView({block:"nearest"});
+      }
       if (all.length) highlightInOfficialViewer(all);
     });
   });

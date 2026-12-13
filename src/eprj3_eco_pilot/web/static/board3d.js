@@ -311,7 +311,7 @@ export function show(s,onPick,center){
   });
   if(inst.instanceColor)inst.instanceColor.needsUpdate=true;
   title.textContent=active?state.selectedDes+"  ·  "+active.c.value:
-    current.board_width_mm+" × "+current.board_height_mm+" mm  ·  "+current.sch_parts_count+" 个器件";
+    current.board_width_mm+" × "+current.board_height_mm+" mm  ·  "+"PCB "+current.pcb_parts_count+" 个封装";
   note.textContent="封装与位号示意 · 板厚假设 1.6 mm  /  拖动旋转，右键平移，滚轮缩放";
   render();
 }
