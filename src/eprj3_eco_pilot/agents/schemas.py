@@ -127,6 +127,8 @@ class ClientVerifyResult(BaseModel):
     pcb_imported: bool | None = None
     pcb_drc_passed: bool | None = None
     pcb_drc_count: int | None = None
+    pcb_uuid: str | None = None
+    pcb_title: str | None = None
     pcb_stats: dict[str, int] = Field(default_factory=dict)
     window_kept_open: bool = False
     execution_errors: list[str] = Field(default_factory=list)

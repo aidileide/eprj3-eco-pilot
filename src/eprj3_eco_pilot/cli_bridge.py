@@ -40,6 +40,26 @@ class ProjectValidationSummary(BaseModel):
     results: list[FormatValidationResult] = Field(default_factory=list)
 
 
+def resolve_primary_pcb_target(project: Any) -> tuple[str | None, str | None]:
+    """根据静态选定的主 PCB 文件与工程 profile.pcbs 解析桌面端目标 PCB 的 UUID 与标题。"""
+    pcb_files = getattr(project, "pcb_files", None) or []
+    if not pcb_files:
+        return None, None
+    stem = Path(pcb_files[0]).stem
+    index_data = getattr(project, "index_data", None)
+    profile = index_data.get("profile") if isinstance(index_data, dict) else None
+    pcbs_meta = profile.get("pcbs") if isinstance(profile, dict) else None
+    if isinstance(pcbs_meta, dict):
+        for entry in pcbs_meta.values():
+            if not isinstance(entry, dict):
+                continue
+            p_uuid = str(entry.get("uuid") or "").strip()
+            p_title = str(entry.get("title") or entry.get("name") or "").strip()
+            if stem in (p_title, p_uuid):
+                return (p_uuid or None), (p_title or stem or None)
+    return None, (stem or None)
+
+
 def find_lceda_executable(explicit_path: Path | str | None = None) -> Path | None:
     """自动定位本机嘉立创EDA专业版 (`lceda-pro` / `easyeda-pro`) 可执行文件。"""
     candidates: list[Path] = []
@@ -352,12 +372,21 @@ return out;
         rebuild_pours: bool = True,
         keep_open: bool = True,
         read_only: bool = False,
+        preferred_pcb_uuid: str | None = None,
+        preferred_pcb_title: str | None = None,
     ) -> dict[str, Any]:
         """只读审查等待同步但不保存。改版时另行等待落盘，按需导入 PCB 和重建铺铜。"""
         try:
             if read_only and (import_to_pcb or rebuild_pours):
                 raise ValueError("只读检查不能同时导入或重铺铜")
-            result = self._verify_documents(session_id, import_to_pcb, rebuild_pours, read_only)
+            result = self._verify_documents(
+                session_id,
+                import_to_pcb,
+                rebuild_pours,
+                read_only,
+                preferred_pcb_uuid=preferred_pcb_uuid,
+                preferred_pcb_title=preferred_pcb_title,
+            )
         finally:
             if not keep_open:
                 self.session_close(session_id, destroy=True)
@@ -368,8 +397,15 @@ return out;
                 pass
         return result
 
-    def _verify_documents(self, session_id: str, import_to_pcb: bool, rebuild_pours: bool,
-                          read_only: bool) -> dict[str, Any]:
+    def _verify_documents(
+        self,
+        session_id: str,
+        import_to_pcb: bool,
+        rebuild_pours: bool,
+        read_only: bool,
+        preferred_pcb_uuid: str | None = None,
+        preferred_pcb_title: str | None = None,
+    ) -> dict[str, Any]:
         sync = _SCH_SYNC if read_only else _SCH_SAVE + _SCH_SYNC + _SCH_PERSIST
         sch_res = self.invoke(
             session_id,
@@ -416,17 +452,77 @@ return {
                 raise LcedaCliError("网表传输长度不符，已停止 PCB 操作")
             sch_res["netlistText"] = text
 
+        pcb_args: dict[str, Any] = {
+            "importToPcb": import_to_pcb,
+            "rebuildPours": rebuild_pours,
+            "projectId": sch_res["projectId"],
+        }
+        if preferred_pcb_uuid:
+            pcb_args["preferredPcbUuid"] = preferred_pcb_uuid
+        if preferred_pcb_title:
+            pcb_args["preferredPcbTitle"] = preferred_pcb_title
+
         pcb_res = self.invoke(
             session_id,
             _OPEN_READY + r"""
 const importToPcb = Boolean(__CLI__.args.importToPcb);
 const rebuildPours = Boolean(__CLI__.args.rebuildPours);
 const projectId = __CLI__.args.projectId;
+const preferredPcbUuid = __CLI__.args.preferredPcbUuid || '';
+const preferredPcbTitle = __CLI__.args.preferredPcbTitle || '';
 if (!projectId || (await eda.dmt_Project.getCurrentProjectInfo())?.uuid !== projectId)
   throw new Error('原理图验证后工程已切换，已停止 PCB 操作');
 const pcbs = await eda.dmt_Pcb.getAllPcbsInfo();
 if (!pcbs || !pcbs.length) return { hasPcb: false };
-await openReady(pcbs[0].uuid);
+const pcbLabel = p => String(p?.title || p?.name || '');
+let selectedPcb = pcbs[0];
+if (pcbs.length > 1) {
+  const matched =
+    (preferredPcbUuid && pcbs.find(p => p?.uuid === preferredPcbUuid)) ||
+    (preferredPcbTitle && pcbs.find(p => pcbLabel(p) === preferredPcbTitle));
+  if (matched) {
+    selectedPcb = matched;
+    await openReady(selectedPcb.uuid);
+  } else {
+    // 未指定或未命中静态主 PCB 时，按器件/走线非空规模择优（与静态 _rank_pcb_file 对齐）
+    const rankPcb = (c, l, title) => [
+      c > 0 ? 1 : 0,
+      l > 0 ? 1 : 0,
+      l,
+      c,
+      /(_1|_bak|_copy)$/i.test(title) ? 0 : 1,
+      -title.length,
+      title,
+    ];
+    const cmpRank = (a, b) => {
+      for (let i = 0; i < a.length; i++) {
+        if (a[i] === b[i]) continue;
+        return a[i] > b[i] ? 1 : -1;
+      }
+      return 0;
+    };
+    let bestPcb = pcbs[0];
+    let bestRank = null;
+    let lastOpenedUuid = null;
+    for (const cand of pcbs) {
+      await openReady(cand.uuid);
+      lastOpenedUuid = cand.uuid;
+      const cComps = (await eda.pcb_PrimitiveComponent.getAll() || []).length;
+      const cLines = (await eda.pcb_PrimitiveLine.getAll() || []).length;
+      const curRank = rankPcb(cComps, cLines, pcbLabel(cand));
+      if (!bestRank || cmpRank(curRank, bestRank) > 0) {
+        bestRank = curRank;
+        bestPcb = cand;
+      }
+    }
+    selectedPcb = bestPcb;
+    if (lastOpenedUuid !== selectedPcb.uuid) {
+      await openReady(selectedPcb.uuid);
+    }
+  }
+} else {
+  await openReady(selectedPcb.uuid);
+}
 let imported = null;
 if (importToPcb) {
   imported = await eda.pcb_Document.importChanges(undefined, true);
@@ -451,6 +547,8 @@ const vias = (await eda.pcb_PrimitiveVia.getAll() || []).length;
 const pours = (await eda.pcb_PrimitivePour.getAll() || []).length;
 return {
   hasPcb: true,
+  pcbUuid: selectedPcb?.uuid || null,
+  pcbTitle: pcbLabel(selectedPcb) || null,
   imported,
   pouredRegions,
   pcbDrcPassed: passed && verbose.length === 0,
@@ -459,7 +557,7 @@ return {
   stats: { comps, lines, vias, pours },
 };
 """,
-            args={"importToPcb": import_to_pcb, "rebuildPours": rebuild_pours, "projectId": sch_res["projectId"]},
+            args=pcb_args,
             timeout_ms=150000,
         )
 

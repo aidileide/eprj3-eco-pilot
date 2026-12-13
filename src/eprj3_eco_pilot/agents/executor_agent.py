@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from eprj3_eco_pilot.agents.schemas import AgentEvent, ClientVerifyResult, EcoPlan, EcoRequest
-from eprj3_eco_pilot.cli_bridge import LcedaCliBridge, LcedaCliError
+from eprj3_eco_pilot.cli_bridge import LcedaCliBridge, LcedaCliError, resolve_primary_pcb_target
 from eprj3_eco_pilot.graph import verify_constraint_locks
 from eprj3_eco_pilot.models import ConstraintLock, ProjectModel
 from eprj3_eco_pilot.parser import (
@@ -258,6 +258,9 @@ class ExecutionBridgeAgent:
                 # 对有实质动作的工程才向 PCB 导入变更，纯只读审计仅做非破坏性检查
                 should_import_pcb = bool(request.import_to_pcb and plan.actions)
                 should_repour = bool(request.rebuild_pours and plan.actions)
+                pref_pcb_uuid, pref_pcb_title = resolve_primary_pcb_target(
+                    preview_after if preview_after.pcb_files else before_project
+                )
                 delegated_close = True
                 cli_res = self.bridge.run_sch_and_pcb_verification(
                     sid,
@@ -265,6 +268,8 @@ class ExecutionBridgeAgent:
                     rebuild_pours=should_repour,
                     keep_open=request.keep_window_open,
                     read_only=not plan.actions,
+                    preferred_pcb_uuid=pref_pcb_uuid,
+                    preferred_pcb_title=pref_pcb_title,
                 )
                 sch_info = cli_res.get("sch") or {}
                 pcb_info = cli_res.get("pcb") or {}
@@ -283,6 +288,8 @@ class ExecutionBridgeAgent:
                     if should_import_pcb and verify.pcb_imported is not True:
                         raise LcedaCliError("未确认 PCB 变更导入成功")
                     verify.pcb_drc_passed, verify.pcb_drc_count = _drc_result(pcb_info, "pcb")
+                    verify.pcb_uuid = pcb_info.get("pcbUuid")
+                    verify.pcb_title = pcb_info.get("pcbTitle")
                     verify.pcb_stats = dict(pcb_info.get("stats") or {})
                 elif before_project.pcb_files or pcb_info.get("hasPcb") is not False:
                     raise LcedaCliError("客户端未返回预期的 PCB 检查结果")

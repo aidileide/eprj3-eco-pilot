@@ -279,3 +279,184 @@ def test_cli_handles_long_utf8_netlist_and_fails_before_import_on_truncation():
     with pytest.raises(LcedaCliError, match="长度不符"):
         bridge.run_sch_and_pcb_verification("test")
     assert len(calls) == 1
+
+
+def _board_with_four_shield_pads():
+    from eprj3_eco_pilot.parser import load_project
+
+    board = load_project(BOARD)
+    pad = next(p for p in board.pad_nets if p.designator == "J11" and p.pad_num == "2")
+    for idx in range(1, 4):
+        board.pad_nets.append(pad.model_copy(update={"pad_elem_id": f"shield_{idx}"}))
+    return board
+
+
+def test_protel_same_pin_multipad_4_to_4_passes():
+    from eprj3_eco_pilot.netlist import compare_protel_pins
+
+    board = _board_with_four_shield_pads()
+    net_4 = NETLIST.replace("J11-2 CTRL-GND Passive", "\n".join(["J11-2 CTRL-GND Passive"] * 4))
+    report = compare_protel_pins(board, net_4)
+    assert report["pins_match"] is True
+    assert report["pcb_pads"] == 13
+    assert report["matched"] == 10
+
+
+def test_protel_same_pin_multipad_count_mismatch_rejected():
+    from eprj3_eco_pilot.netlist import compare_protel_pins
+    from eprj3_eco_pilot.parser import load_project
+
+    net_4 = NETLIST.replace("J11-2 CTRL-GND Passive", "\n".join(["J11-2 CTRL-GND Passive"] * 4))
+    # 4:3 缺焊盘拦截
+    board_3 = _board_with_four_shield_pads()
+    board_3.pad_nets.pop()
+    with pytest.raises(ValueError, match="独立实体焊盘数不符"):
+        compare_protel_pins(board_3, net_4)
+
+    # 2:1 同网重复篡改拦截
+    net_2 = NETLIST.replace("J11-2 CTRL-GND Passive", "J11-2 CTRL-GND Passive\nJ11-2 CTRL-GND Passive")
+    with pytest.raises(ValueError, match="独立实体焊盘数不符"):
+        compare_protel_pins(load_project(BOARD), net_2)
+
+
+def test_protel_same_pin_same_net_different_row_text_rejected():
+    from eprj3_eco_pilot.netlist import compare_protel_pins
+
+    board = _board_with_four_shield_pads()
+    net_diff_row = NETLIST.replace(
+        "J11-2 CTRL-GND Passive",
+        "\n".join(["J11-2 CTRL-GND Passive"] * 3 + ["J11-2 CTRL-GND Input"]),
+    )
+    with pytest.raises(ValueError, match="行定义不一致"):
+        compare_protel_pins(board, net_diff_row)
+
+
+def test_protel_duplicate_pcb_pad_elem_id_rejected():
+    from eprj3_eco_pilot.netlist import compare_protel_pins
+    from eprj3_eco_pilot.parser import load_project
+
+    board = load_project(BOARD)
+    pad = next(p for p in board.pad_nets if p.designator == "J11" and p.pad_num == "2")
+    board.pad_nets.append(pad.model_copy())
+    with pytest.raises(ValueError, match="实体标识缺失或重复"):
+        compare_protel_pins(board, NETLIST)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js required for editor script checks")
+def test_multi_pcb_selects_primary_board_not_empty_bezel():
+    from eprj3_eco_pilot.cli_bridge import resolve_primary_pcb_target
+    from eprj3_eco_pilot.models import ProjectModel
+
+    # 1) 校验 resolve_primary_pcb_target 从 profile.pcbs 精确提取主 PCB UUID 与标题
+    proj = ProjectModel(
+        root_dir=Path("."),
+        name="multi",
+        pcb_files=[Path("pcb/PCB1.epcb2")],
+        index_data={
+            "profile": {
+                "pcbs": {
+                    "bezel-uuid": {"uuid": "bezel-uuid", "title": "外壳挡板"},
+                    "main-uuid": {"uuid": "main-uuid", "title": "PCB1"},
+                }
+            }
+        },
+    )
+    assert resolve_primary_pcb_target(proj) == ("main-uuid", "PCB1")
+
+    # 2) 校验 JS 在 pcbs[0] 为空挡板、pcbs[1] 为主板时，无论是否传入 preferred 参数都能精准选中主板
+    bridge = object.__new__(LcedaCliBridge)
+    captured = []
+
+    def capture(sid, code, **options):
+        captured.append((code, options.get("args")))
+        return {"projectId": "project"}
+
+    bridge.invoke = capture
+    bridge.activate = lambda: None
+    bridge.run_sch_and_pcb_verification(
+        "test",
+        import_to_pcb=False,
+        rebuild_pours=False,
+        read_only=True,
+        preferred_pcb_uuid="main-uuid",
+        preferred_pcb_title="PCB1",
+    )
+    (_, _), (pcb_script, pcb_args) = captured
+    assert pcb_args == {
+        "importToPcb": False,
+        "rebuildPours": False,
+        "projectId": "project",
+        "preferredPcbUuid": "main-uuid",
+        "preferredPcbTitle": "PCB1",
+    }
+
+    js = r"""
+const assert = require('node:assert/strict');
+const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+const source = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const fn = new AsyncFunction('eda', '__CLI__', source);
+
+async function runCase(args, pcbsOrder) {
+  let active = null;
+  const opened = [];
+  const drcOn = [];
+  const data = {
+    'bezel-uuid': { comps: [], lines: [], vias: [], pours: [] },
+    'main-uuid': { comps: Array(92).fill({}), lines: Array(622).fill({}), vias: Array(217).fill({}), pours: Array(5).fill({}) },
+  };
+  const eda = {
+    dmt_Project: { getCurrentProjectInfo: async () => ({ uuid: 'project' }) },
+    dmt_Pcb: { getAllPcbsInfo: async () => pcbsOrder },
+    dmt_EditorControl: {
+      openDocument: async uuid => { active = uuid; opened.push(uuid); return 'tab-' + uuid; },
+      waitForDocumentReady: async () => true,
+      zoomToBoardOutline: async () => true,
+    },
+    pcb_PrimitiveComponent: { getAll: async () => data[active].comps },
+    pcb_PrimitiveLine: { getAll: async () => data[active].lines },
+    pcb_PrimitiveVia: { getAll: async () => data[active].vias },
+    pcb_PrimitivePour: { getAll: async () => data[active].pours },
+    pcb_Drc: { check: async (...a) => { drcOn.push(active); return a[2] ? [] : true; } },
+  };
+  const res = await fn(eda, { args: Object.assign({ projectId: 'project', importToPcb: false, rebuildPours: false }, args) });
+  return { res, opened, drcOn };
+}
+
+(async () => {
+  const bezelFirst = [
+    { uuid: 'bezel-uuid', title: '外壳挡板' },
+    { uuid: 'main-uuid', title: 'PCB1' },
+  ];
+  const mainFirst = [
+    { uuid: 'main-uuid', title: 'PCB1' },
+    { uuid: 'bezel-uuid', title: '外壳挡板' },
+  ];
+  // 场景 A: 显式传入 preferredPcbUuid，直接打开主板（不碰空挡板）
+  const a = await runCase({ preferredPcbUuid: 'main-uuid', preferredPcbTitle: 'PCB1' }, bezelFirst);
+  assert.equal(a.res.pcbUuid, 'main-uuid');
+  assert.equal(a.res.pcbTitle, 'PCB1');
+  assert.equal(a.res.stats.comps, 92);
+  assert.deepEqual(a.opened, ['main-uuid']);
+  assert.deepEqual(a.drcOn, ['main-uuid', 'main-uuid']);
+
+  // 场景 B: 仅传入 preferredPcbTitle
+  const b = await runCase({ preferredPcbTitle: 'PCB1' }, bezelFirst);
+  assert.equal(b.res.pcbUuid, 'main-uuid');
+  assert.deepEqual(b.opened, ['main-uuid']);
+
+  // 场景 C: 未传 preferred 参数，pcbs[0] 为空挡板、pcbs[1] 为主板，回退择优精准选中主板
+  const c = await runCase({}, bezelFirst);
+  assert.equal(c.res.pcbUuid, 'main-uuid');
+  assert.equal(c.res.pcbTitle, 'PCB1');
+  assert.equal(c.res.stats.comps, 92);
+  assert.deepEqual(c.drcOn, ['main-uuid', 'main-uuid']);
+
+  // 场景 D: 未传 preferred 参数，pcbs[0] 为主板、pcbs[1] 为空挡板，遍历后切回主板执行 DRC
+  const d = await runCase({}, mainFirst);
+  assert.equal(d.res.pcbUuid, 'main-uuid');
+  assert.equal(d.res.stats.comps, 92);
+  assert.deepEqual(d.opened, ['main-uuid', 'bezel-uuid', 'main-uuid']);
+  assert.deepEqual(d.drcOn, ['main-uuid', 'main-uuid']);
+})().catch(e => { console.error(e); process.exitCode = 1; });
+"""
+    subprocess.run([shutil.which("node"), "-e", js], input=json.dumps(pcb_script), text=True, check=True, timeout=30)
