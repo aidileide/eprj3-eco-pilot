@@ -165,7 +165,11 @@ uv run --with playwright python scripts/verify_studio_viewer.py --port 8766
 - pcb_only_refs 和 schematic_only_refs 单列位号差异。未联网的焊盘不参与逐脚比对。引脚一致不能证明实物已经连通，也不能说明封装、物料和未接脚正确。
 - 客户端原理图与 PCB 的 DRC 独立审核。多板工程、空网表、截断、位号或脚号不明确时，逐脚检查不予通过。实时改版审计未通过会触发工作副本回滚。未开启桌面联动时没有实时网表结论。
 
+另见[交付复核记录](DELIVERY_CHECKS.md)。端点集合对照只用于解释差异，无法取代严格网名检查或 DRC。MCP 的 run_safe_eco 也返回 verification、client_verify 与 netlist_check。
+
 ### 复验四层 LED 胸牌
+
+比对 719 条焊盘记录发现，以下公开样板与内置 Case 4 属于同一设计，计为回归对照。
 
 取[嘉立创公开的四层胸牌工程](https://github.com/easyeda/using-easyeda-cli-to-design-pcb-with-ai/tree/84560a02a06ae3804fc7fb548f816f890463e947/board/rev3-4layer)，将 rev3-4layer 文件夹放在 runs 下。用嘉立创客户端从该工程的原理图导出 Protel2 网表，保存为 runs/badge.net。以下脚本只读取现成网表和本地工程，不启动客户端。
 

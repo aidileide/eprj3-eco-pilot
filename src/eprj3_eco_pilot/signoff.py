@@ -375,7 +375,7 @@ class SignoffFinding(BaseModel):
     """单条投产前电路逻辑/供应链体检项结论。"""
 
     rule_id: str
-    severity: Literal["CRITICAL", "HIGH", "MEDIUM", "PASS"]
+    severity: Literal["CRITICAL", "HIGH", "MEDIUM", "REVIEW", "PASS"]
     category: str
     title: str
     designators: list[str] = Field(default_factory=list)
@@ -407,6 +407,7 @@ class SignoffReport(BaseModel):
     critical_count: int = 0
     high_count: int = 0
     medium_count: int = 0
+    review_count: int = 0
     pass_count: int = 0
     findings: list[SignoffFinding] = Field(default_factory=list)
     cost_optimizations: list[CostOptimizationItem] = Field(default_factory=list)
@@ -661,6 +662,94 @@ def _is_crystal_candidate(comp: SchComponent) -> bool:
     return bool(re.fullmatch(r"Y[0-9]+", ref))
 
 
+_BUS_LINE = re.compile(r"(?:^|[_-])(?:SDA|SCL)\d*(?:$|[_-])", re.I)
+_PULL_RAIL = re.compile(
+    r"(?:VCC|VDD)(?:IO|_IO|_?(?:\d+(?:\.\d+)?V|\d+V\d+))?|"
+    r"\+?(?:\d+(?:\.\d+)?V|\d+V\d+)(?:_(?:A|D|SYS|IO))?", re.I)
+_HEADER = re.compile(r"排针|排母|插孔结构|连接器|接插件|\b(?:HEADER|CONNECTOR|HDR)\b", re.I)
+
+
+def _bus_review(
+    project: ProjectModel, components: dict[str, SchComponent],
+    net_refs: dict[str, set[str]], ref_nets: dict[str, set[str]],
+) -> SignoffFinding | None:
+    """SCL/SDA 也用于串行显示屏。先看同端点的控制信号，再判断板上上拉。"""
+    nets = sorted(n for n in project.nets if _BUS_LINE.search(n))
+    if not nets or not project.pad_nets:
+        return None
+    review, missing, evidence, valid = [], [], set(), set()
+    reasons = []
+    for net in nets:
+        refs = sorted(net_refs.get(net, ()))
+        taps, headers, display = [], [], []
+        other_rails = []
+        for ref in refs:
+            c = components.get(ref)
+            if not c or c.not_fitted:
+                continue
+            adjacent = ref_nets[ref]
+            # 同一器件同一前缀的 CS 和 DC，避免把 MCU 上另一条总线的片选算进来。
+            match = re.fullmatch(r"(.*[_-])?(?:SCL|SDA)(\d*)", net, re.I)
+            if match:
+                prefix, suffix = (x or "" for x in match.groups())
+                names = {name.upper() for name in adjacent}
+                if all((prefix + token + suffix).upper() in names for token in ("SCL", "SDA", "CS", "DC")):
+                    display.append(ref)
+            label = " ".join(v for v in (c.name, c.description, c.footprint_name) if v)
+            if re.fullmatch(r"(?:J|CN|CON|HDR)\d+", ref, re.I) or _HEADER.search(label):
+                headers.append(ref)
+            if not _is_resistor_comp(c) or len(adjacent) != 2:
+                continue
+            far, = adjacent - {net}
+            ohms = parse_resistance_ohms(c.value)
+            if _PULL_RAIL.fullmatch(far) and far.upper() not in ("0V", "0V0"):
+                # 仅核对电阻接到候选电源，不推断 VDDIO 的具体电压。
+                voltage = _infer_net_voltage_v(far)
+                if voltage is not None and voltage <= 0:
+                    continue
+                if ohms is not None and 800 <= ohms <= 15000:
+                    taps.append(ref)
+                else:
+                    other_rails.append(ref)
+        if display:
+            review.append(net)
+            evidence.update(display)
+            reasons.append("同组信号还包含 CS 和 DC，可能是四线 SPI 显示接口。先核对屏幕引脚定义。")
+        elif taps:
+            valid.update(taps)
+        elif headers or other_rails or not refs:
+            review.append(net)
+            evidence.update(headers + other_rails)
+            if headers:
+                reasons.append("信号接到连接器，板上未确认上拉。请核对外接模块原理图及其供电电压。")
+            if other_rails:
+                reasons.append("找到接电源的支路，阻值缺失或超出 0.8–15 kΩ 初筛范围。")
+            if not refs:
+                reasons.append("没有可核对的联网焊盘。")
+        else:
+            missing.append(net)
+            evidence.update(refs)
+    if missing or review:
+        detail = []
+        if missing:
+            detail.append("、".join(missing) + " 未找到已装配且接到可识别电源的上拉电阻。")
+        if review:
+            detail.append("、".join(review) + " 需要确认接口类型或板外连接。")
+            detail.extend(dict.fromkeys(reasons))
+        return SignoffFinding(
+            rule_id="SIGNOFF-04", category="数字通信总线",
+            severity="HIGH" if missing else "REVIEW",
+            title="I²C 候选网络缺少明确的板上上拉" if missing else "先确认接口类型和上拉位置",
+            nets=missing + review, designators=sorted(evidence), detail="".join(detail),
+            suggestion="确认使用开漏 I²C 后，再按电压、总线电容和上升时间核算上拉阻值。",
+        )
+    return SignoffFinding(
+        rule_id="SIGNOFF-04", severity="PASS", category="数字通信总线",
+        title="I²C 候选网络已识别板上上拉", designators=sorted(valid), nets=nets,
+        detail=f"{len(nets)} 条候选网络均有接电源的电阻，阻值在 0.8–15 kΩ 初筛范围。仍需核对电压和上升时间。",
+    )
+
+
 def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
     """运行 10 项投产前电气逻辑排雷与嘉立创 SMT 基础库省钱审计。"""
     sch_real = [c for c in project.sch_components if not c.is_power_or_port and c.designator]
@@ -889,52 +978,10 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
             )
 
     # =========================================================================
-    # SIGNOFF-04: I2C 总线 (SDA / SCL) 上拉电阻核验（验证另一端非接地拉低）
-    # =========================================================================
-    i2c_nets = [n for n in project.nets if re.search(r"(?:^|[_\-])(?:I2C\d*[_\-])?(?:SDA|SCL)\d*(?:$|[_\-])", n, re.I)]
-    if i2c_nets and has_pad_topology:
-        missing_pullup_nets: list[str] = []
-        ok_pullups: list[str] = []
-        for iname in sorted(i2c_nets):
-            res_ok = []
-            for d in net_to_des.get(iname, set()):
-                if d not in sch_by_des or not _is_resistor_comp(sch_by_des[d]):
-                    continue
-                ohms = parse_resistance_ohms(sch_by_des[d].value)
-                if ohms is None or not (800.0 <= ohms <= 15000.0):
-                    continue
-                other_nets = {on for on in des_to_nets.get(d, set()) if on != iname}
-                # 必须存在非地网的另一端（禁止将下拉到 GND 的电阻误判为合法上拉）
-                if other_nets and not all(_is_gnd_net(on) for on in other_nets):
-                    res_ok.append(d)
-            if res_ok:
-                ok_pullups.extend(res_ok)
-            else:
-                missing_pullup_nets.append(iname)
-        if missing_pullup_nets:
-            findings.append(
-                SignoffFinding(
-                    rule_id="SIGNOFF-04",
-                    severity="HIGH",
-                    category="数字通信总线",
-                    title="I2C 信号线缺少 1kΩ–10kΩ 上拉电阻（开漏通信必挂）",
-                    nets=missing_pullup_nets,
-                    detail=f"I2C 网络 {', '.join(missing_pullup_nets)} 未挂接有效上拉电阻（或误下拉至 GND），开漏引脚无法拉高，通电无法读写从设备。",
-                    suggestion="在对应 SDA/SCL 网络至 VCC/3V3 间补充 4.7kΩ 上拉基础库（0603→C23162 / 0402→C25900）。",
-                )
-            )
-        else:
-            findings.append(
-                SignoffFinding(
-                    rule_id="SIGNOFF-04",
-                    severity="PASS",
-                    category="数字通信总线",
-                    title="I2C 总线上拉电阻完备",
-                    designators=sorted(set(ok_pullups)),
-                    nets=sorted(i2c_nets),
-                    detail=f"已检查 {len(i2c_nets)} 条 I2C 总线（{', '.join(sorted(i2c_nets))}），上拉电阻 {', '.join(sorted(set(ok_pullups)))} 阻值合规。",
-                )
-            )
+    # SIGNOFF-04: 总线名称、连接器、控制信号与上拉去向
+    bus = _bus_review(project, sch_by_des, net_to_des, des_to_nets)
+    if bus:
+        findings.append(bus)
 
     # =========================================================================
     # SIGNOFF-05: 离散 LED 限流安全检查（自动跳过全部全局电源/地网防误伤 + 严格同封装替换）
@@ -1316,6 +1363,7 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
         critical_count=crit,
         high_count=high,
         medium_count=med,
+        review_count=sum(f.severity == "REVIEW" for f in findings),
         pass_count=passed,
         findings=findings,
         cost_optimizations=cost_opts,
@@ -1333,10 +1381,11 @@ def render_signoff_comparison_markdown(before: SignoffReport, after: SignoffRepo
         saved = max(0.0, round(before.extended_fee_before_rmb - after.extended_fee_before_rmb, 2))
         lines.extend(
             [
-                "| 核心指标 | 体检/改版前 | 自愈/改版后 | 净收益 |",
+                "| 核心指标 | 体检/改版前 | 自愈/改版后 | 变化 |",
                 "| --- | --- | --- | --- |",
-                f"| **投产健康分** | `{before.health_score}/100` | **`{after.health_score}/100`** | `+{after.health_score - before.health_score}` |",
-                f"| **DRC 漏报致命雷 (`CRITICAL`)** | `{before.critical_count}` | **`{after.critical_count}`** | `-{before.critical_count - after.critical_count}` |",
+                f"| **投产健康分** | `{before.health_score}/100` | **`{after.health_score}/100`** | `{after.health_score - before.health_score:+d}` |",
+                f"| **规则检出的严重问题 (`CRITICAL`)** | `{before.critical_count}` | **`{after.critical_count}`** | `{after.critical_count - before.critical_count:+d}` |",
+                f"| **待确认 (`REVIEW`)** | `{before.review_count}` | **`{after.review_count}`** | `{after.review_count - before.review_count:+d}` |",
                 f"| **SMT 扩展库换料费估算** | `¥{before.extended_fee_before_rmb:.0f}` | **`¥{after.extended_fee_before_rmb:.0f}`** | **预计节省 `¥{saved:.0f}`** |",
                 "",
             ]
@@ -1345,8 +1394,8 @@ def render_signoff_comparison_markdown(before: SignoffReport, after: SignoffRepo
     else:
         lines.extend(
             [
-                f"- **投产健康分**：`{before.health_score}/100`（致命 `{before.critical_count}` / 高风险 `{before.high_count}` / 提示 `{before.medium_count}` / 通过 `{before.pass_count}`）",
-                f"- **SMT 扩展费预估**：当前 `¥{before.extended_fee_before_rmb:.0f}`，可无损平替省下 **`¥{before.total_potential_savings_rmb:.0f}`**",
+                f"- **投产健康分**：`{before.health_score}/100`（致命 `{before.critical_count}` / 高风险 `{before.high_count}` / 提示 `{before.medium_count}` / 待确认 `{before.review_count}` / 通过 `{before.pass_count}`）",
+                f"- **SMT 扩展费预估**：当前 `¥{before.extended_fee_before_rmb:.0f}`，采用全部候选后预计节省 **`¥{before.total_potential_savings_rmb:.0f}`**",
                 "",
             ]
         )

@@ -105,6 +105,17 @@ def evaluate_case_expectation(spec: CaseSpec, result: AgentRunResult, provider: 
     return True
 
 
+def case_report_status(spec: CaseSpec, result: AgentRunResult, provider: str) -> str:
+    """规则模式未尝试语义改版时，明确标注能力边界，不掩盖回滚、异常或越界写入。"""
+    if (spec.requires_llm_reasoning and provider == "deterministic"
+            and result.status == "PASSED" and result.success and not result.rollback_triggered
+            and not result.plan.actions and not result.plan.validation_errors
+            and not result.client_verify.execution_errors and result.sha256_before
+            and result.sha256_before == result.sha256_after):
+        return "RULE_LIMIT"
+    return result.status
+
+
 def run_case_spec(
     spec: CaseSpec,
     orchestrator: EcoMultiAgentOrchestrator | None = None,

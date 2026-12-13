@@ -1,22 +1,67 @@
 # EPRJ3-ECO-Pilot v2.7 目标验收表
 
-> 所有验收项均基于本仓库最新实测结果（`2026-12-07`），命令可直接在仓库根目录一键复现；未配置外部 API Key 的厂商均实事求是标为待测。
+> **历史记录与开发版复验分列。** v2.7 记录日期为 2026-12-07，[多模型报告](../eval/benchmark_report.md)生成于 2026-12-06。以下命令是复验方法，表内历史数字不代表开发分支已重新通过。每次复验应记录版本、环境、命令、退出码与原始产物。
 
-| 编号 | 验收模块 | 量化验收标准 | 验证命令 / 方法 | 最新实测状态 |
-| --- | --- | --- | --- | --- |
-| **AC-01** | 多板/CRLF/仿真过滤 `.eprj3` 解析 | 无损解析 5 块不同真板（含多板主 PCB 筛选、去重多 Part 符号、过滤 Simulation 页及 294 器件 4 层板） | `uv run pytest tests/test_parser.py tests/test_industrial_boards.py` | **已通过**（全部 5 块板主图、中文库别及 2475 走线零误差解析） |
-| **AC-02** | 10 项投产前电路逻辑排雷 | 精准捕获 DRC 漏报隐患，对健康板、`RA6E2`、`eprj3-example`(0201)、KiCad 迁移板及 4 层板 **0 误报** | `uv run pytest tests/test_signoff_and_autoheal.py` | **已通过**（Case0 `27/100`；健康 555 `100/100`；4 层板 `95/100` `0 CRITICAL`） |
-| **AC-03** | 立创 SMT 基础库降本自愈 | 自动平替 `0402/0603/0805` 可替代阻容并原地减免换料费 | `uv run eco-pilot signoff examples/case1-ra6e2-mcu-devboard/board` | **已通过**（Case0 与官方 Case1 `RA6E2` 各自愈实省 `¥80` 升至 `100/100`） |
-| **AC-04** | 物理约束锁零漂移回归 | 自愈与受控改版期间锁定器件与 `BOARD_OUTLINE` 漂移 `<= 0.001 mil` | `uv run eco-pilot run-cases --out-dir runs/cases` | **已通过**（Case0 `40/40`、Case1 `35/35`、Case4 `294` 项 `0.00 mil` 锁死） |
-| **AC-05** | 事务快照与 `SHA-256` 回滚 | 检测到越界修改或格式退化时自动还原并校验全工程文件 `SHA-256` 一致 | `uv run pytest tests/test_diff_and_snapshot.py tests/test_multi_agent_eco.py` | **已通过**（官方 Case2 `eprj3-example` 越界拦截后全 `8` 份文件 `100%` 字节复原） |
-| **AC-06** | 官方 `format validate` 基线门禁 | 改动后禁止引入任何新增 `lenient` 或 `strict` 格式错误 | `uv run eco-pilot validate examples/case1-blink-baseline` | **已通过**（5 大官方/真实基准全部满足基线误差零新增） |
-| **AC-07** | 真实客户端 `--live` 闭环 | 联动可见桌面 `lceda-pro` 完成 `getByLcscIds`、`SCH_Drc`、`importChanges`、`PCB_Drc` | `uv run eco-pilot run-cases --live --out-dir runs/live_v22_verification` | **已通过**（Case0 实测全料号 `lceda_live` 通过，`SCH_Drc=0 / PCB_Drc=0`） |
-| **AC-08** | 5 块真板 + Case 5 开放语义套件 | 跑通 5 块独立硬件板确定性回归，并验证规则引擎在 Case 5 诚实报 `RULE_LIMIT` | `uv run pytest tests/test_multi_agent_eco.py` | **已通过**（`5/5` 规则用例通过，Case 5 严格区分纯规则与真 Agent 推理边界） |
-| **AC-09** | Web Studio v2.7 双脑工作台、问答与导出 | 全视口基线对比（同步 BOM/体检/导出）+ 底层 Y 镜像 + 窄屏零溢出 + 防竞态/路径穿越 + SSE | `uv run pytest tests/test_web_api.py tests/test_v28_web.py tests/test_v23_dfm_export_mcp.py tests/test_v24_agent_llm.py tests/test_v27_fixes.py` | **已通过**（Chrome CDP 1280×720 / 1366×768 零溢出 0 404，全套 **`89 passed`**） |
-| **AC-10** | 13 厂商多模型与真工具调用横评 | 同一 6 用例评测统计 Token、工具调用与反思次数，绝不伪造未配密钥成绩 | `uv run python eval/run_benchmark.py --providers auto` | **已通过**（`deterministic` `5/6`；**`deepseek` / `openai` / `anthropic-compat` / `grok` 4 大真模型全部 `6/6 PASSED`**，自主调用工具 `10~18` 次） |
-| **AC-11** | 嘉立创 PCB DFM 体检与铜皮/焊盘净距闭环 | 5 项 DFM 检查 + 窄电源线受控自动加粗 + 走线/过孔/同层异网 SMD 焊盘 OBB 净距校验 | `uv run pytest tests/test_v24_agent_llm.py -k v26_ra6e2` | **已通过**（官方 `RA6E2` `+5V` 加粗 `21` 段至 `12 mil`，走线净距 `9.40 mil` / 焊盘净距 `4.68 mil`，DFM `95→100`；超限触发 `SHA-256` 回滚） |
-| **AC-12** | 嘉立创 SMT 投产交付包与变更报告 | 生成 `jlcpcb_bom.csv`、`jlcpcb_cpl.csv` 与自动探测内嵌 AI ECO Diff / 审图结论的 `signoff_report.html` | `uv run eco-pilot export-pack examples/case1-ra6e2-mcu-devboard/board` | **已通过**（CLI / MCP / Web 三端一致自动内嵌 ECO 变更单与方向 9 审图） |
-| **AC-13** | 标准 9-Tool MCP Server 与 Skill | 实现 UTF-8 安全 `stdio` MCP Server（9 工具含电路顾问问答与用例发现）及一键挂载 | `uv run eco-pilot mcp-config` | **已通过**（9 工具握手与调用全通，适配 DeepSeek Harness / Antigravity） |
-| **AC-14** | 无客户端降级、增量校验与 GitHub Actions CI | 无 `lceda-pro` 时自动降级；有客户端时启用 `strict=0` 短路与 SHA-256 增量校验提速 | `uv run eco-pilot ci-gate examples/case1-ra6e2-mcu-devboard/board` | **已通过**（Case0 返回 exit `2` 阻断，Case1 返回 `0` 放行，增量校验 0 漏检） |
-| **AC-15** | 三级 LCSC 全库核验与断网防幻觉门禁 | 52 项标准 E24 库 + 立创商城公开 API + 桌面端实时库；断网仅豁免原 BOM 既有料号 | `uv run pytest tests/test_v24_agent_llm.py tests/test_v27_fixes.py` | **已通过**（放行外部真料号，断网严拦 `C88888888` 假料号与错封装） |
-| **AC-16** | 全栈对抗性边界容错与安全加固 | 末轮 `tool_calls` 完整闭环、全封装族防错配、底层/多边形焊盘净距、Windows GBK/MCP 强健性、防路径穿越与 XSS | `uv run pytest tests/test_v27_fixes.py tests/test_v28_core.py tests/test_v28_agent.py tests/test_v28_cli_mcp.py tests/test_v28_web.py` | **已通过**（`48` 项对抗性与安全加固专项测试全绿） |
+最新复核范围、两块公开样板与复现方法见[交付复核记录](DELIVERY_CHECKS.md)。
+
+## 开始复验
+
+使用 Python 3.11 或更高版本及 uv，在仓库根目录打开 PowerShell。依赖首次同步可能需要下载。以下命令不选择外部模型，也不启用桌面联动。
+
+```powershell
+$env:ECO_NO_DOTENV='1'
+uv sync --locked --extra dev
+uv run --no-sync eco-pilot run-cases --provider deterministic --out-dir runs/recheck/cases
+uv run python eval/run_benchmark.py --providers deterministic --json-out runs/recheck/results.json --md-out runs/recheck/report.md
+```
+
+- 查看 `runs/recheck/cases/cases_summary.json`，结合各用例子目录下的 `eco_report.md` 与 `eco_run_result.json` 复核。对照 `runs/recheck/results.json` 和 `runs/recheck/report.md` 时区分原始执行状态与任务结论。保留历史 `eval/` 报告。重复执行前若需留存上轮输出，请另选目录。
+- 六项任务使用五种设计。Case 0 与 Case 5 分别取 BREATH-555 故障版和健康基线。上一轮的 294 器件胸牌与 Case 4 为同一设计，只计一个样本。
+- Case 2 预期为 `ROLLED_BACK`，还需核查 `rollback_triggered` 和 `rollback_verified`。Case 5 在纯规则下预期为 `RULE_LIMIT`，核对有无意外改动或异常。外部模型要按目标参数单独验收。
+- 复验状态建议分别记为“通过”“未通过”“待人工确认”“未执行”，并附判断依据。`SIGNOFF-04` 返回 `REVIEW` 时单列，不能计入通过项。
+
+## 逐项验收
+
+表中路径以仓库根目录为准。只运行某项测试时，使用 `uv run --no-sync pytest` 后接对应的测试路径。测试文件覆盖范围与人工核对项目分别记录。
+
+| 编号 | 模块 | 开发版复验方法与判据 | v2.7 历史记录或参照范围 |
+|---|---|---|---|
+| AC-01 | 工程解析 | 运行 `tests/test_parser.py`、`tests/test_industrial_boards.py`。核对主 PCB、多页原理图、仿真过滤和多 Part 位号去重 | 五种设计。胸牌记录 2475 段走线 |
+| AC-02 | 电路规则 | 运行 `tests/test_signoff_and_autoheal.py`。比较故障版与健康基线，核对风险位号。对外接模块、疑似 SPI 复用等证据不足的网络，复核 `SIGNOFF-04` 的待确认项 | Case 0 原始分 27，健康基线 100，Case 4 为 95。分数受规则版本影响 |
+| AC-03 | 换料与费率 | 运行 `tests/test_multi_agent_eco.py`，比较 Case 1 改版前后料号、扩展组数和健康分。`signoff` 只能展示评估与建议 | Case 0 与 Case 1 各从 12 组降至 8 组。每组 20 元、免收 0 组时，估算各省 80 元 |
+| AC-04 | 物理约束 | 查看 `run-cases` 逐案报告，核对锁定范围、位移及板框变化。比较位置时以 0.001 mil 容差为准 | Case 0、1、4 锁定数量分别为 40、35、294。锁定数和 PCB 封装记录数口径不同 |
+| AC-05 | 事务与回滚 | 运行 `tests/test_diff_and_snapshot.py`、`tests/test_multi_agent_eco.py`。对 Case 2 检查 L1 偏移、板框收缩、回滚状态和摘要集合 | 历史示例核对 8 份结构化工程文件，具体范围见下文 |
+| AC-06 | 格式校验 | 需 `lceda-pro`。比对每案改版前后的 strict、lenient 错误数和执行备注。单独 `validate` 一个基线无法说明改版后是否退化 | 原验收项为格式错误数无新增。客户端缺失或基线未取到时注明未验证 |
+| AC-07 | 桌面 DRC | 按下方可选命令运行。确认实际执行标记、导入结果、联网引脚检查、原理图和 PCB DRC 结果 | Case 0 历史记录为 SCH 与 PCB 各 0 项，不外推到其他板 |
+| AC-08 | 标准用例 | 对照 `examples/` 下六份 `case_spec.json` 和 `tests/test_multi_agent_eco.py`，逐案核对预期、实际状态与改动 | 规则基线 5/6，包含 Case 2 预期回滚。Case 5 为能力边界 |
+| AC-09 | 工作台 | 运行 `tests/test_web_api.py`、`tests/test_v28_web.py`、`tests/test_studio_review.py`，再按[复核指南](STUDIO_REVIEW.md)手动核对定位、基线切换和导出版本 | v2.7 记录含浏览器检查。旧版测试总数不能作为本轮结果 |
+| AC-10 | 模型评测 | 先运行上方规则基线。在线结果需标明服务、模型、任务、时间、调用记录和失败项 | [历史评测](../eval/benchmark_report.md)中 4 条外部模型记录各为 6/6，另 9 条跳过 |
+| AC-11 | PCB DFM | 运行 `uv run --no-sync pytest tests/test_v24_agent_llm.py -k v26_ra6e2`。核对加粗前后的线宽、同层异网间距与超限处理 | RA6E2 的 +5V 走线 21 段加粗至 12 mil，历史 DFM 分数 95 → 100 |
+| AC-12 | 交付文件 | 运行下方导出命令，检查 BOM、CPL 和 HTML 是否来自选定工程。若要核对内嵌 ECO 报告，先确认存在同工程变更记录 | 历史验收覆盖 CLI、MCP 和工作台。单次导出只验证实际使用的入口 |
+| AC-13 | MCP 与 Skill | 用 `uv run --no-sync eco-pilot mcp-config` 取得配置。宿主实际握手后，将 `tools/list` 的 14 个名称与 [Skill 清单](../skills/eprj3-eco-pilot/SKILL.md)逐项核对 | 开发版扩展了分压发现与 ADC 规划。历史握手记录不覆盖全部现有工具 |
+| AC-14 | 规则门禁 | 分别对 Case 0 与 Case 1 源工程运行 `ci-gate`，记录每次退出码及失败原因。核对无客户端时跳过了哪些步骤 | v2.7 记录为 Case 0 退出码 2，Case 1 退出码 0 |
+| AC-15 | 料号与封装 | 运行 `tests/test_v24_agent_llm.py`、`tests/test_v27_fixes.py`，区分本地目录、模拟响应与在线查询。查不到时保留待核实状态 | 历史覆盖假料号与封装不匹配样例，不能据此保证当前在售、可替换或有库存 |
+| AC-16 | 异常与兼容 | 运行 `tests/test_v27_fixes.py`、`tests/test_v28_core.py`、`tests/test_v28_agent.py`、`tests/test_v28_cli_mcp.py`、`tests/test_v28_web.py`。另查 `tests/test_workspace_integrity.py` 的副本与快照保护 | 按本次收集的用例、跳过项和失败详情记录结果 |
+
+### 回滚证据范围
+
+Case 2 在副本上注入 L1 向右移动 45 mil 和板框宽度缩小 120 mil。快照用于恢复工程目录，SHA-256 摘要只比较 `.eprj3`、`.esch2`、`.epcb2`、`.epan2`。该样例共 12 个文件，其中 8 个纳入摘要，其余 3 个 `.ecfg` 和 1 个 `.evar` 未纳入。需要全目录证明时，应另行逐文件比对。
+
+### 工作台与客户端复核
+
+[四层胸牌复核](STUDIO_REVIEW.md#复验四层-led-胸牌)使用 Case 4 的设计。294 个原理图去重位号、295 个 PCB 封装记录、693 个联网引脚各有不同含义。联网引脚匹配的同时，桌面端仍记录两组原理图警告和一组 PCB 网表错误。该结果仅用于界定检查范围。
+
+以下导出针对 Case 1 的原始基线。若要复核改版结果，可把工程参数替换为 CLI 或 MCP 返回的实际副本目录。
+
+```powershell
+$env:ECO_NO_DOTENV='1'
+uv run --no-sync eco-pilot export-pack examples/case1-ra6e2-mcu-devboard/board --out-dir runs/recheck/case1-baseline
+```
+
+桌面联动为独立的可选操作。确认客户端就绪且允许操作工程副本后再执行。`--live` 仅对推荐的用例启用联动，须逐案核对 `executed_live`，不能把跳过记成零错误。
+
+```powershell
+$env:ECO_NO_DOTENV='1'
+uv run --no-sync eco-pilot doctor
+uv run --no-sync eco-pilot run-cases --provider deterministic --live --out-dir runs/recheck/live
+```

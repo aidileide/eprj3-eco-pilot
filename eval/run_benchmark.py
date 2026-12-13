@@ -23,7 +23,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from eprj3_eco_pilot.agents import EcoMultiAgentOrchestrator  # noqa: E402
-from eprj3_eco_pilot.cases import discover_cases, run_case_spec  # noqa: E402
+from eprj3_eco_pilot.cases import case_report_status, discover_cases, run_case_spec  # noqa: E402
 from eprj3_eco_pilot.llm_client import BUILTIN_PROVIDERS, PROVIDERS_BY_ID, UnifiedLLMClient, load_dotenv_if_present  # noqa: E402
 
 
@@ -253,16 +253,15 @@ def run_benchmark(
                         if res.bom_after
                         else 0.0
                     )
-                    actual_st = (
-                        "RULE_LIMIT"
-                        if (pid == "deterministic" and c.requires_llm_reasoning and not matched)
-                        else res.status
-                    )
+                    actual_st = case_report_status(c, res, pid)
                     case_details.append(
                         {
                             "case_id": c.case_id,
                             "expected_status": c.expected_status,
                             "actual_status": actual_st,
+                            "execution_status": res.status,
+                            "verification": res.verification,
+                            "format_status": res.client_verify.format_status,
                             "matched": matched,
                             "health_before": res.signoff_before.health_score if res.signoff_before else None,
                             "health_after": res.signoff_after.health_score if res.signoff_after else None,
@@ -418,15 +417,15 @@ def run_benchmark(
         for r in evaluated:
             md_lines.append(f"### `{r['provider_id']}` ({r['vendor']})")
             md_lines.append("")
-            md_lines.append("| 用例 ID | 预期状态 | 实测状态 | 健康分变化 | SMT 净省 | 回滚验证 | 锁定器件数 | 工具调用 | 反思 | 耗时 |")
-            md_lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+            md_lines.append("| 用例 ID | 预期状态 | 执行状态 | 任务结论 | 健康分变化 | SMT 净省 | 回滚验证 | 锁定器件数 | 工具调用 | 反思 | 耗时 |")
+            md_lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
             for d in r["case_details"]:
                 rb = "SHA-256 一致" if d.get("rollback_verified") else "-"
                 sc = f"{d.get('health_before', '-')} -> {d.get('health_after', '-')}" if d.get("health_before") is not None else "-"
                 sv = f"¥{d.get('smt_savings_rmb', 0):.0f}" if (d.get("smt_savings_rmb") or 0) > 0 else "-"
                 tc_cell = str(d.get("tool_calls_count", 0)) if r["provider_id"] != "deterministic" else "-"
                 md_lines.append(
-                    f"| `{d['case_id']}` | `{d['expected_status']}` | `{d['actual_status']}` | {sc} | {sv} | {rb} | {d.get('locked_count', '-')} | {tc_cell} | {d.get('retry_count', 0)} | {d.get('duration_ms', '-')} ms |"
+                    f"| `{d['case_id']}` | `{d['expected_status']}` | `{d.get('execution_status', '-')}` | `{d['actual_status']}` | {sc} | {sv} | {rb} | {d.get('locked_count', '-')} | {tc_cell} | {d.get('retry_count', 0)} | {d.get('duration_ms', '-')} ms |"
                 )
             md_lines.append("")
 
@@ -444,19 +443,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="EPRJ3-ECO-Pilot 13 厂商与基线评测脚本")
     parser.add_argument(
         "--providers",
-        default="auto",
+        default="deterministic",
         help="要评测的引擎列表：deterministic、auto/all（扫描 13 厂商），或逗号分隔 ID",
     )
     parser.add_argument("--live", action="store_true", help="是否联动本机桌面嘉立创EDA客户端执行实机 DRC")
     parser.add_argument(
         "--json-out",
         type=Path,
-        default=ROOT_DIR / "eval" / "benchmark_results.json",
+        default=ROOT_DIR / "runs" / "recheck" / "results.json",
     )
     parser.add_argument(
         "--md-out",
         type=Path,
-        default=ROOT_DIR / "eval" / "benchmark_report.md",
+        default=ROOT_DIR / "runs" / "recheck" / "report.md",
     )
     parser.add_argument(
         "--merge-existing",
@@ -495,7 +494,13 @@ def main() -> int:
     print(f"评测完成：共检查 {len(rep['rows'])} 个引擎，其中 {len(evaluated)} 个已完成实测，输出 -> {args.md_out}")
     for r in evaluated:
         print(f"  - {r['provider_id']}: {r['passed_cases']}/{r['total_cases']} PASSED (avg {r['avg_duration_ms']} ms)")
-    return 0
+    # 已明确标注的规则能力边界不算运行异常。禁止把未执行、异常或断言失败当成绿灯。
+    if not evaluated or any(r["status"] != "EVALUATED" or not r["case_details"] for r in evaluated):
+        return 1
+    return int(any(d.get("matched") is not True and not (
+        row["provider_id"] == "deterministic" and d.get("actual_status") == "RULE_LIMIT"
+        and d.get("execution_status") == "PASSED")
+        for row in evaluated for d in row["case_details"]))
 
 
 if __name__ == "__main__":

@@ -175,7 +175,8 @@ def _sev_badge(sev: str) -> str:
         "MEDIUM": "sev-med",
         "PASS": "sev-pass",
     }
-    return f'<span class="badge {cls_map.get(sev, "sev-med")}">{html.escape(sev)}</span>'
+    label = "待确认" if sev == "REVIEW" else sev
+    return f'<span class="badge {cls_map.get(sev, "sev-med")}">{html.escape(label)}</span>'
 
 
 def generate_signoff_html_report(
@@ -232,6 +233,10 @@ def generate_signoff_html_report(
 
     eco_html = ""
     if isinstance(eco_result, dict):
+        scope = eco_result.get("verification")
+        scope = scope if isinstance(scope, dict) else {}
+        scope_title = str(scope.get("title") or "未记录实机验证范围")
+        scope_detail = str(scope.get("detail") or "请另行核对双端 DRC 和原理图、PCB 的同步状态。")
         raw_plan = eco_result.get("plan")
         plan_obj = raw_plan if isinstance(raw_plan, dict) else {}
         raw_diff = eco_result.get("eco_diff")
@@ -255,6 +260,7 @@ def generate_signoff_html_report(
         )
         eco_html = (
             f"<h2>零、AI 工程变更单 (ECO Diff) · 引擎 <code>{html.escape(str(plan_obj.get('model') or eco_result.get('provider') or 'rule-engine'))}</code></h2>"
+            + f"<p><b>{html.escape(scope_title)}</b>　{html.escape(scope_detail)}</p>"
             + (f"<p>{html.escape(reasoning)}</p>" if reasoning else "")
             + (
                 f"<table><thead><tr><th style='width:140px'>变更对象</th><th>变更明细</th></tr></thead><tbody>{mod_rows}{widen_rows}</tbody></table>"

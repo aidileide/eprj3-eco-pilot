@@ -44,8 +44,10 @@ function quoteChanged() {
     try {
       const bill = await fetchJson("/api/project/quote?" + q + extra);
       if (token !== quoteVersion) return;
-      out.innerHTML = `<span>${bill.groups} 组扩展料 · 可替换 ${bill.replacements} 组</span>
-        <div>${money(bill.before_fen)} → ${money(bill.after_fen)}</div><b>预计节省 ${money(bill.savings_fen)}</b>`;
+      const revised = !!S.loadedProjectDir && !S.showingBaseline && !!S.healedOverview;
+      const label = revised ? "改版后仍可省" : "预计节省";
+      out.innerHTML = `<span>${revised ? "工作副本" : "原始基线"} · ${bill.groups} 组扩展料 · 可替换 ${bill.replacements} 组</span>
+        <div>${money(bill.before_fen)} → ${money(bill.after_fen)}</div><b>${label} ${money(bill.savings_fen)}</b>`;
       reviewEl("quote-export").disabled = false;
     } catch (e) {
       if (token === quoteVersion) out.textContent = e.message;
@@ -124,11 +126,13 @@ function renderReview() {
   const labels = {value:"规格",name:"名称",lcsc_part:"立创料号",manufacturer_part:"厂家型号",jlcpcb_part_class:"库别"};
   const audit = (result.electrical_audits || []).find(a => a.check.includes("语义") || a.check.includes("分压目标"));
   const unchanged = !total && !widened.length && !other.length && !diff.board_outline_changed;
-  const passedTitle = audit?.check.includes("分压目标") ? "空载标称值达标" :
-    unchanged ? "执行完成，工程未改动" : "复核通过";
+  const scope = result.verification || {};
+  const passedTitle = scope.title || (unchanged ? "执行完成，工程未改动" : "工作副本已生成");
+  const needsCheck = ["SYNC_REQUIRED", "LIVE_PARTIAL"].includes(scope.code);
   const view = S.showingBaseline ? "改版前基线" : S.loadedProjectDir ? "工作副本" : "原始工程";
   host.innerHTML = `<div class="eyebrow">本次执行 · 画布显示${view}</div>
-    <h3>${ok ? passedTitle : result.rollback_verified ? "已回滚，摘要一致" : "未通过，请检查日志"}</h3>
+    <h3>${ok ? esc(passedTitle) : result.rollback_verified ? "已回滚，摘要一致" : "未通过，请检查日志"}</h3>
+    ${scope.detail ? `<div class="summary-box ${needsCheck ? "warn" : ""}" data-review-scope="${esc(scope.code || "")}">${esc(scope.detail)}</div>` : ""}
     ${ok && unchanged && result.plan?.summary ? '<p>' + esc(result.plan.summary) + '</p>' : ""}
     ${(result.plan?.validation_errors || []).map(msg => '<div class="summary-box crit">' + esc(msg) + '</div>').join("")}
     <p>${ok ? "实际改动" : "尝试改动（未采纳）"} · ${total} 个器件 · ${widened.length} 条加宽网络${diff.board_outline_changed ? " · 板框变动" : ""}</p>
@@ -301,6 +305,7 @@ function resetDivider(ov) {
       reason.className = blocked ? "tap-warning" : "";
       reason.textContent = blocked ? "暂停试算。" + row.reasons.join("。") :
         three ? "两臂并联接地，请指定固定负载。" : "仅发现分压结构，请确认外接负载。";
+      if (three && !blocked) reason.id = "tap-load-note";
       evidence.append(reason);
       if (blocked && row.trace) showTapTrace(evidence, row.trace);
     }
@@ -320,6 +325,8 @@ function syncDCFields() {
   reviewEl("tap-ext-wrap").hidden = !external;
   for (const id of ["tap-rpct","tap-vpct","tap-load"]) reviewEl(id).disabled = !dc;
   reviewEl("tap-ext").disabled = !external;
+  const note = reviewEl("tap-load-note"), ref = reviewEl("tap-load").value;
+  if (note) note.textContent = ref ? "固定负载 " + ref + "，试算时不修改此电阻。" : "两臂并联接地，请指定固定负载。";
 }
 
 function fillSamplingExample() {

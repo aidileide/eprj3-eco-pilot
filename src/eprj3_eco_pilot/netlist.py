@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 
 from .models import ProjectModel
@@ -60,6 +61,40 @@ def _read_protel2(text: str) -> tuple[set[str], dict[str, str]]:
     return parts, pins
 
 
+_GENERATED_NET = re.compile(r"\$\d+N\d+")
+
+
+def _compare_groups(sch: dict[str, str], pcb: dict[str, set[str]]) -> dict:
+    """另行核对同网端点集合。集合相等也不能忽略电源名、接口名、未布线及 DRC 差异。"""
+    sch_groups: dict[str, set[str]] = defaultdict(set)
+    pcb_groups: dict[str, set[str]] = defaultdict(set)
+    for pin, net in sch.items():
+        sch_groups[net].add(pin)
+    for pin, nets in pcb.items():
+        for net in nets:
+            pcb_groups[net].add(pin)
+
+    # 同号多焊盘跨网时，所有相关分组都处于冲突状态，不能解释为单纯改名。
+    by_members = {frozenset(pins): net for net, pins in pcb_groups.items()
+                  if all(len(pcb[pin]) == 1 for pin in pins)}
+    aliases = []
+    aligned = name_only = 0
+    for net, pins in sch_groups.items():
+        other = by_members.get(frozenset(pins))
+        if other is None:
+            continue
+        aligned += len(pins)
+        if other != net:
+            name_only += len(pins)
+            generated = all(_GENERATED_NET.fullmatch(n) for n in (net, other))
+            aliases.append(dict(schematic=net, pcb=other, pins=len(pins), generated_names=generated))
+    changed = len(sch.keys() | pcb.keys()) - aligned
+    return dict(connectivity_match=changed == 0, connectivity_changed_pins=changed,
+                name_only_pins=name_only, renamed_nets_count=len(aliases),
+                generated_renames=sum(row["generated_names"] for row in aliases),
+                renamed_nets=aliases[:20])
+
+
 def compare_protel_pins(project: ProjectModel, text: str) -> dict:
     """相同器件的同号同网焊盘算一个电气引脚。只比对有网络的端点，不推断实际布线。"""
     if len(project.pcb_files) != 1:
@@ -94,4 +129,5 @@ def compare_protel_pins(project: ProjectModel, text: str) -> dict:
                 pcb_only_refs=sorted(pcb_parts - parts), schematic_only_refs=sorted(parts - pcb_parts),
                 schematic_nets=len(set(sch.values())), schematic_pins=len(sch),
                 pcb_pads=physical, pcb_pins=len(assignments), matched=matched,
-                mismatches=len(keys) - matched, examples=examples)
+                mismatches=len(keys) - matched, examples=examples,
+                **_compare_groups(sch, assignments))

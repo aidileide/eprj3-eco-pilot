@@ -16,6 +16,9 @@ if not exist ".venv\Scripts\python.exe" (
         exit /b 1
     )
 )
-".venv\Scripts\python.exe" -m eprj3_eco_pilot.cli studio --host 127.0.0.1 --port 8766
-if errorlevel 1 pause
-endlocal
+set "HEADLESS="
+if /i "%~1"=="--no-open-browser" set "HEADLESS=--no-open-browser"
+".venv\Scripts\python.exe" -m eprj3_eco_pilot.cli studio --host 127.0.0.1 --port 8766 %HEADLESS%
+set "RESULT=%ERRORLEVEL%"
+if not "%RESULT%"=="0" if not defined HEADLESS pause
+exit /b %RESULT%

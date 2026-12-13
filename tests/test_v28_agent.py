@@ -493,6 +493,7 @@ def test_p1_3_strict_regression_blocked_and_p2_2_executor_guards(
     )
     assert res_ro.status == "PASSED"
     assert res_ro.client_verify.format_baseline_checked is False
+    assert res_ro.client_verify.format_status == "POST_ONLY"
 
     # 3) execution_errors 非空时绝不调用 open_project 往桌面客户端写脏工程
     class _SpyLiveBridge:

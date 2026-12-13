@@ -18,6 +18,7 @@ from eprj3_eco_pilot.agents.schemas import (
     EcoPlan,
     EcoRequest,
     ElectricalAuditItem,
+    verification_scope,
 )
 from eprj3_eco_pilot.diff import compute_eco_diff, render_eco_diff_markdown
 from eprj3_eco_pilot.graph import _normalize_jlcpcb_class, audit_bom_and_supply_chain
@@ -695,7 +696,11 @@ class HardwareAuditorAgent:
         if after_project.pad_nets:
             audits.append(_check_single_pin_nets(after_project))
 
-        if not verify.format_baseline_checked:
+        if verify.format_status == "SKIPPED":
+            fmt_ok, fmt_detail = None, "本机未检测到 lceda-pro，未执行客户端格式校验。"
+        elif verify.format_status == "ERROR":
+            fmt_ok, fmt_detail = False, "客户端格式检查未完成，请检查客户端版本和校验日志。"
+        elif not verify.format_baseline_checked:
             lenient_ok = verify.format_after_lenient_passed
             fmt_ok = lenient_ok
             fmt_detail = (
@@ -713,13 +718,10 @@ class HardwareAuditorAgent:
                 f"宽容模式={'PASS' if lenient_ok else 'FAIL'} ({verify.format_before_lenient_errors} -> {verify.format_after_lenient_errors} err)；"
                 f"严格模式错误基线对比: {verify.format_before_strict_errors} -> {verify.format_after_strict_errors}"
             )
-        audits.append(
-            ElectricalAuditItem(
-                check="lceda-pro format validate 回归",
-                passed=fmt_ok,
-                detail=fmt_detail,
-            )
-        )
+        if fmt_ok is not None:
+            audits.append(ElectricalAuditItem(
+                check="lceda-pro format validate 回归", passed=fmt_ok, detail=fmt_detail,
+            ))
 
         if request.live_eda or verify.executed_live:
             pcb_expected = bool(before_project.pcb_files or after_project.pcb_files)
@@ -731,6 +733,11 @@ class HardwareAuditorAgent:
                     detail = (f"联网引脚匹配 {check['matched']}，差异 {check['mismatches']}，"
                               f"仅 PCB 位号 {len(check['pcb_only_refs'])}，仅原理图位号 {len(check['schematic_only_refs'])}。"
                               "仅比对联网引脚，另查客户端 DRC。")
+                    if check.get("name_only_pins"):
+                        detail += (f" 其中 {check['name_only_pins']} 脚仅网名不同，同网端点集合一致；"
+                                   f"{check['generated_renames']} 组两侧均符合自动编号格式。保留严格网名校验。")
+                    if check.get("connectivity_changed_pins"):
+                        detail += f" 端点缺失、跨网或同网成员变化涉及 {check['connectivity_changed_pins']} 脚。"
                     for item in check["examples"][:3]:
                         detail += f" {item['pin']} 原理图={item['schematic']}，PCB={item['pcb']}。"
                     pin_ok = check["pins_match"]
@@ -771,7 +778,7 @@ class HardwareAuditorAgent:
             log(
                 "rollback_verify",
                 "rolled_back" if rollback_verified else "failed",
-                f"工程自动回滚完成，全文件 SHA-256 逐字节比对一致={rollback_verified}（共 {len(sha_after)} 个文件）。",
+                f"工程自动回滚完成，结构化工程文件 SHA-256 比对一致={rollback_verified}（共 {len(sha_after)} 个文件）。",
                 rollback_verified=rollback_verified,
                 files_checked=len(sha_after),
             )
@@ -779,7 +786,7 @@ class HardwareAuditorAgent:
             log(
                 "audit_pass",
                 "passed",
-                f"全项审查通过（{len(audits)}/{len(audits)}），约束锁 0.00 mil 漂移，已签发可交付 ECO 报告。",
+                f"本次执行的 {len(audits)} 项检查均通过。请按报告中的验证范围复核。",
             )
 
         diff_md = render_eco_diff_markdown(eco_diff)
@@ -792,15 +799,24 @@ class HardwareAuditorAgent:
             for v in plan.lcsc_verifications
         )
 
+        scope = verification_scope(
+            verify, passed=all_passed, has_pcb=bool(before_project.pcb_files), changed=bool(plan.actions),
+            rolled_back=rollback_triggered, restored=rollback_verified,
+        )
+        if verify.format_status == "SKIPPED":
+            scope["detail"] += fmt_detail
+        elif verify.format_status == "POST_ONLY":
+            scope["detail"] += "仅取得改版后格式结果，基线未验证。"
         report_sections = [
             f"# EPRJ3-ECO-Pilot 协同审计报告（状态：{status_label}）",
             "",
+            f"- **{scope['title']}**  {scope['detail']}",
             f"- **目标工程**：`{before_project.name}` (`{work_dir}`)",
             f"- **改版需求**：{request.instruction}",
             f"- **规划引擎**：`{plan.provider_id}` / `{plan.model}`",
             f"- **最小影响子图**：目标 `{', '.join(impact.target_designators)}` -> 受影响 `{', '.join(impact.affected_designators)}`；隔离全局网 `{', '.join(impact.ignored_global_nets) or '无'}`；冻结 `{len(constraint_lock.locked_designators)}` 颗器件",
             f"- **BOM 供应链变化**：扩展库种类 `{bom_before.unique_extended_parts} -> {bom_after.unique_extended_parts}`，估算扩展费 `¥{bom_before.estimated_extended_fee_rmb:.0f} -> ¥{bom_after.estimated_extended_fee_rmb:.0f}`",
-            f"- **自动回滚保护**：{'已触发并验证 SHA-256 100% 字节级一致复原' if rollback_verified else ('已触发但部分校验失败' if rollback_triggered else '未触发（改版合规）')}",
+            f"- **自动回滚保护**：{'已触发并核对结构化工程文件 SHA-256 一致' if rollback_verified else ('已触发但部分校验失败' if rollback_triggered else '未触发')}",
             "",
             "## 专项硬件与格式审查",
             "",
@@ -840,6 +856,7 @@ class HardwareAuditorAgent:
             constraint_lock=constraint_lock,
             plan=plan,
             client_verify=verify,
+            verification=scope,
             eco_diff=eco_diff,
             electrical_audits=audits,
             rollback_triggered=rollback_triggered,

@@ -104,6 +104,7 @@ class ExecutionBridgeAgent:
                     verify.format_before_lenient_errors = pre_lenient.total_errors
                     pre_strict = self.bridge.validate_project_files(work_dir, lenient=False)
                     verify.format_before_strict_errors = pre_strict.total_errors
+                verify.format_baseline_checked = True
             except Exception as exc:
                 verify.format_baseline_checked = False
                 verify.notes.append(f"基线 format validate 跳过或失败: {exc}")
@@ -134,7 +135,6 @@ class ExecutionBridgeAgent:
 
         # 3. 改版后双层 format validate（基于 SHA-256 仅重验真正发生字节变化的文件，未改动文件数学等价复用基线）
         if self.bridge is None:
-            verify.format_after_lenient_passed = True
             verify.notes.append("本机未安装 lceda-pro，已跳过 format validate（安装客户端后自动启用）")
             log("format_validate", "info", "未检测到 lceda-pro CLI，已跳过 format validate 并保留纯本地解析校验。")
         else:
@@ -194,7 +194,9 @@ class ExecutionBridgeAgent:
                             f"strict_errors {verify.format_before_strict_errors} -> {post_strict.total_errors}"
                         ),
                     )
+                verify.format_status = "CHECKED" if verify.format_baseline_checked else "POST_ONLY"
             except Exception as exc:
+                verify.format_status = "ERROR"
                 verify.format_after_lenient_passed = False
                 verify.notes.append(f"改版后 format validate 执行异常: {exc}")
 

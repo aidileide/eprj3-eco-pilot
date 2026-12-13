@@ -45,19 +45,21 @@ def _try_default_bridge() -> LcedaCliBridge | None:
 def _prepare_work_project(src_dir: Path, work_dir: Path | None) -> Path:
     """准备隔离可写工作副本（避免直接破坏基线示例目录，可原位重复运行）。"""
     src = src_dir.resolve()
+    if not src.is_dir():
+        raise FileNotFoundError(f"原工程目录不存在: {src}")
     if work_dir is None:
-        return src
+        # 独立的父目录也隔离 .eco_snapshots，避免污染原工程及并发写入冲突。
+        work_dir = Path(tempfile.mkdtemp(dir=src.parent, prefix="eco-")) / "work"
     dst = work_dir.resolve()
     if dst == src:
         return src
     if src in dst.parents or dst in src.parents:
         raise ValueError("工作副本目录与原工程不能互相包含")
-    if not src.is_dir():
-        raise FileNotFoundError(f"原工程目录不存在: {src}")
     if dst.exists() and any(dst.iterdir()):
         # 复跑可能选中含人工改动的旧副本。使用唯一同级目录，不清空调用者指定的位置。
         dst = Path(tempfile.mkdtemp(dir=dst.parent, prefix="eco-"))
-    shutil.copytree(src, dst, dirs_exist_ok=True)
+    shutil.copytree(src, dst, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns(".env", ".env.*", ".git", ".venv", ".eco_snapshots"))
     return dst
 
 

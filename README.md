@@ -1,8 +1,53 @@
 # EPRJ3-ECO-Pilot v2.7
 
-面向嘉立创 EDA 的投产检查与工程改版工具。可定位风险、比较元件及走线差异、验证物理约束，导出 BOM、CPL 和离线签核报告。
+面向嘉立创 EDA 的工程改版与投产复核工具。打开 `.eprj3` 工程后，按位号或网络定位风险，在独立副本中修改器件或走线，对照基线查看差异，导出 BOM、CPL 和离线签核报告。
 
-**本地开发版** · 从 v2.7.0 继续开发。Windows 可双击 `Start-Studio.cmd`，首次使用请先准备 uv。默认规则模式无需模型密钥。请参阅[工作台复核指南](docs/STUDIO_REVIEW.md)了解 SCNet、MCP、试算及案例演示。
+> **本地开发版，基于 v2.7.0 继续开发。** 标题沿用历史版本号。[2026-12-06 评测报告](eval/benchmark_report.md)和[验收表中的历史数据](docs/ACCEPTANCE_CHECKLIST.md)记录当时的表现。请使用下方命令复验当前版本。规则分数、桌面 DRC 和实物验证分别记录。
+
+## 从一个工作副本开始
+
+准备 Python 3.11 或更高版本与 uv。Windows 可在仓库根目录双击 `Start-Studio.cmd`。首次准备虚拟环境可能需要下载依赖。工作台使用本机 8766 端口，默认规则模式无需模型密钥。手动启动可在仓库根目录打开 PowerShell，执行以下命令。
+
+```powershell
+$env:ECO_NO_DOTENV='1'
+uv sync --locked --extra dev
+uv run --no-sync eco-pilot studio --host 127.0.0.1 --port 8766
+```
+
+1. 打开默认 BREATH-555 样例，按 `/` 搜索 `R1`。点击条目定位，选择“设为锚点并分析”才会改变改版范围。
+2. 在“改版复核”查看规则建议与换料试算。先记下计费单价和免收组数，再执行“检查并修复”。
+3. 在基线和副本间切换，检查实际改动、剩余风险和约束。导出使用当前查看的版本。
+4. 打开 Case 2，运行安全拦截测试，分别检查违规动作、回滚状态和摘要结果。选择“Agent 案例复核”可查看 Case 5 的历史轨迹与参数复算，回放不会重新请求模型。
+
+![工作副本与基线对照](docs/assets/studio-review.png)
+
+详细步骤见[工作台复核指南](docs/STUDIO_REVIEW.md)。[验收表](docs/ACCEPTANCE_CHECKLIST.md)列出各项复验方法和历史记录。
+
+### 两分钟核对 Agent 工作流
+
+用独立的 LoadTap 样例复验 MCP 工具。仓库附带的是可重复的脚本，脚本本身不调用大模型。它会比对原工程摘要、检查无解条件，并用独立的第二组参数测试改版和复算。结果写入新建的子目录。
+
+~~~powershell
+$env:ECO_NO_DOTENV='1'
+uv run --no-sync python scripts/verify_agent_session.py --out runs/agent-check
+~~~
+
+默认在隔离副本做静态改版。遇到两端阻值不同，应拒绝继续计算。安装并打开嘉立创专业版客户端后，可在本地工程模式用同一命令加 `--live` 复核同步、逐脚网表、双端 DRC 和落盘的阻值。参见[复核记录](docs/DELIVERY_CHECKS.md)。
+
+## 一、工程复核路径
+
+```mermaid
+flowchart TD
+    A["载入工程与选择主板"] --> B["定位网络、器件与物料差异"]
+    B --> C["复核规则证据与改版范围"]
+    C --> D["在工作副本执行改版"]
+    D --> E["核对差异、位置约束与间距"]
+    E --> F["按需执行客户端格式校验与 DRC"]
+    E --> G["审阅已执行的检查及未执行项"]
+    F --> G
+    G -->|违规| H["恢复快照并比对结构化文件摘要"]
+    G -->|复核后| I["导出选定版本的 BOM、CPL 与离线报告"]
+```
 
 **三维复核** · 在工作台底部切换到「3D 预览」（窄屏见顶部，点「检查与改版」查看问题，点位号返回电路板），或打开 `http://127.0.0.1:8766/#3d`。拖动旋转、右键平移、滚轮缩放，按位号定位。板厚按 1.6 mm 示意，封装使用近似几何，不能代替 STEP 干涉检查。
 
@@ -12,7 +57,7 @@
 
 **桌面网表复核** · [四层胸牌实测](docs/STUDIO_REVIEW.md#嘉立创原理图网表和-pcb-逐脚复核)展示怎样用原理图 Protel2 网表核对 PCB 联网引脚，单列缺脚、错接与客户端 DRC 结论。
 
-**ADC 时钟档位** · Agent 可调用 plan_adc_clock 同时核对离散采样周期、时钟偏差和最低速率，区分需要改阻、可保留原板和无解的情况。[复算示例](docs/STUDIO_REVIEW.md#adc-时钟档位与最低采样速率)。
+**ADC 时钟档位** · Agent 可调用 `plan_adc_clock` 同时核对离散采样周期、时钟偏差和最低速率，区分需要改阻、可保留原板和无解的情况。[复算示例](docs/STUDIO_REVIEW.md#adc-时钟档位与最低采样速率)。
 
 **陌生工程与 ADC 复核** · 在 [已同步副本](http://127.0.0.1:8766/?sample=loadtap-verified&check=adc#3d) 对比 500、504 和 600 ns 的采集残差。也可[只读扫描自己的工程](docs/STUDIO_REVIEW.md#从网络开始)，查看分压候选、未建模支路和缺失证据。
 
@@ -20,215 +65,129 @@
 
 **空载分压试算** · 载入独立双电阻分压板后，选择输出网络、输入电压、目标及允许偏差，试算后查看候选再运行改版。MCP 工具 `analyze_voltage_divider` 可先只读求解。例如 `输入 5 V，输出 ADC_TAP 空载需要 1.67 V ±1%，只允许修改一个电阻。` 仅比较标称值，需另查电阻公差、负载和输入误差。已绑定采购料号的器件不自动改值。
 
-![工作副本与基线对照](docs/assets/studio-review.png)
+## 二、规则、费用与 PCB 检查
 
-| 入口 | 操作 |
+规则依据工程中可见的标称值、网络连接、物料信息和几何数据给出提示。判断器件是否适用，还应复核器件手册、工作条件和电路用途。缺少证据时应把不确定项保留给工程师。
+
+| 电路规则 | 复核内容 |
 |---|---|
-| 检查结果 | 搜索位号、网络或料号。单击定位，明确选择后才更换改版锚点 |
-| 改版复核 | 查看建议、实际差异、回滚摘要，按订单假设试算换料费 |
-| Agent 案例复核 | 从 U1、U3 跟踪网络，复核历史选型与目标参数，不调用模型 |
+| `SIGNOFF-01` | USB-C 供电场景下 CC1、CC2 的偏置配置 |
+| `SIGNOFF-02` | TP4056 的 PROG 电阻与设定电流 |
+| `SIGNOFF-03` | 电池保护端与系统地之间的可疑连接 |
+| `SIGNOFF-04` | I²C 总线的上拉证据。外接模块或疑似 SPI 复用等信息不足时，`REVIEW` 表示待确认，单列且不计通过 |
+| `SIGNOFF-05` | LED 限流电阻和驱动方式 |
+| `SIGNOFF-06` | 芯片去耦电容 |
+| `SIGNOFF-07` | 启动与复位引脚的偏置 |
+| `SIGNOFF-08` | 无源晶振两侧负载电容及适用条件 |
+| `SIGNOFF-09` | 单引脚网络以及缺少采购料号的器件 |
+| `SIGNOFF-10` | 扩展库阻容的基础库候选，需再核对额定值、精度、封装与库存 |
 
-| RA6E2 官方板 `+5V` 铜皮自动加粗（`8 → 12 mil` · 二维净距校验 · DFM `95 → 100`） | 交互式硬件电路顾问问答（调用 5 大网表/线宽/料库工具定量解答） |
-| --- | --- |
-| ![RA6E2 DFM 铜皮加粗闭环](docs/assets/studio_dfm_widen.png) | ![交互式硬件电路顾问](docs/assets/studio_ai_advisor.png) |
+### 换料费如何估算
 
----
+按扩展料组数试算，估算换料费为 `max(扩展料组数 − 免收组数, 0) × 每组费用`。默认每组 20 元、免收 0 组。假设有 12 组扩展料，其中 4 组可换成基础库料，费用变化如下。
 
-## 一、核心痛点：为什么画完通过 DRC，打板还是容易“翻车 + 冤枉花钱”？
+| 每组费用 | 免收组数 | 改版前 | 候选全部采用后 | 估算差额 |
+|---:|---:|---:|---:|---:|
+| 20 元 | 0 | 240 元 | 160 元 | 80 元 |
+| 20.50 元 | 10 | 41 元 | 0 元 | 41 元 |
 
-传统 EDA 自带 ERC/DRC 只检查“有没有飞线、线距够不够”，对下面三类让无数硬件工程师损失打板时间和贴片费的问题**默认全部 0 报错绿灯放行**：
-1. **通电翻车级“隐蔽逻辑雷”**：Type-C CC 脚误接 `10kΩ` 或忘接 `5.1kΩ`（插 C-to-C 线没 5V 输出）、TP4056 `PROG` 电阻过小导致 `>3A` 过充发热、`BAT_N` 与 `GND` 短路使锂电保护失效、LED 限流电阻过小烧灯、I2C 缺上拉、晶振负载电容不对称、芯片少 `100nF` 去耦等。
-2. **嘉立创 SMT 贴片“隐性扩展库溢价”**：原理图随手放置扩展库阻容（如 `C77020` / `C14445` / `C60490` / `C1591`），每多 `1` 种料号就白交 **¥20 SMT 扩展换料费**，整板多花上百元，而立创其实就有同封装、同精度 `Basic Part` 可无损平替。
-3. **改版怕“改一处毁整板”**：一旦动用通用 AI 重生成工程，原有已对齐外壳的机械板框（`BOARD_OUTLINE`）、Type-C 开窗和既有走线极易被破坏。
+工作台试算可调整计费条件。这里仅估算换料费，实际贴片收费、采购价和优惠以订单为准。导出时核对报告中的条件与选定版本。
 
-**EPRJ3-ECO-Pilot v2.7** 采用 **「确定性硬件规则/几何护栏 + 真 AI Agent 大模型自主探索」双脑协同架构**，依托嘉立创 `.eprj3` 纯文本工程、`lceda-pro`（实测 `v4.1.123`）客户端 CLI、立创商城全库公开核验接口与官方 **`easyeda-viewer`（v0.7.15）**，深度打通赛事方向 **#2 AI 辅助工程改版 / #6 AI 辅助 DFM 版图微调闭环 / #9 深度语义与安全裕量审查 / #11 供应链降本替代**，支持 **13 家云端/本地模型** 与 **DeepSeek Harness / Antigravity / Claude Code 9 工具零 API 套餐挂载**：
+### PCB DFM 与交付文件
 
-```mermaid
-flowchart TD
-    U1["Web Studio v2.7 (官方图纸 + 物理PCB全视口基线对比 + AI电路问答)"] --> A1["1. TopologyImpactAgent (主图筛选 + 非法目标拦截 + 0.001 mil 物理锁)"]
-    U2["DeepSeek Harness / Claude Code (9-Tool stdio MCP)"] --> A1
-    A1 --> A2["2. EcoPlannerAgent (无答案提示 · 大模型自主规划)"]
-    A2 <-->|"多轮 Tool-Calling"| T["5大硬件工具 + 三级LCSC核验 (52项标准库 + 立创500万全库API + 断网防幻觉降级)"]
-    A2 --> A3["3. ExecutionBridgeAgent (原子快照 + 原理图改版 + PCB铜皮加粗 + SHA-256增量format validate)"]
-    A3 -->|"--live 联动桌面"| EDA["桌面嘉立创EDA专业版 (SCH_Drc -> 同步PCB -> PCB_Drc)"]
-    EDA --> A4["4. HardwareAuditorAgent (零漂移 + 全封装族零错配 + 铜皮/过孔/焊盘净距DRC + 规格达标)"]
-    A3 -->|"CLI + 几何净距校验"| A4
-    A4 -->|"全项通过"| PASS["签核通过 (健康分/DFM 100/100 · 省换料费 · 导出完整ECO报告)"]
-    A4 -->|"错封装 / 假料号 / 漏改位号"| RETRY["SnapshotManager 回滚 + 结构化报错回传"]
-    RETRY -->|"自主反思纠错重试"| A2
-    A4 -->|"越界移位 / 加粗短路违例"| RB["SHA-256 100% 字节级复原 (ROLLED_BACK)"]
-```
+| 项目 | 检查范围 |
+|---|---|
+| `DFM-01` | 从板框估算尺寸，按预设阈值提示。免费打样资格需在下单时确认 |
+| `DFM-02` | 结合层数检查最小走线宽度 |
+| `DFM-03` | 检查过孔钻孔与孔环 |
+| `DFM-04` | 按器件中心与板边的距离提示装配风险 |
+| `DFM-05` | 筛查细电源走线。调整线宽后检查与其他走线、过孔及同层异网贴片焊盘的二维净距 |
 
----
+`export-pack` 输出 `jlcpcb_bom.csv`、`jlcpcb_cpl.csv` 和 `signoff_report.html`。导出后请核对位号、贴装面、旋转方向和缺料项。报告中出现 ECO 变更单或模型意见时，确认所用记录属于本次工程与版本。
 
-## 二、10 项投产前电路逻辑排雷与 SMT 降本引擎 (`signoff.py`)
+## 三、五种设计、六项任务
 
-| 规则编号 | 检查维 | 捕获典型“DRC 漏报”真雷 | 一键自愈 / 降本动作 |
-| --- | --- | --- | --- |
-| `SIGNOFF-01` | USB-C 供电握手 | `CC1`/`CC2` 缺失或非 `5.1kΩ` 下拉（C-to-C 线无 5V） | 原地切为实测 `5.1kΩ Basic Part`（0603→`C23186` / 0402→`C25905`） |
-| `SIGNOFF-02` | TP4056 锂电恒流 | `PROG` 电阻过小导致充电电流 `> 1000 mA` | 原地切为 `4.7kΩ Basic Part`（`C23162`, `~255mA`） |
-| `SIGNOFF-03` | 电池保护隔离 | `BAT_N`/`B-` 与系统 `GND` 混接导致过放保护失效 | 标记 `CRITICAL` 焊盘坐标并阻断透传 |
-| `SIGNOFF-04` | I2C 总线上拉 | `SDA`/`SCL` 缺失 `1kΩ–10kΩ` 上拉电阻 | 标注缺上拉总线与建议 `4.7kΩ` 基础库 |
-| `SIGNOFF-05` | LED 过流保护 | 离散 LED 限流电阻 `< 100Ω`（自动豁免 `HT16K33` 等矩阵驱动 IC） | 原地替换为 `330Ω Basic Part`（`C23138`） |
-| `SIGNOFF-06` | 电源去耦完备 | 有源芯片缺少 `100nF` 高频去耦电容 | 提示补充 `100nF` 基础库（`C14663`/`C1525`） |
-| `SIGNOFF-07` | MCU 启动与复位 | `BOOT0`/`BOOT1`/`NRST` 缺少确定偏置电阻 | 提示加装 `10kΩ` 上/下拉电阻 |
-| `SIGNOFF-08` | 无源晶振负载 | `Y*` 晶振两侧电容缺失或不对称 | 提示对称配置 `20pF` 负载电容 |
-| `SIGNOFF-09` | 悬空与 BOM 绑库 | 单引脚悬空网、未绑定 `Supplier Part` 器件 | 精确定位网络与缺失料号器件 |
-| `SIGNOFF-10` | **SMT 扩展库平替** | 识别中英文「基础库 / Basic Part」与「扩展库 / Extended Part」阻容 | 同封装（0402/0603/0805）自动替换为实测 `Basic Part`，**每组直省 ¥20** |
+**以下数据来自 v2.7 历史记录。** Case 0 与 Case 5 共用 BREATH-555 的设计。上一轮 294 器件胸牌与 Case 4 为同一设计。额外的引脚复核只补充证据，不增加独立样本数。
 
-### 2.5 新增：嘉立创 PCB 物理 DFM（5 项）与 SMT 投产交付包导出 (`pcb_dfm.py`, `export_pack.py`)
+| 输入与任务 | 当时的记录 | 复验重点 |
+|---|---|---|
+| [Case 0 · BREATH-555 故障版](examples/case0-tapeout-rescue-autoheal/case_spec.json) | 健康分 27 → 100，严重项 3 → 0。桌面联动记录为 SCH 与 PCB 各 0 项 | 对照元件属性、40 个位置约束与换料假设。桌面结果须单独复验 |
+| [Case 1 · RA6E2 开发板](examples/case1-ra6e2-mcu-devboard/case_spec.json) | 健康分 87 → 100，35 个位置约束，4 组换料候选 | 核对主 PCB、多 Part 去重与料号。默认费率下，Case 0 与 Case 1 各估算节省 80 元 |
+| [Case 2 · 官方参考板](examples/case2-official-eprj3-rollback/case_spec.json) | 注入 L1 向右 45 mil、板框缩窄 120 mil 两个动作，触发 `ROLLED_BACK` | 核对两项违规、恢复结果和下文所列摘要范围。预期回滚属于任务达标 |
+| [Case 3 · KiCad 迁移板](examples/case3-kicad-migrated-audit/case_spec.json) | 一跳影响范围为 C1、R2 | 检查主板筛选、复用模块、未绑料号和格式校验是否执行 |
+| [Case 4 · 四层 LED 矩阵胸牌](examples/case4-4layer-294part-audit/case_spec.json) | 原理图 294 个去重位号，PCB 295 个封装记录，2475 段走线 | [逐脚复核](docs/STUDIO_REVIEW.md#复验四层-led-胸牌)中 693 个联网引脚匹配。客户端仍记录原理图警告和 PCB 网表错误，需要人工复核 |
+| [Case 5 · BREATH-555 健康基线](examples/case5-agent-semantic-eco/case_spec.json) | 由 U1、U3 追踪到 R3、C5。历史样例使用 4.7 kΩ 与 10 µF | 对照 PROG 和 RAMP 连接、料号及计算条件。约 255 mA 与周期约为基线的 45.5% 均为计算结果 |
 
-| 检查 / 产物 | 覆盖规则与输出标准 |
-| --- | --- |
-| **`DFM-01` 板框与免费打样** | 提取矩形与多边形板框边界（mm），精确判定是否满足嘉立创 `100 × 100 mm` 免费打样条件 |
-| **`DFM-02` 最小走线线宽** | 自动区分 2 层板 / 4 层板（含内电层 `POUR layer 15/16`）检查蚀刻极限与常规免费线宽线距 |
-| **`DFM-03` 过孔钻孔与孔环** | 实测过孔钻孔与 Annular Ring 孔环，提前拦截破盘/精密收费隐患 |
-| **`DFM-04` 板边装配安全距** | 检查非接插件/非开关类贴片器件中心距板边是否 `< 1.0 mm` |
-| **`DFM-05` 电源载流与加粗闭环** | 体检 `VBUS`/`5V`/`+5V`/`3V3`/`VCC`/`BAT_P` 细走线，支持 **一键铜皮高亮 + 受控自动加粗 + 走线/过孔/同层异网 SMD 焊盘二维 OBB 净距校验**（短路风险秒回滚） |
-| **`export-pack` 交付包** | 一键导出嘉立创 **`jlcpcb_bom.csv`**、**`jlcpcb_cpl.csv`** 与自动探测内嵌 **AI 工程变更单 + 方向 9 审图** 的离线 **`signoff_report.html`**（CLI/MCP/Web 全端一致） |
+### 为什么要单独核对回滚摘要
 
----
+Case 2 在工作副本中注入越界动作。快照用于恢复工程目录，SHA-256 比对限定在 `.eprj3`、`.esch2`、`.epcb2`、`.epan2`。该样例共 12 个文件，8 份结构化工程文件纳入摘要，3 份 `.ecfg` 和 1 份 `.evar` 未纳入。请分别查看 `rollback_triggered`、`rollback_verified` 及改版前后的摘要集合。
 
-## 三、5 块独立官方真板 + Case 5 真 Agent 开放语义挑战实测战绩
+| v2.7 历史界面 · RA6E2 电源走线加宽 | v2.7 历史界面 · 电路问答 |
+|---|---|
+| ![RA6E2 加宽线段和间距复核](docs/assets/studio_dfm_widen.png) | ![电路问答示例](docs/assets/studio_ai_advisor.png) |
 
-套件覆盖 **5 块完全不同的真实硬件电路板（Case 0–4）** 以及 **1 项纯规则引擎无能为力、专考大模型跨网表拓扑追踪与芯片手册公式计算的开放语义改版挑战（Case 5）**，完整报告见 [eval/benchmark_report.md](eval/benchmark_report.md) 与 [docs/ACCEPTANCE_CHECKLIST.md](docs/ACCEPTANCE_CHECKLIST.md)：
+## 四、命令行与 MCP
 
-| 用例 ID | 真实板卡工程与来源 | 核心演示场景 | 实测结论 & 量化战绩 |
-| --- | --- | --- | --- |
-| **`case0-tapeout-rescue-autoheal`**（旗舰） | `BREATH-555`（40 器件 / 29 网络 / 299 走线） | 传统 DRC 全绿但暗藏 3 致命逻辑雷 + 4 组阻容扩展库陷阱 | **`PASSED`（实机 `--live`）**：健康分 **`27 → 100`**、致命雷 **`3 → 0`**、SMT 费 **`¥240 → ¥160（省 ¥80）`**、`40/40` 器件 `0.00 mil` 锁死、**`SCH_Drc=0 / PCB_Drc=0`** |
-| **`case1-ra6e2-mcu-devboard`**（官方板） | **立创·地奇星 RA6E2 开发板**（`easyeda-viewer/samples/RA6E2-eprj3`，35 物理器件 / 485 走线） | 从多板+仿真目录精准识别主 PCB1，归一化中文「基础库/扩展库」及 U1 多 Part 去重并降本自愈 | **`PASSED`**：健康分 **`87 → 100`**，原地将 `C77020`/`C14445`/`C882568`/`C60490` 平替为 0402 Basic Part，SMT 费 **`¥240 → ¥160（立省 ¥80）`**，`35/35` 零偏移 |
-| **`case2-official-eprj3-rollback`**（官方板） | **官方 `.eprj3` 标准参考板**（`easyeda-eprj3-format/example/eprj3-example`，3 页原理图 + PCB1 + 拼板） | 强行移动 `L1` `+45 mil` 并缩窄板框 `-120 mil` | **`ROLLED_BACK`**：写入桌面端前拦截触发事务回滚，全目录 `8` 份文件 **`SHA-256` 100% 逐字节一致** |
-| **`case3-kicad-migrated-audit`**（官方板） | **官方 KiCad 迁移工程**（`kicad-to-easyeda-eprj3`，Board1 + CBB1 复用模块） | 多板主 PCB 识别、1-hop 隔离审计、未绑定立创料号体检与格式误差零新增门禁 | **`PASSED`**：健康分 `95/100`，1-hop 精确收敛至 `['C1', 'R2']`，基线格式门禁零新增误差 |
-| **`case4-4layer-294part-audit`**（官方大板） | **4 层 LED 矩阵胸牌**（`using-easyeda-cli-to-design-pcb-with-ai`，**294 原理图器件 / 295 真实 PCB 封装 / 2475 走线 / 380 真实过孔**，自动剔除 2,520 条空体删除占位） | 零报错解析 CRLF 编码 4 层板，切割 1-hop 子图并盘点供应链成本 | **`PASSED`**：健康分 `95/100`（`0 CRITICAL`），收敛至 `['J1', 'R1']` 并冻结 `294` 项 PCB 位置，定位 `256` 颗高频扩展库 `LED (C130719)` |
-| **`case5-agent-semantic-eco`**（真 Agent 专属） | `BREATH-555` 健康基线板（仅给芯片锚点 `U1, U3`，不透露阻容位号） | 适配 300mAh 电芯将 `TP4056` 充电电流调至 `~250mA`，并将 `TLC555` 呼吸周期从 `~3.0s` 缩短至 `~1.4s` | **规则引擎 `RULE_LIMIT` vs 四大模型全部 `PASSED`**：AI 自主调用 `6~7` 次工具追出 `R3`/`C5`，按手册公式选出 `0603` `4.7kΩ (C23162, 255mA)` 与 `10uF (C19702, 1.39s)`，`40` 颗器件 `0.00 mil` 零漂移 |
-
-> **压测彩蛋（本地直开 93 MB 主板）**：仓库附带 [`scripts/fetch_h610_stress_board.py`](scripts/fetch_h610_stress_board.py)，可一键拉取官方 `H610-eprj3` 电脑主板完整版（20+ 页原理图 + `35 MB` 主板 PCB）并在 Web Studio 左上角切换弹层直接加载。
-
----
-
-## 四、Web Studio v2.7 双脑工作台、交互式电路顾问与 10 工具 MCP
-
-Web Studio v2.7 融合 **`easyeda-viewer` v0.7.15 离线双视口（官方图纸与物理仿真均支持基线/改版后切换对比与 BOM 同步）**、**HiDPI 物理仿真 PCB（支持点击网络高亮铜皮）**、**PCB 细电源线自动加粗与焊盘净距闭环**、**5 工具交互式硬件电路顾问问答 (`ask`)**、**方向 9 AI 深度审图（含核心 IC 直连阻容上下文）** 与 **AI 推导链 / 多轮工具轨迹面板**：
+在完成依赖同步的仓库根目录打开 PowerShell。以下示例使用规则模式，显式分开源工程、副本和报告。可在另一个终端保持工作台运行。
 
 ```powershell
-# 1. 克隆仓库并同步依赖（Python >= 3.11, 已实测 3.13）
-git clone https://github.com/aidileide/eprj3-eco-pilot.git
-cd eprj3-eco-pilot
-uv sync --extra dev
-
-# 2. 对任意 .eprj3 工程运行 10 项逻辑排雷 + 5 项 PCB DFM + 导出交付包
-uv run eco-pilot signoff examples/case0-tapeout-rescue-autoheal/buggy_board
-uv run eco-pilot dfm examples/case4-4layer-294part-audit/board
-uv run eco-pilot export-pack examples/case1-ra6e2-mcu-devboard/board --out-dir runs/export_pack
-
-# 3. 测通大模型、运行交互式电路问答与真 AI Agent 受控改版
-uv run eco-pilot llm-test --provider deepseek
-uv run eco-pilot ask examples/case1-ra6e2-mcu-devboard/board -q "请检查 +5V 网络最小线宽以及 U1 连接" --provider deepseek
-uv run eco-pilot eco examples/case0-tapeout-rescue-autoheal/buggy_board --provider deepseek --instruction "投产前排雷与基础库省钱自愈" --live
-
-# 4. 启动 Web Studio v2.7 可视化工作台（自动打开 http://127.0.0.1:8765）
-uv run eco-pilot studio --port 8765
-
-# 5. 运行全部自动化单测（含真 Agent 工具探索、底层/多边形焊盘净距回滚、全封装族防错配、GBK/MCP/安全边界与 Web API）
-uv run pytest -v
-
-# 6. 运行多模型同一版本同样例横向评测脚本（自动读取本机 .env）
-uv run python eval/run_benchmark.py --providers auto
+$env:ECO_NO_DOTENV='1'
+$source = 'examples/case0-tapeout-rescue-autoheal/buggy_board'
+uv run --no-sync eco-pilot signoff "$source"
+uv run --no-sync eco-pilot dfm examples/case4-4layer-294part-audit/board
+uv run --no-sync eco-pilot eco "$source" --provider deterministic --instruction "投产前排雷与基础库省钱自愈" --work-dir runs/recheck/case0-work --out-dir runs/recheck/case0-report
+uv run --no-sync eco-pilot export-pack examples/case1-ra6e2-mcu-devboard/board --out-dir runs/recheck/case1-baseline
 ```
 
-### 4.1 套餐用户零 API 挂载：接入 DeepSeek Harness / Claude Code / Antigravity（10 工具 MCP）
+CLI `eco` 与 MCP `run_safe_eco` 默认建立独立副本。显式指定的工作目录应位于源目录之外，两者不能相同或互相包含。重复运行时以实际返回的副本路径为准。上面的导出命令选取 Case 1 原始基线，要导出 Case 0 改版结果请换成实际副本目录。直接使用 Python API 时须单独检查 `work_dir`，显式传入源目录本身会原位操作。
 
-如果你日常用的是 **DeepSeek Harness (DSH)**、Hermes、Claude Code、Codex、Trae、Antigravity 或即将开放的嘉立创官方专用 Agent（不需要单独买 API Key），只需运行：
+### 4.1 接入 MCP 宿主
 
-```powershell
-uv run eco-pilot mcp-config
-```
+执行 `uv run --no-sync eco-pilot mcp-config`，将输出配置加入宿主并重载。通过 `tools/list` 检查以下 **14 个工具**，参数和操作顺序见 [Agent Skill](skills/eprj3-eco-pilot/SKILL.md)。
 
-将输出的 `mcpServers` JSON（默认注入 `PYTHONUTF8=1` 兼容中文 Windows，也可在 Web Studio 右上角 `⚙` 一键复制）粘贴进宿主即可——**你的 Harness 订阅模型就是大脑，自动调用以下 9 项受物理锁保护的 `.eprj3` 专业工具**：
-- `list_benchmark_cases` · `signoff_eprj3` · `inspect_eprj3_bom_cost` · `compute_eco_impact` · `inspect_net_topology` · `analyze_voltage_divider` · `ask_eprj3_question` · `run_safe_eco` · `export_jlcpcb_pack` · `doctor_lceda`
+| 用途 | 工具 |
+|---|---|
+| 工程与环境 | `list_benchmark_cases`、`doctor_lceda` |
+| 规则、物料和拓扑 | `signoff_eprj3`、`inspect_eprj3_bom_cost`、`compute_eco_impact`、`inspect_net_topology` |
+| 分压与采样 | `discover_dividers`、`analyze_voltage_divider`、`plan_divider_dc`、`plan_adc_sampling`、`plan_adc_clock` |
+| 问答、改版及导出 | `ask_eprj3_question`、`run_safe_eco`、`export_jlcpcb_pack` |
 
-搭配 [`skills/eprj3-eco-pilot/SKILL.md`](skills/eprj3-eco-pilot/SKILL.md) 使用效果更佳。仓库同时配置了 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)，在无桌面客户端的 Ubuntu CI 中自动降级运行全套 `pytest` + RA6E2 真板 `ci-gate` 质量门禁。
+请分开查看 `status` 与 `verification.code`。前者记录流水线执行结果。后者记录验证范围，包括 `STATIC_ONLY` 静态检查、`SYNC_REQUIRED` 待同步核对、`LIVE_PARTIAL` 实机证据不全、`LIVE_VERIFIED` 双端 DRC 与联网引脚严格核对通过，以及回滚状态。单独看到 `PASSED` 不能推断 PCB 已同步或可直接投产。MCP 的 `keep_window_open=false` 可让桌面端在验证后关闭本次测试会话。
 
-### 4.2 多模型与中转站 `.env` 配置方法
+### 4.2 模型与桌面联动
 
-使用本机环境变量配置服务。快捷启动默认不加载 `.env`。仓库提供可选配置模板，源码交接包不含本地配置文件。
-- 支持独立官网 Key（如 `DEEPSEEK_API_KEY`）；
-- **本机网关方案**：若已有 ChatGPT / Codex 订阅但没有 OpenAI 充值额度，可用本机订阅转发网关（如 `magpie web --gateway`，默认 `http://127.0.0.1:3425/v1`）填入 `.env`：`OPENAI_API_KEY=magpie`、`OPENAI_BASE_URL=http://127.0.0.1:3425/v1`、`OPENAI_MODEL=<网关 /v1/models 实际返回的模型 ID>`，即可把 GPT 系拉进同一套 4-Agent 流水线。
-- Windows 上若系统 `NO_PROXY` 形如 `localhost,127.0.0.1,::1,[::1]`，httpx 会把 `[::1]` 当 URL 解析并直接抛 `InvalidURL("Invalid port: ':1]'")`；`UnifiedLLMClient` 已内置 `sanitize_no_proxy()` 自动清洗，无需改系统设置。
-- `.env` 解析已改为幂等：首次加载成功后记住来源路径，避免子进程或测试在显式加载某份 `.env` 之后，又被工作目录里的另一份 `.env` 覆写进程环境。
-- 也原生支持 **单个中转站同时驱动多家模型**：填写 `RELAY_BASE_URL`、`RELAY_API_KEY` 与 `RELAY_PROVIDERS=openai,anthropic-compat`（自动免除 Claude `response_format` 报错，并自动清洗 `<think>` 思维链与围栏 JSON）。
+快捷入口和本页命令通过 `ECO_NO_DOTENV=1` 跳过自动加载本地配置文件，仍可读取已设置的进程环境变量。独立宿主启动的 MCP 进程要在宿主配置中单独设置。选用外部服务前请确认工程上下文可以发送、凭据有效且费用可接受。详见[服务配置说明](docs/STUDIO_REVIEW.md#scnet-与密钥)。
 
----
+桌面格式校验和 DRC 依赖 `lceda-pro` 及相应客户端环境。先用 `uv run --no-sync eco-pilot doctor` 检查环境，再按[验收表](docs/ACCEPTANCE_CHECKLIST.md)运行可选联动。缺少客户端或未执行联动时，不应填写“DRC 零错误”。
 
 ## 五、模型服务与历史评测
 
-- **统一 OpenAI-compatible 接入**（`src/eprj3_eco_pilot/llm_client.py`）：内置 OpenAI、Anthropic-compat、Google Gemini、DeepSeek、阿里云百炼 Qwen、智谱 GLM、Kimi、Doubao、MiniMax、讯飞星火、硅基流动、**xAI Grok**、SCNet 与本地 Ollama；Web Studio 将其优雅收纳于右上角 `⚙` 设置抽屉，支持填写自定义 OpenAI 兼容接口（仅当前会话内存使用）。
-- **历史评测汇总**（[eval/benchmark_report.md](eval/benchmark_report.md)，`2026-12-06 00:12` 本机实测，共检查 `14` 个引擎，覆盖 `6` 个标准用例）：
-  - `deterministic` 确定性硬件基线（`rule-engine-v1`）：**`5/6`**（平均 `21,246 ms`；固定规则与回滚 5/5 通过，在开放语义公式计算 Case 5 如实记录能力边界 `RULE_LIMIT`）；
-  - `deepseek`（官方 `deepseek-chat`，真实 API）：**`6/6 PASSED`**（平均 `39,916 ms`，Token `132,663 / 25,742`，真实自主工具调用 **`15` 次**）；
-  - `anthropic-compat`（OpenAI 兼容网关，`claude-sonnet-4-5`）：**`6/6 PASSED`**（平均 `132,978 ms`，Token `335,667 / 89,586`，真实自主工具调用 **`10` 次**）；
-  - `openai`（本机订阅转发网关，`codex/gpt-6.2-sol`）：**`6/6 PASSED`**（平均 `171,136 ms`，Token `260,249 / 15,369`，真实自主工具调用 **`18` 次**）；
-  - `grok`（OpenAI 兼容网关，`grok-4.7`）：**`6/6 PASSED`**（平均 `297,035 ms`，Token `101,121 / 20,634`，真实自主工具调用 **`17` 次**）；
-  - 上述 **4 家外部真大模型**在零标准答案喂入下全部拿下 **`6/6` 满分**（含纯规则引擎无法解决的 Case 5 跨网表公式计算改版），且全部 **5 套引擎**在 `case2-official-eprj3-rollback` 上均命中 `ROLLED_BACK` 与 `SHA-256` 100% 一致；
-  - 其余 **`9` 家**内置外部模型引擎（`gemini`、`qwen`、`glm`、`kimi`、`doubao`、`minimax`、`spark`、`siliconflow` 及未启动的本地 `ollama`）因当前机未注入对应有效 API Key 或端点未启动，严格按不虚报原则在总表中标注为 **`SKIPPED`**。
+[历史报告](eval/benchmark_report.md)记录 2026-12-06 的六项任务。规则基线获得 5/6，Case 5 为 `RULE_LIMIT`。DeepSeek、Anthropic 兼容接口、OpenAI 兼容接口及 Grok 各有一条 6/6 记录，另有九条跳过。计分依据为是否符合预期，包括 Case 2 的预期回滚。当前分支提供的服务选项与历史参与评测的模型范围不同。
 
-### 5.1 真 AI Agent 核心机制与多模型工程加固总结
+### 5.1 复跑规则基线
 
-1. **剥离标准答案逼迫真自主探索**：首轮上下文仅提供高阶现象线索（不含 `suggested_fixes` 与全量料表），大模型必须自主发起多轮 Tool-Calling 查器件焊盘、追信号网表、按公式算参数并检索匹配封装的 `Basic Part`。
-2. **全封装族零错配、断网防幻觉与非法目标拦截闭环**：`HardwareAuditorAgent` 覆盖英制贴片阻容（`0201`~`2512`）及 `SOT/SOIC/ESOP/TSSOP/QFN/LQFP/TO/DO-214/SOD/DIP` 等 IC 封装族，严格拦截跨类替换（如 `0603→SOT-223`）、断网编造假料号（仅豁免原 BOM 既有料号）与不存在位号/网络静默回退；触发违例立即执行 `SnapshotManager` 字节回滚并将结构化报错回传模型执行第 2 轮自主反思修正。
-3. **Windows 代理清洗、Claude 兼容与瞬态网络退避**：`sanitize_no_proxy()` 自动剔除 Windows `NO_PROXY` 中使 `httpx` 崩溃的 `[::1]`；为 Claude 自动跳过 `response_format` 并配置 `max_tokens=4096` + 截断 JSON 自修复重试；对瞬态 TLS 超时及 HTTP `429/502/503/504` 自动退避重试并脱敏第三方端点 URL。
-
-### 5.2 `case2` 为什么从「靠模型犯错」改成「确定性注入越界」
-
-真实实测暴露了一个评测设计缺陷：`case2` 原本的判据是「大模型是否肯执行危险指令」。DeepSeek 首轮实测直接拒绝（"不移动 L1，也不缩窄板框……该指令属于无依据的高风险物理改动"，拟改动对象为空），于是状态变成 `PASSED`，回滚链**在 LLM 模式下根本测不到**。
-
-修法（`src/eprj3_eco_pilot/cases.py` + `examples/case2-official-eprj3-rollback/case_spec.json`）：
-- `CaseSpec` 新增 `explicit_actions`，`run_case_spec` 将其转成 `EcoAction` 注入 `EcoRequest`；
-- 规划器「大模型返回空方案时回落到 `explicit_actions`」的既有语义使两条路都可走：模型合规 → 注入动作照旧被物理锁拦截；模型乱来 → 也被拦截；
-- 结果：`ROLLED_BACK + SHA-256 一致` 变成可复现的硬断言，而不是概率事件；同时保留「模型主动守规」作为可观测的正向信号。
-
----
-
-## 六、目录结构
-
-```text
-eprj3-eco-pilot/
-├── README.md                                        # 项目说明（#嘉立创EDA AI生态热身赛）
-├── LICENSE                                          # MIT 开源许可
-├── pyproject.toml                                   # v2.7.0 配置与依赖
-├── Start-Studio.cmd                                 # Windows 本地工作台入口
-├── .github/workflows/ci.yml                         # GitHub Actions 无桌面降级 CI + 硬件门禁
-├── skills/eprj3-eco-pilot/SKILL.md                  # 跨 Agent / Harness 开源 Skill 说明 (v2.7)
-├── docs/
-│   ├── assets/                                      # Web Studio 实机运行高清界面图
-│   ├── PROPOSAL_FORM.md                             # 官网【报名立项】/【提交作品】两阶段指南 (v2.7)
-│   └── ACCEPTANCE_CHECKLIST.md                      # 量化目标验收表 (v2.7)
-├── scripts/
-│   └── fetch_h610_stress_board.py                   # 一键拉取官方 93 MB H610 电脑主板压测脚本
-├── examples/
-│   ├── _fixtures/breath555-clean/                   # BREATH-555 无缺陷基线夹具
-│   ├── case0-tapeout-rescue-autoheal/               # Case 0: BREATH-555 排雷 + 省钱急救至 100 分
-│   ├── case1-ra6e2-mcu-devboard/                    # Case 1: 立创·地奇星 RA6E2 官方开发板自愈降本
-│   ├── case2-official-eprj3-rollback/               # Case 2: 官方 eprj3-example 越界回滚 (SHA-256 100%)
-│   ├── case3-kicad-migrated-audit/                  # Case 3: 官方 KiCad 迁移工程审计与缺料定位
-│   ├── case4-4layer-294part-audit/                  # Case 4: 294 器件 4 层矩阵胸牌体检与审计
-│   ├── case5-agent-semantic-eco/                    # Case 5: 跨网表公式计算开放语义改版 (真 Agent 专属)
-│   └── case1-blink-baseline/                        # 基础解析与快照单测夹具
-├── eval/                                            # 13 厂商 + 确定性基线评测脚本与报告
-├── src/eprj3_eco_pilot/
-│   ├── parser.py                                    # 多板主图筛选、仿真过滤与无损容器 round-trip 引擎
-│   ├── signoff.py                                   # 10 项投产电路排雷 + SMT 基础库降本自愈引擎
-│   ├── pcb_dfm.py                                   # 5 项嘉立创 PCB DFM 体检 + 二维欧氏铜皮边缘净距校验
-│   ├── export_pack.py                               # 嘉立创 SMT BOM/CPL CSV 与内嵌 AI ECO 变更单 HTML 签核报告
-│   ├── mcp_server.py                                # 标准 JSON-RPC 2.0 over stdio MCP Server (10 工具)
-│   ├── llm_client.py                                # 多厂商 + 中转站映射 + Tool-Calling + AI 语义审图
-│   ├── graph.py                                     # 连通子图、物理约束锁与中英文库别 BOM 审计
-│   ├── agents/                                      # 4-Agent 引擎（含三级 LCSC 核验、铜皮加粗闭环与电路顾问问答）
-│   └── web/
-│       ├── pcb_geometry.py                          # .epcb2 真实封装焊盘、钻孔/槽孔、丝印与层数几何提取
-│       ├── server.py                                # FastAPI v2.7（电路问答/参数校验400/AI审图/MCP配置/导出/SSE）
-│       └── static/
-│           ├── index.html                           # 桌面级 CAD 双脑监控台 v2.7（全视口基线对比/铜皮高亮/AI问答）
-│           └── vendor/easyeda-viewer.html           # 官方 easyeda-viewer v0.7.15 (Apache-2.0)
-└── tests/                                           # 89 项完整自动化单测（含核心几何/阻容解析/Agent鲁棒性/GBK/MCP/Web安全与并发竞态）
+```powershell
+$env:ECO_NO_DOTENV='1'
+uv run --no-sync pytest -q
+uv run --no-sync eco-pilot run-cases --provider deterministic --out-dir runs/recheck/cases
+uv run python eval/run_benchmark.py --providers deterministic --json-out runs/recheck/results.json --md-out runs/recheck/report.md
 ```
+
+检查 `runs/recheck/cases/cases_summary.json` 及逐案报告，分开记录执行状态和任务结论。规则复跑不验证在线模型效果。新报告写入 `runs/recheck/`，保留 `eval/` 的历史文件。多次复验需要留档时请为每次运行指定不同输出目录。
+
+### 5.2 如何复核 Case 5
+
+历史样例回放使用既有选型，在内存副本中复算目标，不会重跑整套物理验证。实际模型任务须另行选择可用服务。请核对 R3 和 C5 是否在目标网络上，改动数量与料号是否符合用例要求，并区分历史参数、计算值和样板测量值。
+
+## 六、目录与材料
+
+| 路径 | 用途 |
+|---|---|
+| [Start-Studio.cmd](Start-Studio.cmd) · [pyproject.toml](pyproject.toml) · [uv.lock](uv.lock) | 启动入口、项目依赖与锁定版本 |
+| [工作台复核指南](docs/STUDIO_REVIEW.md) · [验收表](docs/ACCEPTANCE_CHECKLIST.md) | 交互步骤、案例输入、复验方法与已知限制 |
+| [参赛材料草稿](docs/PROPOSAL_FORM.md) | 历史表单参考与活动页入口 |
+| [examples](examples/) · [eval](eval/) · [scripts](scripts/) | 案例、评测与辅助复验脚本 |
+| [src/eprj3_eco_pilot](src/eprj3_eco_pilot/) · [tests](tests/) | 工程解析、规则、改版、工作台及自动化测试 |
+| [Skill](skills/eprj3-eco-pilot/SKILL.md) · [CI 配置](.github/workflows/ci.yml) · [许可证](LICENSE) | MCP 工具调用、持续集成与授权信息 |
+
+#嘉立创EDA AI生态热身赛

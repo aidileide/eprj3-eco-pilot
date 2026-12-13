@@ -16,7 +16,7 @@ from rich.table import Table
 from rich.text import Text
 
 from eprj3_eco_pilot.agents import EcoMultiAgentOrchestrator, EcoRequest
-from eprj3_eco_pilot.cases import discover_cases, run_case_spec
+from eprj3_eco_pilot.cases import case_report_status, discover_cases, run_case_spec
 from eprj3_eco_pilot.cli_bridge import LcedaCliBridge, LcedaCliError
 from eprj3_eco_pilot.diff import compute_eco_diff, render_eco_diff_markdown
 from eprj3_eco_pilot.export_pack import export_production_pack
@@ -303,7 +303,7 @@ def eco(
     live: bool = typer.Option(False, "--live/--no-live", help="是否驱动可见桌面嘉立创EDA完成查库与 SCH/PCB DRC"),
     keep_open: bool = typer.Option(True, "--keep-open/--no-keep-open", help="实机运行后是否保持桌面 EDA 窗口可见置顶"),
     expect_status: str = typer.Option("PASSED", "--expect-status", help="预期结束状态（PASSED 或 ROLLED_BACK）"),
-    work_dir: Optional[Path] = typer.Option(None, "--work-dir", help="可选隔离工作副本目录（避免原地修改原工程）"),
+    work_dir: Optional[Path] = typer.Option(None, "--work-dir", help="工作副本目录，默认自动创建，不能与原工程相同"),
     out_dir: Optional[Path] = typer.Option(None, "--out-dir", "-o", help="报告与 JSON 产出目录"),
 ) -> None:
     """运行 4-Agent 协作硬件增量改版（拓扑隔离 -> 立创规划 -> 客户端执行 -> 审计回滚）。"""
@@ -318,6 +318,10 @@ def eco(
         console.print(f"[{color}]{prefix}[/{color}] {rich_escape(str(evt.message))}")
 
     try:
+        if work_dir is not None and work_dir.resolve() == project_dir.resolve():
+            raise ValueError("工作副本不能与原工程相同。省略 --work-dir 即可自动创建。")
+        if out_dir is not None and out_dir.resolve().is_relative_to(project_dir.resolve()):
+            raise ValueError("报告输出目录应放在原工程外。")
         result = orch.run(
             EcoRequest(
                 project_dir=project_dir,
@@ -344,6 +348,9 @@ def eco(
         badge = "[green]PASS[/green]" if item.passed else "[red]FAIL[/red]"
         table.add_row(rich_escape(str(item.check)), badge, rich_escape(str(item.detail)))
     console.print(table)
+    console.print(f"工作副本  {rich_escape(str(result.work_project_dir))}")
+    if result.verification:
+        console.print(f"{result.verification['title']}  {result.verification['detail']}")
 
     if out_dir is not None:
         console.print(
@@ -401,7 +408,8 @@ def run_cases(
                 all_live=all_live,
                 out_dir=out_dir,
             )
-            is_rule_limit = provider == "deterministic" and spec.requires_llm_reasoning and not matched
+            report_status = case_report_status(spec, res, provider)
+            is_rule_limit = report_status == "RULE_LIMIT"
             if not is_rule_limit:
                 all_ok = all_ok and matched
             if is_rule_limit:
@@ -418,11 +426,13 @@ def run_cases(
                 else 0.0
             )
             save_str = f"[green]¥{saved_rmb:.0f}[/green]" if saved_rmb > 0 else "-"
-            drc_str = (
-                f"SCH={res.client_verify.sch_drc_count}/PCB={res.client_verify.pcb_drc_count}"
-                if res.client_verify.executed_live
-                else f"fmt={res.client_verify.format_after_strict_errors}"
-            )
+            checked = res.client_verify
+            if checked.executed_live:
+                drc_str = f"SCH={checked.sch_drc_count}/PCB={checked.pcb_drc_count}"
+            elif checked.format_status == "CHECKED":
+                drc_str = f"fmt={checked.format_after_strict_errors}"
+            else:
+                drc_str = {"SKIPPED": "格式未执行", "ERROR": "格式执行失败", "POST_ONLY": "仅改后格式"}[checked.format_status]
             table.add_row(
                 rich_escape(spec.case_id),
                 status_str,
@@ -438,7 +448,9 @@ def run_cases(
                     "case_id": spec.case_id,
                     "title": spec.title,
                     "expected_status": spec.expected_status,
-                    "actual_status": res.status,
+                    "actual_status": report_status,
+                    "execution_status": res.status,
+                    "verification": res.verification,
                     "matched": matched,
                     "health_before": res.signoff_before.health_score if res.signoff_before else None,
                     "health_after": res.signoff_after.health_score if res.signoff_after else None,
@@ -448,6 +460,7 @@ def run_cases(
                     "rollback_verified": res.rollback_verified,
                     "locked_count": len(res.constraint_lock.locked_designators),
                     "executed_live": res.client_verify.executed_live,
+                    "format_status": res.client_verify.format_status,
                     "sch_drc_count": res.client_verify.sch_drc_count,
                     "pcb_drc_count": res.client_verify.pcb_drc_count,
                     "duration_ms": res.duration_ms,
@@ -506,7 +519,7 @@ def signoff(
     console.print(
         Panel.fit(
             f"[bold {color}]投产健康分：{rep.health_score}/100[/bold {color}]\n"
-            f"致命雷(CRITICAL): {rep.critical_count} | 高风险(HIGH): {rep.high_count} | 成本/优化(MEDIUM): {rep.medium_count} | 通过: {rep.pass_count}\n"
+            f"致命雷(CRITICAL): {rep.critical_count} | 高风险(HIGH): {rep.high_count} | 成本/优化(MEDIUM): {rep.medium_count} | 待确认: {rep.review_count} | 通过: {rep.pass_count}\n"
             f"当前 SMT 扩展换料费预估：¥{rep.extended_fee_before_rmb:.0f} -> 自愈后 ¥{rep.extended_fee_after_rmb:.0f}（立省 ¥{rep.total_potential_savings_rmb:.0f}）",
             title=f"投产前体检：{rich_escape(str(rep.project_name))}",
         )
@@ -647,7 +660,7 @@ def ci_gate(
         f"## EPRJ3-ECO-Pilot CI 硬件质量门禁：{'PASS' if gate_passed else 'BLOCKED'}",
         "",
         f"- **工程名称**：`{proj.name}`（`{dfm_rep.layers_count}` 层板，`{dfm_rep.board_width_mm:.2f} × {dfm_rep.board_height_mm:.2f} mm`）",
-        f"- **电路逻辑健康分**：`{so.health_score}/100`（CRITICAL `{so.critical_count}` / HIGH `{so.high_count}` / MEDIUM `{so.medium_count}`）",
+        f"- **电路逻辑健康分**：`{so.health_score}/100`（CRITICAL `{so.critical_count}` / HIGH `{so.high_count}` / MEDIUM `{so.medium_count}` / 待确认 `{so.review_count}`）",
         f"- **PCB DFM 工艺分**：`{dfm_rep.dfm_score}/100`（CRITICAL `{dfm_rep.critical_count}` / HIGH `{dfm_rep.high_count}` / MEDIUM `{dfm_rep.medium_count}`）",
         f"- **SMT 基础库优化潜力**：当前扩展换料费 `¥{so.extended_fee_before_rmb:.0f}`，可无损省下 `¥{so.total_potential_savings_rmb:.0f}`",
         "",

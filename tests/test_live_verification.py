@@ -93,6 +93,9 @@ def test_requested_desktop_check_can_never_silently_pass(tmp_path, fault):
     ))
     assert result.plan.actions
     assert result.success is (fault is None)
+    assert result.verification["code"] == ("ROLLED_BACK" if fault else "LIVE_VERIFIED")
+    assert result.verification["title"] in result.report_markdown
+    assert result.client_verify.format_status == ("SKIPPED" if fault == "no_cli" else "CHECKED")
     if fault in (None, "swapped", "truncated"):
         pins = next(a for a in result.electrical_audits if "Protel2" in a.check)
         assert pins.passed is (fault is None)

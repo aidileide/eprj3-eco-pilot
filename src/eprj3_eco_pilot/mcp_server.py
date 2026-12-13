@@ -161,7 +161,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "run_safe_eco",
-        "description": "启动 4-Agent 受控改版流水线执行投产自愈或增量 ECO，自动校验约束锁并在越界或格式退化时执行 SHA-256 字节级回滚。",
+        "description": "启动 4-Agent 受控改版流水线执行投产自愈或增量 ECO，自动校验约束锁并在越界时回滚。默认仅静态检查，PASSED 不代表 PCB 已同步，须核对 verification。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -173,8 +173,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "description": "可选锚点位号列表（留空则自动从指令推断）",
                 },
                 "live_eda": {"type": "boolean", "default": False, "description": "是否联动桌面嘉立创EDA客户端跑 SCH/PCB DRC"},
+                "keep_window_open": {"type": "boolean", "default": True, "description": "联动时是否保留测试窗口，关闭时验证后结束本次测试会话"},
                 "provider": {"type": "string", "default": "deterministic", "description": "规划引擎 ID，默认 deterministic，也可传 deepseek 等"},
-                "work_dir": {"type": "string", "description": "可选隔离工作副本目录路径"},
+                "work_dir": {"type": "string", "description": "工作副本目录，省略时自动创建，不能与原工程相同"},
             },
             "required": ["project_dir", "instruction"],
         },
@@ -399,12 +400,16 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 
     if name == "run_safe_eco":
         work_dir_str = _optional_str(arguments, "work_dir")
+        project_dir = Path(_require_nonempty_str(arguments, "project_dir"))
+        if work_dir_str and Path(work_dir_str).resolve() == project_dir.resolve():
+            raise ValueError("工作副本不能与原工程相同。省略 work_dir 即可自动创建。")
         req = EcoRequest(
-            project_dir=Path(_require_nonempty_str(arguments, "project_dir")),
+            project_dir=project_dir,
             instruction=_require_nonempty_str(arguments, "instruction"),
             target_designators=_parse_str_list(arguments.get("anchors"), "anchors", required=False),
             live_eda=_parse_bool(arguments.get("live_eda"), "live_eda", False),
             provider=_optional_str(arguments, "provider", "deterministic"),
+            keep_window_open=_parse_bool(arguments.get("keep_window_open"), "keep_window_open", True),
             work_dir=Path(work_dir_str) if work_dir_str else None,
         )
         res = EcoMultiAgentOrchestrator().run(req)
@@ -418,6 +423,12 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             "retry_count": res.retry_count,
             "rollback_triggered": res.rollback_triggered,
             "rollback_verified": res.rollback_verified,
+            "verification": res.verification,
+            "netlist_check": res.client_verify.netlist_check,
+            "client_verify": res.client_verify.model_dump(include={
+                "executed_live", "pcb_imported", "sch_drc_passed", "sch_drc_count",
+                "pcb_drc_passed", "pcb_drc_count", "window_kept_open", "format_status",
+            }),
             "health_before": res.signoff_before.health_score if res.signoff_before else None,
             "health_after": res.signoff_after.health_score if res.signoff_after else None,
             "dfm_before": res.dfm_before.dfm_score if res.dfm_before else None,

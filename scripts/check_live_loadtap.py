@@ -59,6 +59,14 @@ def check(out: Path) -> dict:
     failures = [a.detail for a in result.electrical_audits if not a.passed]
     if not result.success or v.pcb_imported is not True or not v.executed_live:
         raise RuntimeError(f"{result.status} {failures} {v.execution_errors}")
+    if v.format_status != "CHECKED" or result.verification.get("code") != "LIVE_VERIFIED":
+        raise RuntimeError("未取得格式和实机核对证据")
+    pins = v.netlist_check or {}
+    if not pins.get("pins_match") or pins.get("matched") != 10 or not pins.get("connectivity_match"):
+        raise RuntimeError("LoadTap 的十个联网引脚未通过严格网表比对")
+    if (v.sch_drc_passed is not True or v.pcb_drc_passed is not True
+            or v.sch_drc_count != 0 or v.pcb_drc_count != 0):
+        raise RuntimeError("未取得双端零错误 DRC 证据")
     if bridge.active_sessions_for_project(result.work_project_dir):
         raise RuntimeError("测试会话未关闭")
     checked = bridge.validate_project_files(result.work_project_dir, lenient=False)
@@ -75,8 +83,9 @@ def check(out: Path) -> dict:
     if decisions != {"500": "no_solution", "600": "keep"}:
         raise RuntimeError(f"复算结果不一致 {decisions}")
     return dict(bridge_version=doctor["bridgeVersion"], status=result.status, input_unchanged=True,
+                verification=result.verification, format_status=v.format_status,
                 sch_drc=v.sch_drc_count, pcb_drc=v.pcb_drc_count, parts=v.sch_netlist_parts,
-                r81_ohm=9100, pcb_imported=True, session_closed=True, format_errors=checked.total_errors,
+                r81_ohm=9100, netlist_check=pins, pcb_imported=True, session_closed=True, format_errors=checked.total_errors,
                 format_warnings=checked.total_warnings, adc_by_ns=decisions,
                 discovered_tap=tap, planned_ref=ref, checked=plan["checked"], feasible=plan["feasible"],
                 folder=run.name)

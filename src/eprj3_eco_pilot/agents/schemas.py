@@ -116,8 +116,9 @@ class ClientVerifyResult(BaseModel):
     format_after_strict_errors: int = 0
     format_before_lenient_errors: int = 0
     format_after_lenient_errors: int = 0
-    format_after_lenient_passed: bool = True
-    format_baseline_checked: bool = True
+    format_after_lenient_passed: bool | None = None
+    format_baseline_checked: bool = False
+    format_status: Literal["SKIPPED", "CHECKED", "POST_ONLY", "ERROR"] = "SKIPPED"
     sch_drc_passed: bool | None = None
     sch_drc_count: int | None = None
     sch_netlist_parts: int | None = None
@@ -130,6 +131,34 @@ class ClientVerifyResult(BaseModel):
     window_kept_open: bool = False
     execution_errors: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+
+
+def verification_scope(
+    client: ClientVerifyResult, *, passed: bool, has_pcb: bool, changed: bool,
+    rolled_back: bool, restored: bool,
+) -> dict[str, str]:
+    """分开表达流程状态与实际取得的证据，避免把静态改版当作已同步。"""
+    if rolled_back:
+        if restored:
+            return dict(code="ROLLED_BACK", title="已回滚", detail="结构化工程文件已通过摘要复核。以下改动为回滚前的尝试。")
+        return dict(code="RESTORE_UNVERIFIED", title="回滚待确认", detail="文件摘要未能确认复原。请保留原工程并核对副本。")
+    if not passed or client.execution_errors:
+        return dict(code="FAILED", title="检查未通过", detail="查看审查明细，确认失败项后重新验证。")
+    if not client.executed_live:
+        if changed and has_pcb:
+            return dict(code="SYNC_REQUIRED", title="改版后待同步核对",
+                        detail="仅完成静态检查。请在嘉立创核对原理图与 PCB 同步状态，并运行两端 DRC。")
+        return dict(code="STATIC_ONLY", title="仅静态检查", detail="未运行嘉立创客户端 DRC。")
+    pins = client.netlist_check or {}
+    if (has_pcb and (not changed or client.pcb_imported is True)
+            and client.sch_drc_passed is True and client.sch_drc_count == 0
+            and client.pcb_drc_passed is True and client.pcb_drc_count == 0
+            and pins.get("pins_match") is True and pins.get("matched", 0) > 0):
+        action = "已导入 PCB 变更" if changed else "只读核对"
+        return dict(code="LIVE_VERIFIED", title="实机已核对",
+                    detail=f"{action}。两端 DRC 均为 0，{pins['matched']} 个联网引脚严格匹配。仍需按投产要求复核。")
+    return dict(code="LIVE_PARTIAL", title="实机检查范围有限",
+                detail="未取得完整的原理图与 PCB 双端 DRC、同步及逐脚网表证据。")
 
 
 class ElectricalAuditItem(BaseModel):
@@ -158,6 +187,7 @@ class AgentRunResult(BaseModel):
     constraint_lock: ConstraintLock
     plan: EcoPlan
     client_verify: ClientVerifyResult
+    verification: dict[str, str] = Field(default_factory=dict)
     eco_diff: EcoDiffReport
     electrical_audits: list[ElectricalAuditItem] = Field(default_factory=list)
     rollback_triggered: bool = False
