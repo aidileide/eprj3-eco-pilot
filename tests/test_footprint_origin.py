@@ -49,6 +49,32 @@ def test_zero_origin_preserves_board_local_values(canvas):
     assert (pad["cx"], pad["cy"]) == (-3.25, 2.75)
 
 
+@pytest.mark.parametrize("ox,oy", [(0.004, -0.004), (76.7717, 127.9527), (-99.303, 567.304)])
+def test_paths_translate_before_rounding_and_arc_interpolation(ox, oy):
+    def geometry(x, y):
+        polygon = [x + 1.004, y + 2, "L", x + 5.004, y + 7, x + 1.004, y + 7]
+        records = [
+            rec("CANVAS", originX=x, originY=y),
+            rec("PAD", num="1", defaultPad=dict(padType="POLYGON", path=polygon)),
+            rec("POLY", layerId=3, path=[
+                [x + 1.004, y + 2, "ARC", 90, x + 7, y + 1.004, "ARC", -60, x + 8, y - 2],
+                ["CIRCLE", x + 1.004, y - 1.004, 2.123],
+                ["R", x + 1.004, y + 2, 6, 3, 30],
+            ]),
+            rec("FILL", layerId=48, path=polygon),
+        ]
+        original = deepcopy(records)
+        result = _extract_footprint_dict(SimpleNamespace(records=records))
+        assert records == original
+        result.pop("origin")
+        return result
+
+    expected = geometry(0, 0)
+    assert expected["pads"][0]["poly"] == [[1, 2], [5, 7], [1, 7]]
+    assert len(expected["silk_lines"][0]["pts"]) > 3
+    assert geometry(ox, oy) == expected
+
+
 def test_counts_are_not_a_substitute_for_reference_matching():
     project = ProjectModel(root_dir=Path("."), name="test",
         sch_components=[SchComponent(record_id=str(i), designator=d, is_power_or_port=d == "GND",

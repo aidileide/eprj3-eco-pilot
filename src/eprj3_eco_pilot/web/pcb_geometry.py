@@ -10,7 +10,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from eprj3_eco_pilot.models import ProjectModel
+from eprj3_eco_pilot.models import Eprj3Document, ProjectModel
 from eprj3_eco_pilot.parser import parse_container_file
 
 
@@ -52,7 +52,9 @@ def _interpolate_arc(
     return pts
 
 
-def _parse_single_path_seq(seq: list[Any]) -> tuple[list[list[list[float]]], list[list[float]]]:
+def _parse_single_path_seq(
+    seq: list[Any], ox: float = 0.0, oy: float = 0.0,
+) -> tuple[list[list[list[float]]], list[list[float]]]:
     """解析单段 EasyEDA path 列表，返回 (polylines, circles)。"""
     polylines: list[list[list[float]]] = []
     circles: list[list[float]] = []
@@ -63,10 +65,11 @@ def _parse_single_path_seq(seq: list[Any]) -> tuple[list[list[list[float]]], lis
     if isinstance(head, str):
         cmd = head.upper()
         if cmd == "CIRCLE" and len(seq) >= 4:
-            circles.append([round(float(seq[1]), 2), round(float(seq[2]), 2), round(float(seq[3]), 2)])
+            circles.append([round(float(seq[1]) - ox, 2), round(float(seq[2]) - oy, 2), round(float(seq[3]), 2)])
             return polylines, circles
         if cmd == "R" and len(seq) >= 5:
-            rx, ry, rw, rh = float(seq[1]), float(seq[2]), float(seq[3]), float(seq[4])
+            rx, ry = float(seq[1]) - ox, float(seq[2]) - oy
+            rw, rh = float(seq[3]), float(seq[4])
             x0, x1 = sorted((rx, rx + rw))
             y0, y1 = sorted((ry - rh, ry))
             rot_deg = float(seq[5]) if len(seq) >= 6 and isinstance(seq[5], (int, float)) else 0.0
@@ -88,21 +91,24 @@ def _parse_single_path_seq(seq: list[Any]) -> tuple[list[list[list[float]]], lis
             return polylines, circles
 
     cur: list[list[float]] = []
+    # 圆弧用未舍入的局部端点插值，避免连续弧段累积坐标误差。
+    last: tuple[float, float] | None = None
     i = 0
     n = len(seq)
     while i < n:
         tok = seq[i]
         if isinstance(tok, (int, float)) and i + 1 < n and isinstance(seq[i + 1], (int, float)):
-            cur.append([round(float(tok), 2), round(float(seq[i + 1]), 2)])
+            last = (float(tok) - ox, float(seq[i + 1]) - oy)
+            cur.append([round(last[0], 2), round(last[1], 2)])
             i += 2
             continue
         if isinstance(tok, str):
             up = tok.upper()
-            if up == "ARC" and i + 3 < n and cur and all(isinstance(v, (int, float)) for v in seq[i + 1 : i + 4]):
-                x0, y0 = cur[-1]
+            if up == "ARC" and i + 3 < n and last is not None and all(isinstance(v, (int, float)) for v in seq[i + 1 : i + 4]):
                 sweep = float(seq[i + 1])
-                x1, y1 = float(seq[i + 2]), float(seq[i + 3])
-                cur.extend(_interpolate_arc(x0, y0, sweep, x1, y1))
+                end = (float(seq[i + 2]) - ox, float(seq[i + 3]) - oy)
+                cur.extend(_interpolate_arc(*last, sweep, *end))
+                last = end
                 i += 4
                 continue
             if up == "L":
@@ -115,7 +121,9 @@ def _parse_single_path_seq(seq: list[Any]) -> tuple[list[list[list[float]]], lis
     return polylines, circles
 
 
-def _parse_poly_path(raw: Any) -> tuple[list[list[list[float]]], list[list[float]]]:
+def _parse_poly_path(
+    raw: Any, ox: float = 0.0, oy: float = 0.0,
+) -> tuple[list[list[list[float]]], list[list[float]]]:
     """兼容嵌套二维列表与扁平 path 列表提取线段与圆。"""
     if not isinstance(raw, list) or not raw:
         return [], []
@@ -124,11 +132,11 @@ def _parse_poly_path(raw: Any) -> tuple[list[list[list[float]]], list[list[float
         all_circles: list[list[float]] = []
         for sub in raw:
             if isinstance(sub, list):
-                ls, cs = _parse_single_path_seq(sub)
+                ls, cs = _parse_single_path_seq(sub, ox, oy)
                 all_lines.extend(ls)
                 all_circles.extend(cs)
         return all_lines, all_circles
-    return _parse_single_path_seq(raw)
+    return _parse_single_path_seq(raw, ox, oy)
 
 
 def _extract_footprint_dict(fp_doc: Any) -> dict[str, Any]:
@@ -138,18 +146,6 @@ def _extract_footprint_dict(fp_doc: Any) -> dict[str, Any]:
                    if rec.type == "CANVAS" and not rec.body_is_empty and rec.body), {})
     ox = float(canvas.get("originX") or 0)
     oy = float(canvas.get("originY") or 0)
-
-    def local_path(path):
-        lines, circles = _parse_poly_path(path)
-        if ox or oy:
-            for line in lines:
-                for point in line:
-                    point[0] = round(point[0] - ox, 2)
-                    point[1] = round(point[1] - oy, 2)
-            for circle in circles:
-                circle[0] = round(circle[0] - ox, 2)
-                circle[1] = round(circle[1] - oy, 2)
-        return lines, circles
 
     pads: list[dict[str, Any]] = []
     silk_lines: list[dict[str, Any]] = []
@@ -198,7 +194,7 @@ def _extract_footprint_dict(fp_doc: Any) -> dict[str, Any]:
                 "radius": round(radius, 2),
             }
             if shape == "POLYGON" and isinstance(dp.get("path"), list):
-                lines, _ = local_path(dp["path"])
+                lines, _ = _parse_poly_path(dp["path"], ox, oy)
                 if lines and lines[0]:
                     poly_pts = lines[0]
                     pad_entry["poly"] = poly_pts
@@ -241,7 +237,7 @@ def _extract_footprint_dict(fp_doc: Any) -> dict[str, Any]:
 
         elif rec.type in ("POLY", "FILL"):
             layer = int(b.get("layerId") or 0)
-            lines, circles = local_path(b.get("path"))
+            lines, circles = _parse_poly_path(b.get("path"), ox, oy)
             width = float(b.get("width") or 4.0)
 
             for poly in lines:
@@ -296,7 +292,9 @@ def _extract_footprint_dict(fp_doc: Any) -> dict[str, Any]:
     }
 
 
-def extract_pcb_render_data(project: ProjectModel) -> dict[str, Any]:
+def extract_pcb_render_data(
+    project: ProjectModel, *, docs: list[Eprj3Document] | None = None,
+) -> dict[str, Any]:
     """提取精确可微渲染级的全部 PCB 封装、真实线宽导线、过孔、丝印文本与铺铜区。"""
     footprints: dict[str, Any] = {}
     comp_fp_map: dict[str, str] = {}
@@ -305,8 +303,9 @@ def extract_pcb_render_data(project: ProjectModel) -> dict[str, Any]:
     pours: list[dict[str, Any]] = []
     tracks_detailed: dict[str, list[list[Any]]] = {}
 
-    if project.pcb_files and Path(project.pcb_files[0]).exists():
+    if docs is None and project.pcb_files and Path(project.pcb_files[0]).exists():
         docs = parse_container_file(project.pcb_files[0])
+    if docs:
         for d in docs:
             if d.doc_type == "FOOTPRINT" and d.uuid:
                 footprints[d.uuid] = _extract_footprint_dict(d)

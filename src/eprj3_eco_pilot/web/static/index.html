@@ -347,6 +347,10 @@
       min-width: 0;
     }
     .doc-pill {
+      flex: 0 0 auto;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
       padding: 3px 9px;
       font-size: 11.5px;
       border-radius: 5px;
@@ -357,6 +361,20 @@
     }
     .doc-pill:hover { background: var(--bg-canvas); color: var(--text); border-color: transparent; }
     .doc-pill.active { background: var(--ink); color: #ffffff; font-weight: 600; }
+    .doc-pills:has(.doc-select) { flex: 1; overflow: hidden; }
+    .doc-select {
+      min-width: 0;
+      width: min(100%, 360px);
+      height: 28px;
+      padding: 0 6px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--bg-canvas);
+      color: var(--ink);
+      text-overflow: ellipsis;
+    }
     .doc-kind {
       font-family: var(--mono);
       font-size: 10px;
@@ -368,11 +386,22 @@
       align-items: center;
       gap: 8px;
       flex-shrink: 0;
+      max-width: 100%;
     }
     .viewer-status {
+      overflow: hidden;
+      text-overflow: ellipsis;
       font-size: 11.5px;
       color: var(--text-3);
       white-space: nowrap;
+    }
+    @media (max-width: 500px) {
+      .doc-bar { padding-inline: 7px; gap: 4px; }
+      .doc-bar:has(.doc-select) #viewer-status[data-page] { font-size: 0; }
+      .doc-bar:has(.doc-select) #viewer-status[data-page]::after {
+        content: attr(data-page);
+        font-size: 11px;
+      }
     }
     #viewer-iframe {
       flex: 1;
@@ -898,11 +927,11 @@
               <span class="viewer-status">正在初始化官方原理图 / PCB 引擎...</span>
             </div>
             <div class="doc-right">
-              <span class="viewer-status" id="viewer-status">等待工程归档...</span>
+              <span class="viewer-status" id="viewer-status" role="status">等待工程归档...</span>
               <button type="button" class="seg-btn" id="btn-viewer-fit" title="适配当前官方图纸">适应图纸</button>
             </div>
           </div>
-          <iframe id="viewer-iframe" src="/vendor/easyeda-viewer.html?chrome=canvas&amp;lang=zh&amp;theme=light"></iframe>
+          <iframe id="viewer-iframe" title="嘉立创原理图与 PCB 查看器" data-src="/vendor/easyeda-viewer.html?chrome=canvas&amp;lang=zh&amp;theme=light"></iframe>
         </div>
 
         <!-- 2) PCB 布局 HiDPI Canvas 视口 -->
@@ -1231,6 +1260,9 @@ const S = {
   activeDocNodeId: null,
   viewerQueue: Promise.resolve(),
   viewerReqSeq: 0,
+  viewerPending: null,
+  viewerAbort: null,
+  viewerRefs: [],
   projectEpoch: 0,
   loadAbortCtrl: null,
   impactAbortCtrl: null,
@@ -1277,6 +1309,8 @@ function currentDfm() {
 function beginProjectSwitch() {
   document.getElementById("sample-net-notice")?.remove();
   S.projectEpoch += 1;
+  invalidateViewer();
+  S.viewerRefs = [];
   if (S.autoSwitchedForLlm) {
     S.autoSwitchedForLlm = false;
     document.getElementById("sel-engine").value = "deterministic";
@@ -1317,9 +1351,21 @@ function projectQueryParam(projDirOverride = null) {
 }
 
 /* ==================== 官方 easyeda-viewer 联动引擎 ==================== */
+function invalidateViewer() {
+  ++S.viewerReqSeq;
+  S.viewerAbort?.abort();
+  S.viewerAbort = S.viewerPending = null;
+  S.viewerDocs = [];
+  S.activeDocNodeId = null;
+  document.getElementById("viewer-iframe").style.visibility = "hidden";
+  document.getElementById("doc-pills").replaceChildren();
+  delete document.getElementById("viewer-status").dataset.page;
+  document.getElementById("btn-viewer-fit").textContent = "适应图纸";
+  document.getElementById("viewer-status").textContent = "等待工程载入…";
+}
 async function getViewerApi() {
   const frame = document.getElementById("viewer-iframe");
-  if (!frame) return null;
+  if (!frame?.hasAttribute("src")) return null;
   for (let i = 0; i < 60; i++) {
     const api = frame.contentWindow?.easyedaViewer;
     if (api) return api;
@@ -1329,7 +1375,19 @@ async function getViewerApi() {
 }
 
 function loadOfficialViewerProject(projDirOverride = null, revision = "R0", expectedEpoch = S.projectEpoch) {
-  const reqId = ++S.viewerReqSeq;
+  if (expectedEpoch !== S.projectEpoch) return;
+  invalidateViewer();
+  const params = [projDirOverride, revision, expectedEpoch];
+  if (S.viewMode !== "viewer") {
+    // 多次切换工程或版本只保留最后一个请求。未打开图纸时无需生成 ZIP。
+    S.viewerPending = params;
+    return;
+  }
+  const frame = document.getElementById("viewer-iframe");
+  if (!frame.hasAttribute("src")) frame.src = frame.dataset.src;
+  const reqId = S.viewerReqSeq;
+  const controller = new AbortController();
+  S.viewerAbort = controller;
   const q = projectQueryParam(projDirOverride);
   const projLabel = S.overview?.project_name || S.activeCaseId || "eprj3_board";
   const projId = S.activeCaseId || S.customProjectDir || projLabel;
@@ -1344,10 +1402,10 @@ function loadOfficialViewerProject(projDirOverride = null, revision = "R0", expe
       const api = await getViewerApi();
       if (reqId !== S.viewerReqSeq || expectedEpoch !== S.projectEpoch) return;
       if (!api) {
-        st.textContent = "官方查看器未就绪";
-        return;
+        frame.removeAttribute("src");
+        throw new Error("官方查看器未就绪");
       }
-      const resp = await fetch(`/api/project/archive.zip?${q}&_ts=${Date.now()}`);
+      const resp = await fetch(`/api/project/archive.zip?${q}&_ts=${Date.now()}`, {signal:controller.signal});
       if (reqId !== S.viewerReqSeq || expectedEpoch !== S.projectEpoch) return;
       if (!resp.ok) throw new Error(`归档失败 HTTP ${resp.status}`);
       const blob = await resp.blob();
@@ -1361,7 +1419,6 @@ function loadOfficialViewerProject(projDirOverride = null, revision = "R0", expe
       if (reqId !== S.viewerReqSeq || expectedEpoch !== S.projectEpoch) return;
 
       const docs = api.listDocuments() || [];
-      S.viewerDocs = docs;
       // 剔除仿真文档使主切图条保持极简（若板子只有仿真页则全留）
       const mainDocs = docs.filter((d) => !/^(simulide|ngspice)/i.test(d.title) && ["PCB", "SCH_PAGE", "PANEL"].includes(d.docType));
       const shownDocs = mainDocs.length ? mainDocs : docs;
@@ -1377,21 +1434,25 @@ function loadOfficialViewerProject(projDirOverride = null, revision = "R0", expe
         S.activeDocNodeId = targetDoc.nodeId;
         api.fit();
       }
-      renderDocPills(shownDocs);
+      S.viewerDocs = docs;
+      renderDocPills(shownDocs, targetDoc?.docType === "PCB" ? targetDoc.nodeId : null);
       st.textContent = `${docs.length} 张图纸就绪`;
-      if (S.selectedDes) {
-        api.selectByDesignators([S.selectedDes]);
-      }
+      frame.style.visibility = "visible";
+      await highlightInOfficialViewer(S.viewerRefs);
     } catch (err) {
       if (reqId !== S.viewerReqSeq || expectedEpoch !== S.projectEpoch) return;
+      S.viewerPending = params;
+      document.getElementById("btn-viewer-fit").textContent = "重试图纸";
       st.textContent = `查看器加载受限 (${err.message})`;
-      pillsHost.innerHTML = `<span class="viewer-status">请切换「PCB 布局」查看本板（${esc(err.message)}）</span>`;
+      pillsHost.innerHTML = `<span class="viewer-status">可重试，或切换至「PCB 布局」</span>`;
+    } finally {
+      if (S.viewerAbort === controller) S.viewerAbort = null;
     }
   });
   return S.viewerQueue;
 }
 
-function renderDocPills(docs) {
+function renderDocPills(docs, primaryId) {
   const host = document.getElementById("doc-pills");
   if (!docs || !docs.length) {
     host.innerHTML = `<span class="viewer-status">未解析到可切换图纸</span>`;
@@ -1404,7 +1465,7 @@ function renderDocPills(docs) {
     titleCounts[key] = (titleCounts[key] || 0) + 1;
   });
   const titleSeen = {};
-  host.innerHTML = docs.map((d) => {
+  const items = docs.map((d) => {
     const key = `${d.docType}::${d.title}`;
     let displayTitle = d.title;
     if (titleCounts[key] > 1) {
@@ -1412,32 +1473,87 @@ function renderDocPills(docs) {
       const parentTag = d.parentTitle || d.boardTitle || d.schematicTitle || "";
       displayTitle = parentTag ? `${parentTag} / ${d.title}` : `${d.title} (#${titleSeen[key]})`;
     }
-    return `
-    <button type="button" class="doc-pill ${d.nodeId === S.activeDocNodeId ? "active" : ""}" data-node="${esc(d.nodeId)}" title="${esc(displayTitle)}">
-      <span class="doc-kind">${esc(tagOf(d.docType))}</span>${esc(displayTitle)}
-    </button>`;
-  }).join("");
-  host.querySelectorAll(".doc-pill").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const nid = btn.dataset.node;
+    return {id: d.nodeId, kind: tagOf(d.docType), title: displayTitle};
+  });
+  // 多页工程的主 PCB 常位于最后一页。用原生选择框保持当前页可见并支持键盘切换。
+  const many = items.length > 4 || items.some((d) => d.title.length > 16);
+  if (many) {
+    host.innerHTML = `<select id="doc-select" class="doc-select" aria-label="切换图纸"></select>`
+      + (primaryId ? `<button type="button" class="seg-btn" id="doc-primary" title="返回主 PCB">主 PCB</button>` : "");
+    const select = host.querySelector("select");
+    for (const item of items) {
+      const label = item.kind === item.title ? item.kind :
+        item.kind === "SCH" ? `${item.title} · SCH` : `${item.kind} · ${item.title}`;
+      select.add(new Option(label, item.id));
+    }
+    select.addEventListener("change", () => openPage(select.value));
+    host.querySelector("#doc-primary")?.addEventListener("click", () => openPage(primaryId));
+  } else {
+    host.innerHTML = items.map((item) => `
+      <button type="button" class="doc-pill" data-node="${esc(item.id)}" title="${esc(item.title)}">
+        <span class="doc-kind">${esc(item.kind)}</span>${esc(item.title)}
+      </button>`).join("");
+    host.querySelectorAll(".doc-pill").forEach((btn) => {
+      btn.addEventListener("click", () => openPage(btn.dataset.node));
+    });
+  }
+  const status = document.getElementById("viewer-status");
+  function markActive() {
+    const select = host.querySelector("select");
+    if (select) {
+      select.value = S.activeDocNodeId;
+      select.title = select.selectedOptions[0]?.textContent || "";
+      status.dataset.page = `${select.selectedIndex + 1}/${items.length}`;
+      const primary = host.querySelector("#doc-primary");
+      if (primary) primary.hidden = S.activeDocNodeId === primaryId;
+    }
+    host.querySelectorAll(".doc-pill").forEach((btn) => {
+      const active = btn.dataset.node === S.activeDocNodeId;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+      if (active && host.scrollWidth > host.clientWidth) btn.scrollIntoView({block:"nearest", inline:"nearest"});
+    });
+  }
+  markActive();
+  const reqId = S.viewerReqSeq;
+  let latest = 0;
+  function openPage(nid) {
+    if (!nid || reqId !== S.viewerReqSeq) return;
+    const seq = ++latest;
+    const current = () => reqId === S.viewerReqSeq && seq === latest;
+    delete status.dataset.page;
+    status.textContent = "切换图纸中…";
+    S.viewerQueue = S.viewerQueue.then(async () => {
+      if (!current()) return;
       const api = await getViewerApi();
-      if (!api || !nid) return;
+      if (!current()) return;
+      if (!api) throw new Error("官方查看器未就绪");
       await api.open(nid);
+      if (!current()) return;
       S.activeDocNodeId = nid;
       api.fit();
-      renderDocPills(docs);
-      if (S.selectedDes) api.selectByDesignators([S.selectedDes]);
+      markActive();
+      status.textContent = `${S.viewerDocs.length} 张图纸就绪`;
+      await highlightInOfficialViewer(S.viewerRefs);
+    }).catch((err) => {
+      if (!current()) return;
+      markActive();
+      delete status.dataset.page;
+      status.textContent = `图纸打开失败 (${err.message})`;
     });
-  });
+  }
 }
 
 async function highlightInOfficialViewer(designators) {
   const list = (Array.isArray(designators) ? designators : [designators]).filter(Boolean);
-  if (!list.length) return;
+  S.viewerRefs = list;
+  if (!S.viewerDocs.length) return;
+  const reqId = S.viewerReqSeq;
   try {
     const api = await getViewerApi();
-    if (!api) return;
-    api.selectByDesignators(list);
+    if (!api || reqId !== S.viewerReqSeq || list !== S.viewerRefs) return;
+    if (list.length) await api.selectByDesignators(list);
+    else await api.clearSelection();
   } catch { /* ignore */ }
 }
 
@@ -2181,7 +2297,9 @@ function switchView(mode) {
   } else if (mode === "topo") {
     renderTopoView();
   } else if (mode === "viewer") {
-    requestAnimationFrame(async () => { const api = await getViewerApi(); if (api) api.fit(); });
+    if (S.viewerPending) loadOfficialViewerProject(...S.viewerPending);
+    else if (S.viewerDocs.length)
+      requestAnimationFrame(async () => { const api = await getViewerApi(); if (api) api.fit(); });
   }
   updateCadStatus();
 }
@@ -2422,6 +2540,7 @@ function focusOnNets(netList) {
   if (!clean.length) return;
   S.selectedNets = clean;
   S.selectedDes = null;
+  highlightInOfficialViewer([]);
   showComponentCard(null);
   if (S.viewMode === "3d") refresh3D();
   else if (S.viewMode !== "pcb") switchView("pcb");
@@ -3054,6 +3173,7 @@ window.addEventListener("mouseup", (e) => {
     const hit = hitTestComponent(wx, wy);
     S.selectedNets = [];
     S.selectedDes = hit ? hit.des : null;
+    highlightInOfficialViewer(S.selectedDes);
     showComponentCard(S.selectedDes);
     drawPcb();
   }
@@ -3080,6 +3200,7 @@ document.getElementById("btn-flip-side").addEventListener("click", () => {
 });
 
 document.getElementById("btn-viewer-fit").addEventListener("click", async () => {
+  if (S.viewerPending) return loadOfficialViewerProject(...S.viewerPending);
   const api = await getViewerApi();
   if (api) api.fit();
 });
@@ -3261,6 +3382,7 @@ document.getElementById("inp-instruction").addEventListener("input", (e) => {
 
 document.getElementById("cc-close").addEventListener("click", () => {
   S.selectedDes = null;
+  highlightInOfficialViewer([]);
   S.selectedNets = [];
   showComponentCard(null);
   refresh3D();

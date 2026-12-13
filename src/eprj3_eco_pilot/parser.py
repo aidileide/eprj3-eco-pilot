@@ -438,7 +438,7 @@ def _select_primary_board_files(
                             pcb_board_uuid = str(p_entry["board"])
                             break
                 try:
-                    p_comps, *_ = _extract_pcb_data(best_pf)
+                    p_comps, *_ = _extract_pcb_data(parse_container_file(best_pf))
                     best_pcb_des = {c.designator for c in p_comps if c.designator}
                 except Exception:
                     best_pcb_des = set()
@@ -487,7 +487,7 @@ def _select_primary_board_files(
 
 
 def _extract_pcb_data(
-    epcb_path: Path,
+    docs: list[Eprj3Document],
 ) -> tuple[
     list[PcbComponent],
     set[str],
@@ -497,7 +497,6 @@ def _extract_pcb_data(
     list[PcbVia],
 ]:
     """从单个 `.epcb2` 文件提取封装位姿、板框、网络、焊盘网络与铜皮走线/过孔。"""
-    docs = parse_container_file(epcb_path)
     main_doc = _find_main_document(docs, "PCB")
     if main_doc is None:
         return [], set(), [], [], [], []
@@ -638,6 +637,12 @@ def _extract_pcb_data(
 
 def load_project(project_dir: Path) -> ProjectModel:
     """加载指定 `.eprj3` 工程目录，返回完整的结构化 `ProjectModel`。"""
+    project, _ = load_project_with_pcb_documents(project_dir)
+    return project
+
+
+def load_project_with_pcb_documents(project_dir: Path) -> tuple[ProjectModel, list[Eprj3Document]]:
+    """同时返回本次解析的主 PCB 文档，供渲染直接复用。原始文档不存入工程模型。"""
     root = project_dir.resolve()
     if not root.is_dir():
         raise FileNotFoundError(f"工程目录不存在: {root}")
@@ -665,8 +670,12 @@ def load_project(project_dir: Path) -> ProjectModel:
     all_outlines: list[BoardOutline] = []
     all_tracks: list[PcbTrack] = []
     all_vias: list[PcbVia] = []
+    primary_docs: list[Eprj3Document] = []
     for pf in pcb_files:
-        p_comps, p_nets, p_pads, p_outlines, p_tracks, p_vias = _extract_pcb_data(pf)
+        docs = parse_container_file(pf)
+        if pf == pcb_files[0]:
+            primary_docs = docs
+        p_comps, p_nets, p_pads, p_outlines, p_tracks, p_vias = _extract_pcb_data(docs)
         all_pcb_components.extend(p_comps)
         all_nets.update(p_nets)
         all_pad_nets.extend(p_pads)
@@ -689,7 +698,7 @@ def load_project(project_dir: Path) -> ProjectModel:
         board_outlines=all_outlines,
         pcb_tracks=all_tracks,
         pcb_vias=all_vias,
-    )
+    ), primary_docs
 
 
 def _set_or_insert_comp_attr(

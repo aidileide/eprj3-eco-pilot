@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
@@ -43,7 +43,7 @@ from eprj3_eco_pilot.graph import (
 from eprj3_eco_pilot.llm_client import BUILTIN_PROVIDERS, UnifiedLLMClient
 from eprj3_eco_pilot.mcp_server import build_mcp_config_dict
 from eprj3_eco_pilot.models import ProjectModel
-from eprj3_eco_pilot.parser import load_project
+from eprj3_eco_pilot.parser import load_project, load_project_with_pcb_documents
 from eprj3_eco_pilot.pcb_dfm import extract_board_bounds, run_pcb_dfm_audit
 from eprj3_eco_pilot.divider import divider, parse_goal
 from eprj3_eco_pilot.discovery import discover_dividers
@@ -51,6 +51,7 @@ from eprj3_eco_pilot.divider_dc import ADCRequest, DCRequest, plan_dc
 from eprj3_eco_pilot.signoff import run_hardware_signoff
 from eprj3_eco_pilot.review import replay_case5
 from eprj3_eco_pilot.web.pcb_geometry import extract_pcb_render_data
+from eprj3_eco_pilot.web.studio_http import StudioGZipMiddleware, studio_asset_response
 
 STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
 VENDOR_VIEWER_HTML = Path(__file__).resolve().parent / "static" / "vendor" / "easyeda-viewer.html"
@@ -241,6 +242,7 @@ def create_app(
 ) -> FastAPI:
     """构建配置完整的 EPRJ3-ECO-Pilot v2.7 Web Studio 应用。"""
     app = FastAPI(title="EPRJ3-ECO-Pilot Studio v2.7", version="2.7.0")
+    app.add_middleware(StudioGZipMiddleware, minimum_size=2048, compresslevel=3)
     ex_dir = (examples_dir or (REPO_ROOT / "examples")).resolve()
     studio_work = (work_root or (REPO_ROOT / "runs" / "studio")).resolve()
     bench_path = (benchmark_json_path or (REPO_ROOT / "eval" / "benchmark_results.json")).resolve()
@@ -303,7 +305,7 @@ def create_app(
         entries.sort()
         return tuple(entries)
 
-    def _load_cached(proj_dir: Path) -> ProjectModel:
+    def _load_cached(proj_dir: Path, *, with_render: bool = False) -> ProjectModel:
         key = str(proj_dir.resolve())
         sig = _dir_signature(proj_dir)
         with cache_lock:
@@ -311,12 +313,19 @@ def create_app(
             if cached is not None and cached[0] == sig:
                 return cached[1]
         try:
-            loaded = load_project(proj_dir)
+            if with_render:
+                loaded, docs = load_project_with_pcb_documents(proj_dir)
+                rd = extract_pcb_render_data(loaded, docs=docs)
+            else:
+                loaded = load_project(proj_dir)
         except (json.JSONDecodeError, ValueError, UnicodeDecodeError, OSError, KeyError) as exc:
             raise HTTPException(status_code=400, detail=f"工程文件解析失败或已损坏: {exc}") from exc
         with cache_lock:
             project_cache.set(key, (sig, loaded))
-            render_cache.pop(key, None)
+            if with_render:
+                render_cache.set(key, (loaded, rd))
+            else:
+                render_cache.pop(key, None)
         return loaded
 
     def _get_render_data_cached(proj_dir: Path, proj: ProjectModel) -> dict[str, Any]:
@@ -346,20 +355,19 @@ def create_app(
             work_to_base_dir.set(work_key, base_key)
 
     @app.get("/", response_class=HTMLResponse)
-    def index() -> HTMLResponse:
+    def index(request: Request) -> Response:
         if not STATIC_INDEX.exists():
             raise HTTPException(status_code=500, detail="前端静态页面 static/index.html 缺失")
-        return HTMLResponse(content=STATIC_INDEX.read_text(encoding="utf-8"))
+        return studio_asset_response(request, STATIC_INDEX, "text/html")
 
     @app.get("/studio/{asset}")
-    def studio_asset(asset: str) -> Response:
+    def studio_asset(asset: str, request: Request) -> Response:
         types = {"review.js": "text/javascript", "studio.css": "text/css",
                  "board3d.js": "text/javascript", "three.module.min.js": "text/javascript",
                  "three-LICENSE.txt": "text/plain"}
         if asset not in types:
             raise HTTPException(status_code=404)
-        return Response(STATIC_INDEX.with_name(asset).read_bytes(), media_type=types[asset],
-                        headers={"Cache-Control": "no-cache"})
+        return studio_asset_response(request, STATIC_INDEX.with_name(asset), types[asset])
 
     @app.get("/api/review/case5")
     def review_case5() -> dict[str, Any]:
@@ -384,10 +392,10 @@ def create_app(
         return setup_quote(bom.unique_extended_parts, len(so.cost_optimizations), unit_fen, free)
 
     @app.get("/vendor/easyeda-viewer.html", response_class=HTMLResponse)
-    def vendor_easyeda_viewer() -> HTMLResponse:
+    def vendor_easyeda_viewer(request: Request) -> Response:
         if not VENDOR_VIEWER_HTML.exists():
             raise HTTPException(status_code=404, detail="官方 easyeda-viewer.html 离线引擎未就绪")
-        return HTMLResponse(content=VENDOR_VIEWER_HTML.read_text(encoding="utf-8"))
+        return studio_asset_response(request, VENDOR_VIEWER_HTML, "text/html")
 
     @app.get("/api/health")
     def api_health() -> dict[str, Any]:
@@ -425,7 +433,7 @@ def create_app(
         for c in cases:
             stats: dict[str, Any] = {}
             try:
-                proj = _load_cached(c.project_dir)
+                proj = _load_cached(c.project_dir, with_render=True)
                 bom = audit_bom_and_supply_chain(proj)
                 so = run_hardware_signoff(proj)
                 rd = _get_render_data_cached(c.project_dir, proj)
@@ -457,7 +465,7 @@ def create_app(
     @app.post("/api/project/inspect-local")
     def api_inspect_local(payload: LocalInspectPayload) -> dict[str, Any]:
         proj_path = _resolve_project_dir(None, payload.project_dir)
-        proj = _load_cached(proj_path)
+        proj = _load_cached(proj_path, with_render=True)
         bom = audit_bom_and_supply_chain(proj)
         so = run_hardware_signoff(proj)
         crit_targets = sorted({d for f in so.findings if f.severity == "CRITICAL" for d in f.designators})
@@ -630,7 +638,7 @@ def create_app(
         project_dir: str | None = Query(default=None),
     ) -> dict[str, Any]:
         proj_path = _resolve_project_dir(case_id, project_dir)
-        proj = _load_cached(proj_path)
+        proj = _load_cached(proj_path, with_render=True)
         bom = audit_bom_and_supply_chain(proj)
 
         sch_by_des: dict[str, Any] = {}

@@ -336,6 +336,7 @@ def test_p2_concurrent_same_tick_sse_and_cache_signature_invalidation(
     def _call_sse() -> tuple[int, str | None, str | None]:
         resp = client.post(
             "/api/eco/stream",
+            headers={"Accept-Encoding": "gzip"},
             json={
                 "case_id": "case1-ra6e2-mcu-devboard",
                 "instruction": "只读审计当前工程",
@@ -343,6 +344,7 @@ def test_p2_concurrent_same_tick_sse_and_cache_signature_invalidation(
                 "provider": "deterministic",
             },
         )
+        assert "content-encoding" not in resp.headers
         cur_ev = ""
         wd, err = None, None
         for ln in resp.text.splitlines():
