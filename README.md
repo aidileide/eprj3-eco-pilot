@@ -10,6 +10,8 @@
 
 **真实主板引脚复核** · [准备公开样例](docs/STUDIO_REVIEW.md#公开主板的引脚复核) 后，打开 [H610](http://127.0.0.1:8766/?sample=h610&net=FAN1_TACH#3d) 或 [X86](http://127.0.0.1:8766/?sample=x86&net=FAN1_TACH#3d)。在右侧「分压试算」中查看直接连接和经电阻相邻的网络，点位号回到板上。
 
+**桌面网表复核** · [四层胸牌实测](docs/STUDIO_REVIEW.md#嘉立创原理图网表和-pcb-逐脚复核)展示怎样用原理图 Protel2 网表核对 PCB 联网引脚，单列缺脚、错接与客户端 DRC 结论。
+
 **ADC 时钟档位** · Agent 可调用 plan_adc_clock 同时核对离散采样周期、时钟偏差和最低速率，区分需要改阻、可保留原板和无解的情况。[复算示例](docs/STUDIO_REVIEW.md#adc-时钟档位与最低采样速率)。
 
 **陌生工程与 ADC 复核** · 在 [已同步副本](http://127.0.0.1:8766/?sample=loadtap-verified&check=adc#3d) 对比 500、504 和 600 ns 的采集残差。也可[只读扫描自己的工程](docs/STUDIO_REVIEW.md#从网络开始)，查看分压候选、未建模支路和缺失证据。

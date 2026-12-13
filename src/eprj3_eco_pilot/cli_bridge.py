@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from pydantic import BaseModel, Field
 
@@ -83,15 +84,20 @@ async function openReady(uuid) {
     throw new Error('EDA 文档未就绪，请稍后重试');
 }
 """
-_SCH_SYNC = r"""
+_SCH_SAVE = r"""
 if (await eda.sch_Document.save() !== true) throw new Error('原理图保存失败');
+"""
+_SCH_SYNC = r"""
 if (typeof eda.sch_Document.waitForAllDocsConsistent !== 'function')
   throw new Error('请使用支持原理图同步检查的嘉立创 EDA 专业版（4.1.118+）');
 const sync = await eda.sch_Document.waitForAllDocsConsistent({timeoutMs: 60000});
 if (sync?.ok !== true)
   throw new Error(sync?.timeout ? '原理图同步超时' : '原理图同步不可用，请确认原理图页面已激活');
 const project = await eda.dmt_Project.getCurrentProjectInfo();
-if (project?.uuid !== projectId || typeof eda.sch_SourceDocument?.waitForPersistReady !== 'function')
+if (project?.uuid !== projectId) throw new Error('同步期间工程已切换');
+"""
+_SCH_PERSIST = r"""
+if (typeof eda.sch_SourceDocument?.waitForPersistReady !== 'function')
   throw new Error('无法确认原理图文件已写入磁盘');
 const persisted = await eda.sch_SourceDocument.waitForPersistReady({projectId:project.uuid, timeoutMs:30000});
 if (persisted?.ok !== true)
@@ -345,10 +351,13 @@ return out;
         import_to_pcb: bool = True,
         rebuild_pours: bool = True,
         keep_open: bool = True,
+        read_only: bool = False,
     ) -> dict[str, Any]:
-        """在活跃会话中串行执行原理图 SCH_Drc、Protel2 网表、PCB 导入更新、重建铺铜与 PCB_Drc。"""
+        """只读审查等待同步但不保存。改版时另行等待落盘，按需导入 PCB 和重建铺铜。"""
         try:
-            result = self._verify_documents(session_id, import_to_pcb, rebuild_pours)
+            if read_only and (import_to_pcb or rebuild_pours):
+                raise ValueError("只读检查不能同时导入或重铺铜")
+            result = self._verify_documents(session_id, import_to_pcb, rebuild_pours, read_only)
         finally:
             if not keep_open:
                 self.session_close(session_id, destroy=True)
@@ -359,7 +368,9 @@ return out;
                 pass
         return result
 
-    def _verify_documents(self, session_id: str, import_to_pcb: bool, rebuild_pours: bool) -> dict[str, Any]:
+    def _verify_documents(self, session_id: str, import_to_pcb: bool, rebuild_pours: bool,
+                          read_only: bool) -> dict[str, Any]:
+        sync = _SCH_SYNC if read_only else _SCH_SAVE + _SCH_SYNC + _SCH_PERSIST
         sch_res = self.invoke(
             session_id,
             _OPEN_READY + r"""
@@ -378,7 +389,7 @@ if (typeof eda.dmt_Project.waitForReady !== 'function' ||
 const pages = await eda.dmt_Schematic.getAllSchematicPagesInfo();
 if (!pages || !pages.length) throw new Error('No schematic page found');
 await openReady(pages[0].uuid);
-""" + _SCH_SYNC + r"""
+""" + sync + r"""
 const verbose = await eda.sch_Drc.check(true, false, true);
 const passed = await eda.sch_Drc.check(true, false, false);
 if (!Array.isArray(verbose) || typeof passed !== 'boolean') throw new Error('原理图 DRC 返回值无效');
@@ -391,11 +402,19 @@ return {
   schDrcCount: verbose.length,
   schDrcViolations: verbose || [],
   netlistLen: netText.length,
-  netlistText: netText,
+  // 长 JSON 跨 CLI 缓冲区时，中文可能被拆成替换字符。网表使用 ASCII 传输。
+  netlistEncoded: encodeURIComponent(netText),
 };
 """,
             timeout_ms=210000,
         )
+
+        if "netlistEncoded" in sch_res:
+            text = unquote(sch_res.pop("netlistEncoded"), errors="strict")
+            # JS 的 length 以 UTF-16 码元为单位。
+            if len(text.encode("utf-16-le")) // 2 != sch_res["netlistLen"]:
+                raise LcedaCliError("网表传输长度不符，已停止 PCB 操作")
+            sch_res["netlistText"] = text
 
         pcb_res = self.invoke(
             session_id,
@@ -419,7 +438,7 @@ if (rebuildPours && existingPours.length > 0) {
   const poured = await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
   pouredRegions = Array.isArray(poured) ? poured.length : 0;
 }
-""" + _PCB_SAVE + r"""
+""" + ("" if read_only else _PCB_SAVE) + r"""
 try { await eda.dmt_EditorControl.zoomToBoardOutline(); } catch (e) {
   try { await eda.dmt_EditorControl.zoomToAllPrimitives(); } catch (e2) {}
 }

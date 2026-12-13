@@ -262,6 +262,7 @@ class ExecutionBridgeAgent:
                     import_to_pcb=should_import_pcb,
                     rebuild_pours=should_repour,
                     keep_open=request.keep_window_open,
+                    read_only=not plan.actions,
                 )
                 sch_info = cli_res.get("sch") or {}
                 pcb_info = cli_res.get("pcb") or {}
@@ -270,6 +271,7 @@ class ExecutionBridgeAgent:
                 net_text = sch_info.get("netlistText")
                 if not isinstance(net_text, str) or not net_text.strip():
                     raise LcedaCliError("未读到原理图网表")
+                verify._netlist_text = net_text
                 verify.sch_netlist_parts = sum(1 for ln in net_text.splitlines() if ln.strip() == "DESIGNATOR")
                 if not verify.sch_netlist_parts and any(c.designator and not c.is_power_or_port for c in before_project.sch_components):
                     raise LcedaCliError("原理图有器件但导出网表没有位号")

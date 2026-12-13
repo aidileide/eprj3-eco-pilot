@@ -12,6 +12,30 @@ from eprj3_eco_pilot.cli_bridge import LcedaCliBridge
 BOARD = Path(__file__).resolve().parents[1] / "eval" / "LoadTap-checked"
 
 
+NETLIST = "PROTEL NETLIST 2.0\n" + "".join(
+    f"[\nDESIGNATOR\n{ref}\n*\n]\n" for ref in ["J11", "J23", "R26", "R45", "R81"]
+) + """(
+VIN_5V
+J11-1 CTRL-CTRL Passive
+R81-1 RES-1 Input
+)
+(
+GND
+J11-2 CTRL-GND Passive
+R26-1 RES-1 Input
+J23-2 CTRL-GND Passive
+R45-1 RES-1 Input
+)
+(
+MON_OUT
+R81-2 RES-2 Input
+R26-2 RES-2 Input
+J23-1 CTRL-CTRL Passive
+R45-2 RES-2 Input
+)
+"""
+
+
 class Editor:
     def __init__(self, fault):
         self.fault = fault
@@ -31,13 +55,17 @@ class Editor:
         return {} if self.fault == "no_session" else {"sessionId": "active"}
 
     def run_sch_and_pcb_verification(self, sid, **kw):
-        sch = dict(schDrcPassed=True, schDrcCount=0, netlistText="DESIGNATOR\nR81\n")
+        sch = dict(schDrcPassed=True, schDrcCount=0, netlistText=NETLIST)
         pcb = dict(hasPcb=True, imported=True, pcbDrcPassed=True, pcbDrcCount=0)
         if self.fault != "stale":
             saved = next((BOARD.parent / "LoadTap-verified").rglob("*.epcb2"))
             shutil.copyfile(saved, next(self.path.rglob("*.epcb2")))
         if self.fault == "empty":
             sch["netlistText"] = ""
+        elif self.fault == "swapped":
+            sch["netlistText"] = NETLIST.replace("R81-1 RES", "R81-2 RES").replace("R81-2 RES-2", "R81-1 RES-2")
+        elif self.fault == "truncated":
+            sch["netlistText"] = NETLIST.rstrip()[:-1]
         elif self.fault == "missing":
             pcb = dict(hasPcb=False)
         elif self.fault == "import":
@@ -53,7 +81,7 @@ class Editor:
 
 @pytest.mark.parametrize("fault", [
     None, "offline", "no_session", "missing", "empty", "import", "count", "string", "uncounted", "no_cli",
-    "stale", "wrong_path",
+    "stale", "wrong_path", "swapped", "truncated",
 ])
 def test_requested_desktop_check_can_never_silently_pass(tmp_path, fault):
     runner = EcoMultiAgentOrchestrator(bridge=Editor(fault))
@@ -65,6 +93,15 @@ def test_requested_desktop_check_can_never_silently_pass(tmp_path, fault):
     ))
     assert result.plan.actions
     assert result.success is (fault is None)
+    if fault in (None, "swapped", "truncated"):
+        pins = next(a for a in result.electrical_audits if "Protel2" in a.check)
+        assert pins.passed is (fault is None)
+        assert "PROTEL NETLIST" not in result.model_dump_json()
+        if fault == "swapped":
+            assert result.client_verify.sch_netlist_parts == 5
+            assert result.client_verify.netlist_check["mismatches"] == 2
+            assert "R81-1" in pins.detail and "R81-2" in pins.detail
+            assert result.client_verify.pcb_drc_passed and result.client_verify.sch_drc_passed
     if fault in (None, "stale"):
         readback = next(a for a in result.electrical_audits if "落盘复核" in a.check)
         assert readback.passed is (fault is None)
@@ -166,3 +203,76 @@ def test_session_lifetime_on_invoke_failure(keep):
     with pytest.raises(TimeoutError, match="sync"):
         bridge.run_sch_and_pcb_verification("test", keep_open=keep)
     assert closed == ([] if keep else ["test"])
+
+
+def test_read_only_synchronizes_without_saving_or_importing():
+    bridge = object.__new__(LcedaCliBridge)
+    calls = []
+    bridge.invoke = lambda sid, code, **kw: calls.append((code, kw)) or {"projectId": "x"}
+    bridge.activate = lambda: None
+    bridge.run_sch_and_pcb_verification("test", import_to_pcb=False, rebuild_pours=False, read_only=True)
+    (sch, _), (pcb, options) = calls
+    assert "waitForAllDocsConsistent" in sch and "getNetlistFile" in sch
+    assert ".save()" not in sch + pcb and "waitForPersistReady" not in sch
+    assert options["args"] == {"projectId": "x", "importToPcb": False, "rebuildPours": False}
+    with pytest.raises(ValueError, match="只读"):
+        bridge.run_sch_and_pcb_verification("test", read_only=True)
+
+
+def test_protel_physical_pad_duplicates_and_net_conflict():
+    from eprj3_eco_pilot.netlist import compare_protel_pins
+    from eprj3_eco_pilot.parser import load_project
+
+    board = load_project(BOARD)
+    pad = next(p for p in board.pad_nets if p.designator == "J11" and p.pad_num == "2")
+    board.pad_nets.append(pad.model_copy(update={"pad_elem_id": "copy"}))
+    report = compare_protel_pins(board, "\ufeff" + NETLIST.replace("\n", "\r\n"))
+    assert report["pins_match"] and report["pcb_pads"] == 11 and report["matched"] == 10
+    board.pad_nets[-1].net_name = "MON_OUT"
+    report = compare_protel_pins(board, NETLIST)
+    assert not report["pins_match"] and report["mismatches"] == 1
+    assert report["examples"] == [{"pin": "J11-2", "schematic": "GND", "pcb": ["GND", "MON_OUT"]}]
+    board.pad_nets[-1].component_id = "other"
+    with pytest.raises(ValueError, match="不唯一"):
+        compare_protel_pins(board, NETLIST)
+
+
+@pytest.mark.parametrize("text", [
+    NETLIST.replace("MON_OUT", "信号\ufffd"), NETLIST.replace("J23-1", "J23-\ufffd"),
+    "DESIGNATOR\nR81\n", NETLIST.split("(")[0], NETLIST.rstrip()[:-1],
+    NETLIST.replace("J11-2", "J11-1"), NETLIST.replace("J11-1", "J404-2"),
+    NETLIST.replace("VIN_5V", "GND"), NETLIST.replace("R81-2 RES-2 Input", "("),
+])
+def test_invalid_protel_is_not_an_empty_pass(text):
+    from eprj3_eco_pilot.netlist import compare_protel_pins
+    from eprj3_eco_pilot.parser import load_project
+
+    with pytest.raises(ValueError):
+        compare_protel_pins(load_project(BOARD), text)
+
+
+def test_cli_handles_long_utf8_netlist_and_fails_before_import_on_truncation():
+    from urllib.parse import quote
+    from eprj3_eco_pilot.cli_bridge import LcedaCliError
+
+    bridge = object.__new__(LcedaCliBridge)
+    bridge.activate = lambda: None
+    data = ("温度传感器 + 3.3V ±1% 🟢\r\n" * 5000) + NETLIST
+    units = len(data.encode("utf-16-le")) // 2
+    calls = []
+
+    def invoke(sid, code, **kw):
+        calls.append(code)
+        if "getNetlistFile" in code:
+            assert "encodeURIComponent(netText)" in code
+            return dict(projectId="test", netlistEncoded=quote(data, safe=""), netlistLen=units)
+        return {"hasPcb": True}
+
+    bridge.invoke = invoke
+    result = bridge.run_sch_and_pcb_verification("test")
+    assert result["sch"]["netlistText"] == data and "netlistEncoded" not in result["sch"]
+    calls.clear()
+    units += 1
+    with pytest.raises(LcedaCliError, match="长度不符"):
+        bridge.run_sch_and_pcb_verification("test")
+    assert len(calls) == 1

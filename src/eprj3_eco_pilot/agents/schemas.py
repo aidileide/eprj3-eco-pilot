@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from eprj3_eco_pilot.llm_client import ProviderRunRecord
 from eprj3_eco_pilot.models import (
@@ -121,6 +121,8 @@ class ClientVerifyResult(BaseModel):
     sch_drc_passed: bool | None = None
     sch_drc_count: int | None = None
     sch_netlist_parts: int | None = None
+    netlist_check: dict[str, Any] | None = None
+    _netlist_text: str = PrivateAttr(default="")
     pcb_imported: bool | None = None
     pcb_drc_passed: bool | None = None
     pcb_drc_count: int | None = None

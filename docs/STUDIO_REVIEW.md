@@ -157,6 +157,34 @@ SIGNOFF-08 先查看频率或晶体标注，同时兼容常见的 Y 加数字位
 uv run --with playwright python scripts/verify_studio_viewer.py --port 8766
 ~~~
 
+## 嘉立创原理图网表和 PCB 逐脚复核
+
+启用桌面联动后，Agent 会在原理图同步完成后调用[嘉立创网表导出接口](https://prodocs.lceda.cn/cn/api/reference/pro-api.sch_manufacturedata.getnetlistfile.html)，按 Protel2 的位号、脚号和网络名称，与工作副本 PCB 文件中的 PAD_NET 记录比对。没有改版动作时，验证桥不主动保存文档、导入或重铺铜。改版路径仍等待落盘，再审计改版结果。判定分开保留。
+
+- client_verify.netlist_check 中的 pins_match 只回答联网引脚是否一致。同一器件、同一脚号在同一网络上的多个焊盘合并计数，多网冲突、缺脚和错接均计入 mismatches。examples 最多列出 12 处差异。报告不保存整份网表。
+- pcb_only_refs 和 schematic_only_refs 单列位号差异。未联网的焊盘不参与逐脚比对。引脚一致不能证明实物已经连通，也不能说明封装、物料和未接脚正确。
+- 客户端原理图与 PCB 的 DRC 独立审核。多板工程、空网表、截断、位号或脚号不明确时，逐脚检查不予通过。实时改版审计未通过会触发工作副本回滚。未开启桌面联动时没有实时网表结论。
+
+### 复验四层 LED 胸牌
+
+取[嘉立创公开的四层胸牌工程](https://github.com/easyeda/using-easyeda-cli-to-design-pcb-with-ai/tree/84560a02a06ae3804fc7fb548f816f890463e947/board/rev3-4layer)，将 rev3-4layer 文件夹放在 runs 下。用嘉立创客户端从该工程的原理图导出 Protel2 网表，保存为 runs/badge.net。以下脚本只读取现成网表和本地工程，不启动客户端。
+
+~~~powershell
+uv run python scripts/verify_protel_pins.py runs/rev3-4layer runs/badge.net
+~~~
+
+退出码 0 表示联网引脚匹配，1 表示存在差异，2 表示输入或格式不支持。脚本不运行 DRC。
+
+| 验证内容 | 本地副本结果 |
+|---|---|
+| 原理图网表 | 294 个位号，74 条网络，693 个联网引脚 |
+| PCB | 295 个器件，695 条联网焊盘记录。J1 的 13、14 脚各有两个同网焊盘，合并后 693 个引脚全部匹配 |
+| 仅 PCB 位号 | U6 无联网焊盘，需另行确认用途 |
+| 原理图 DRC | 两组警告，分别为 ATTRMATCHCODE 和 CHECKFLOATPIN |
+| PCB DRC | 一组 Netlist Error，客户端提示用 Import Changes 查看差异。此次未执行导入，也没有认定 U6 就是差异原因 |
+
+对照实验仅在网表副本中互换 J1-A5 和 J1-B5，位号和引脚数量不变。脚本报出两处差异，分别涉及 CC1 和 CC2。此项为注入测试，原工程没有这两个错接。桌面客户端的 DRC 结果与逐脚比对范围不同，不能据此宣称这块板已通过投产验收。
+
 ## 封装位置与位号差异
 
 进入 [X86 主板](http://127.0.0.1:8766/?sample=x86&net=FAN1_TACH#3d)，在左上角搜索 PCIEX1_1，按回车定位。再点「物料」中的「查看差异」。窄屏先点「检查与改版」。本地样例的准备方法见[公开主板的引脚复核](#公开主板的引脚复核)。

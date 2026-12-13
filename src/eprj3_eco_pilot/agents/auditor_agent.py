@@ -23,6 +23,7 @@ from eprj3_eco_pilot.diff import compute_eco_diff, render_eco_diff_markdown
 from eprj3_eco_pilot.graph import _normalize_jlcpcb_class, audit_bom_and_supply_chain
 from eprj3_eco_pilot.models import BomAuditReport, ConstraintLock, ImpactAnalysis, ProjectModel
 from eprj3_eco_pilot.parser import load_project
+from eprj3_eco_pilot.netlist import compare_protel_pins
 from eprj3_eco_pilot.pcb_dfm import run_pcb_dfm_audit, verify_track_widening_clearance
 from eprj3_eco_pilot.signoff import (
     ALL_VERIFIED_PARTS,
@@ -722,6 +723,21 @@ class HardwareAuditorAgent:
 
         if request.live_eda or verify.executed_live:
             pcb_expected = bool(before_project.pcb_files or after_project.pcb_files)
+            if pcb_expected and verify.executed_live:
+                try:
+                    check = compare_protel_pins(after_project, verify._netlist_text)
+                    verify.netlist_check = check
+                    verify.sch_netlist_parts = check["schematic_parts"]
+                    detail = (f"联网引脚匹配 {check['matched']}，差异 {check['mismatches']}，"
+                              f"仅 PCB 位号 {len(check['pcb_only_refs'])}，仅原理图位号 {len(check['schematic_only_refs'])}。"
+                              "仅比对联网引脚，另查客户端 DRC。")
+                    for item in check["examples"][:3]:
+                        detail += f" {item['pin']} 原理图={item['schematic']}，PCB={item['pcb']}。"
+                    pin_ok = check["pins_match"]
+                except ValueError as exc:
+                    pin_ok, detail = False, f"缺少可用的逐脚网表证据，需复核。{exc}"
+                audits.append(ElectricalAuditItem(check="Protel2 与 PCB 联网引脚核对", passed=pin_ok, detail=detail))
+            verify._netlist_text = ""
             if pcb_expected and request.import_to_pcb and verify.pcb_imported is True:
                 audits.extend(_resistor_readback(after_project, plan))
             drc_ok = (
