@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from eprj3_eco_pilot.divider import divider, parse_goal
 from eprj3_eco_pilot.discovery import discover_dividers
-from eprj3_eco_pilot.divider_dc import ADCRequest, DCRequest, plan_dc
+from eprj3_eco_pilot.divider_dc import ADCClockRequest, ADCRequest, DCRequest, plan_adc_clock, plan_dc
 
 import json
 import sys
@@ -32,7 +32,7 @@ _SUPPORTED_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", MCP_PROTOCOL_VE
 _STATELESS_VERSION = "2026-07-28"
 _DISCOVERY_VERSIONS = [_STATELESS_VERSION, *reversed(_SUPPORTED_VERSIONS)]
 _META_KEY = "io.modelcontextprotocol/"
-_READ_ONLY_PLANNERS = {"inspect_net_topology", "discover_dividers", "plan_adc_sampling", "plan_divider_dc", "analyze_voltage_divider"}
+_READ_ONLY_PLANNERS = {"plan_adc_clock", "inspect_net_topology", "discover_dividers", "plan_adc_sampling", "plan_divider_dc", "analyze_voltage_divider"}
 SERVER_INFO = {"name": "eprj3-eco-pilot", "version": "2.7.0"}
 
 
@@ -80,6 +80,16 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object", "additionalProperties": False,
             "properties": {"project_dir": {"type": "string"}}, "required": ["project_dir"],
+        },
+    },
+    {
+        "name": "plan_adc_clock",
+        "description": "只读复算手册允许的采集周期与单通道采样速率。须提供实际 ADC 时钟、档位和最低速率。"
+                       "仅 selected 是可行建议，rows 记录各档电气与速率判定。不会更改固件或硬件。",
+        "inputSchema": {
+            "type": "object", "additionalProperties": False,
+            "properties": {"project_dir": {"type": "string"}, **ADCClockRequest.model_json_schema()["properties"]},
+            "required": ["project_dir", *ADCClockRequest.model_json_schema()["required"]],
         },
     },
     {
@@ -335,6 +345,10 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if set(arguments) != {"project_dir"}:
             raise ValueError("发现工具只接受 project_dir")
         return discover_dividers(load_project(path))
+    if name == "plan_adc_clock":
+        path = Path(_require_nonempty_str(arguments, "project_dir"))
+        clock = ADCClockRequest.model_validate({k: v for k, v in arguments.items() if k != "project_dir"})
+        return plan_adc_clock(load_project(path), clock)
     if name in {"plan_divider_dc", "plan_adc_sampling"}:
         path = Path(_require_nonempty_str(arguments, "project_dir"))
         model = ADCRequest if name == "plan_adc_sampling" else DCRequest

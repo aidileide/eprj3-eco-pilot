@@ -104,6 +104,7 @@ def test_mcp_jsonrpc_protocol_and_tools(tmp_path: Path) -> None:
     assert tool_names == {
         "discover_dividers",
         "plan_adc_sampling",
+        "plan_adc_clock",
         "plan_divider_dc",
         "analyze_voltage_divider",
         "signoff_eprj3",

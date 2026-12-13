@@ -6,12 +6,15 @@ import math
 from pydantic import BaseModel, ConfigDict, Field
 
 
-class SamplingSettings(BaseModel):
+class SamplingParameters(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     bits: int = Field(ge=4, le=24, description="ADC 分辨率（位）")
     reference_v: float = Field(ge=0.001, le=1000, description="单极性量程上限 V，下限为 0")
     sample_pf: float = Field(ge=0.001, le=1e6, description="采样保持电容上限 pF")
     switch_ohm: float = Field(ge=0, le=1e8, description="采样开关与内部串联电阻上限 Ω")
+
+
+class SamplingSettings(SamplingParameters):
     acquisition_ns: float = Field(ge=0.001, le=1e10, description="用于充电的有效采集窗口 ns，扣除额外开销")
 
 

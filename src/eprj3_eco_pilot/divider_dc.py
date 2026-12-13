@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import math
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from .divider import Goal, _E24, _check_leg_records, _divider_ohms, _tolerance, divider
 from .models import ProjectModel, SchComponent
-from .adc_sampling import SCOPE as SAMPLING_SCOPE, SamplingSettings, sampling_bound, transient_deck
+from .adc_sampling import SCOPE as SAMPLING_SCOPE, SamplingParameters, SamplingSettings, sampling_bound, transient_deck
 
 
 class DCRequest(BaseModel):
@@ -24,6 +25,54 @@ class DCRequest(BaseModel):
 
 class ADCRequest(DCRequest, SamplingSettings):
     """在直流目标之外，同时限制 ADC 输入量程和半 LSB 采集残差。"""
+
+
+class ADCClockRequest(DCRequest, SamplingParameters):
+    """按手册提供的有效采样档位和转换开销复算单通道串行采样速率。"""
+    adc_clock_hz: int = Field(ge=1, le=10**10, description="实际 ADC 时钟频率，Hz")
+    sample_cycles: list[Annotated[float, Field(gt=0, le=1e6)]] = Field(
+        min_length=1, max_length=32, description="允许的有效采集周期数列表，最多 32 档，支持半周期")
+    conversion_cycles: float = Field(gt=0, le=1e6, description="每次转换除采集外的总固定周期数")
+    min_rate_sps: float = Field(gt=0, le=1e10, description="最低单通道每秒采样次数")
+
+
+def plan_adc_clock(project: ProjectModel, req: ADCClockRequest) -> dict:
+    """在固定采样档位内求解，不把任意整数纳秒值误报为可配置的档位。"""
+    params = req.model_dump(exclude={"adc_clock_hz", "sample_cycles", "conversion_cycles", "min_rate_sps"})
+    rows = []
+    selected = None
+    ranking = None
+    for cycles in sorted(set(req.sample_cycles)):
+        window_ns = 1e9 * cycles / req.adc_clock_hz
+        rate = req.adc_clock_hz / (cycles + req.conversion_cycles)
+        request = ADCRequest(**params, acquisition_ns=window_ns)
+        answer = _plan(project, request, allow_trial=False)
+        if answer["unchecked_refs"]:
+            raise ValueError("缺少逐脚网络证据，暂停选择采样档位：" + "、".join(answer["unchecked_refs"]))
+        electrical = answer["decision"]
+        state = answer["candidate"] or answer["current"]
+        rate_ok = rate >= req.min_rate_sps
+        row = dict(sample_cycles=cycles, acquisition_ns=window_ns, rate_sps=rate, rate_ok=rate_ok,
+                   electrical_decision=electrical, feasible=rate_ok and electrical != "no_solution",
+                   error_lsb=state["sampling"]["error_lsb"], designator=state.get("designator"),
+                   ohm=state.get("ohm"))
+        rows.append(row)
+        # 先保留现有硬件，再在同类方案中选择满足全部约束的最短窗口。
+        key = (electrical != "keep", cycles)
+        if row["feasible"] and (ranking is None or key < ranking):
+            ranking = key
+            selected = dict(**row, plan=answer)
+    if selected:
+        reason = "满足目标、量程、采集残差和最低速率。优先保留电阻，其次选择最快档。"
+    elif not any(row["rate_ok"] for row in rows):
+        reason = "所给档位均无法满足最低采样速率。"
+    elif any(row["electrical_decision"] != "no_solution" for row in rows):
+        reason = "电气条件达标的档位均低于最低采样速率。"
+    else:
+        reason = "给定档位和单阻候选范围内无电气可行解。"
+    return dict(decision=selected["electrical_decision"] if selected else "no_solution",
+                selected=selected, rows=rows, assumptions=req.model_dump(), reason=reason,
+                scope=SAMPLING_SCOPE + "按单通道非重叠转换估算理论速率。时钟、档位与固定开销均由调用方提供，未验证芯片配置。")
 
 
 def _network(project: ProjectModel, req: DCRequest, goal: Goal):

@@ -162,3 +162,24 @@ SIGNOFF-08 先查看频率或晶体标注，同时兼容常见的 Y 加数字位
 工作台顶部、状态栏和三维预览显示 PCB 封装记录数。「物料」同时列出按原理图位号去重的数量。电源和端口不计入原理图数量。MCP 工具 inspect_eprj3_bom_cost 和工作台概览共用 designator_check 结果，包含两侧独有的位号、重复位号、待定位号与无位号 PCB 记录。共同位号只说明文字匹配，不能证明引脚、封装或采购料号一致。
 
 X86 样例有 1098 个原理图位号、1066 个 PCB 封装，1066 个位号在两边都出现。仅原理图存在的 32 个位号中，31 个的值以 /NI 结尾，另一个为 U?，对应 Sort_Symbol。该标注只供人工核对，不会因此删除 BOM 行、改写工程或断言缺件。运行上面的 verify_public_topology.py 可复核两块主板的计数及 X86 插槽坐标。
+
+## ADC 时钟档位与最低采样速率
+
+plan_adc_sampling 给出的 504 ns 是数学模型下的整纳秒试算。芯片只支持有限档位时，Agent 可接着调用只读 MCP 工具 plan_adc_clock。先用 discover_dividers 核对网络和负载，再提供实际时钟、手册允许的有效采集周期列表、每次采样的其余固定开销和最低采样速率。不要把寄存器编码当成周期数。
+
+~~~json
+{"project_dir":"eval/LoadTap-verified","tap":"MON_OUT","load_ref":"R45","vin":5,"target":2,"percent":2,"bits":12,"reference_v":3.3,"sample_pf":12,"switch_ohm":1000,"adc_clock_hz":12000000,"sample_cycles":[1.5,7.5,13.5,28.5,41.5,55.5,71.5,239.5],"conversion_cycles":12.5,"min_rate_sps":600000}
+~~~
+
+档位及 12.5 周期转换时间参考 [ST RM0008 第 11 章](https://www.st.com/resource/en/reference_manual/rm0008-stm32f103xx-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=244)。12 MHz 与 LoadTap 的开关电阻、采样电容均为本次实验输入。未将样板识别为某款 MCU。
+
+- 单通道、采集和转换不重叠时，有效窗口等于采集周期数除以时钟频率，理论速率等于时钟频率除以每次采样总周期数。若有额外固定开销，应一并计入 conversion_cycles。
+- rows 逐档列出电气判断和速率。只有 selected 同时满足直流、公差、量程、采样残差与速率要求。优先保留电阻，再选择同类方案里的最快档位。selected 为空时不得用表中其他行改版。缺少逐脚证据时暂停选择。
+- 示例中 1.5 周期只能采集 125 ns，7.5 周期可采集 625 ns，理论速率为每秒 600000 次。将最低速率改成每秒 600001 次就无解。原板还需 R81 换为 9.1 kΩ，已同步副本保留现有电阻。
+- 规划只读，不会写入寄存器。需另行核对时钟树、采样序列、源阻抗、通道切换、模拟前端与传输开销。独立仿真仅复核 RC 残差，不验证芯片吞吐量。
+
+在项目根目录执行以下命令。省略 --ngspice ngspice 时仅生成网表并运行规划检查。使用 --check-logs 可复核已生成的对应网表与日志。
+
+~~~powershell
+uv run python scripts/verify_adc_clock.py --out runs/adc-clock --ngspice ngspice
+~~~
