@@ -77,3 +77,27 @@
 | `case3-kicad-migrated-audit` | `PASSED` | `PASSED` | 95 -> 95 | - | - | 4 | 0 | 0 | 259892 ms |
 | `case4-4layer-294part-audit` | `PASSED` | `PASSED` | 95 -> 95 | - | - | 300 | 0 | 0 | 284459 ms |
 | `case5-agent-semantic-eco` | `PASSED` | `PASSED` | 100 -> 100 | - | - | 40 | 6 | 0 | 324257 ms |
+
+---
+
+## 2026-12-14 扩展实测：11 款最新国产推理/对话大模型真机闭环评测（脱敏归档）
+
+- **评测时间**：2026-12-14 12:59:59（OpenAI 兼容网关实测，端点与凭据已脱敏）
+- **评测范围**：每款模型完整实跑全部 **6 套 `.eprj3` 硬件改版基准用例（Case 0 ~ Case 5）** + **1 道只读交互式电路顾问 5-Tool 定量核查（RA6E2 `+5V` 线宽与 DFM-05 载流裕量）**，共 `11 × 7 = 77` 场真机调用
+- **协议兼容加固验证**：
+  - 强制 `temperature=1.0` 的思维链推理模型（如 `Kimi-K3.1-Pro`）经 `UnifiedLLMClient` 自动温度协商与多轮 `reasoning_content` 无损透传，完整保住 5-Tool Function Calling；
+  - 重度长思维链模型（如 `Qwen3.8-Max`、`DeepSeek-V4-Pro-0813`、`GLM-5.4`）经非流式超时自动切换 **SSE `stream=True` 流式分块聚合**，彻底消除反向代理网关长思考断流。
+
+| # | 厂商通道 | 模型 ID | 6 套基准 ECO | Case 5 跨网表公式推理 | 只读电路顾问 QA | Token (In / Out) | 自主工具调用总次数 | 审计自反思重试 | 累计耗时 |
+| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| 1 | `deepseek` | `DeepSeek-V4-Pro-0813` | **6 / 6** | `PASSED` | `PASS` (3 tools) | 96,915 / 61,287 | 44 | 0 | 2864.0 s |
+| 2 | `deepseek` | `DeepSeek-V4.1-Flash-1017` | **6 / 6** | `PASSED` | `PASS` (6 tools) | 94,839 / 33,873 | 45 | 0 | 1416.5 s |
+| 3 | `glm` | `GLM-5.1` | **6 / 6** | `PASSED` | `PASS` (3 tools) | 71,747 / 42,181 | 39 | 0 | 1295.2 s |
+| 4 | `glm` | `GLM-5.2` | **6 / 6** | `PASSED` | `PASS` (3 tools) | 78,505 / 51,265 | 40 | 0 | 967.6 s |
+| 5 | `glm` | `GLM-5.3` | **6 / 6** | `PASSED` | `PASS` (4 tools) | 66,908 / 39,272 | 34 | 0 | 2175.8 s |
+| 6 | `glm` | `GLM-5.3-Flash` | **6 / 6** | `PASSED` | `PASS` (2 tools) | 71,240 / 129,351 | 37 | 0 | 3582.6 s |
+| 7 | `glm` | `GLM-5.4` | **6 / 6** | `PASSED` | `PASS` (5 tools) | 113,736 / 74,900 | 45 | 0 | 2495.3 s |
+| 8 | `kimi` | `Kimi-K3` | **6 / 6** | `PASSED` | `PASS` (2 tools) | 68,530 / 25,853 | 34 | 0 | 1979.1 s |
+| 9 | `kimi` | `Kimi-K3.1-Pro` | **6 / 6** | `PASSED` | `PASS` (3 tools) | 85,927 / 114,305 | 42 | 0 | 930.6 s |
+| 10 | `qwen` | `Qwen3.8-Flash` | **6 / 6** | `PASSED` | `PASS` (5 tools) | 82,846 / 33,547 | 42 | 0 | 1538.8 s |
+| 11 | `qwen` | `Qwen3.8-Max` | **6 / 6** | `PASSED` | `PASS` (5 tools) | 130,461 / 108,348 | 40 | 0 | 2928.0 s |

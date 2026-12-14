@@ -1,6 +1,6 @@
 # 交付复核记录
 
-2026-12-13 在本地开发分支复核。当前验证了软件行为、嘉立创客户端读写和部分电路的数值模型。未验证实物性能、量产良率或最新外部模型兼容性。历史多模型报告单独保留。
+2026-12-13 至 2026-12-14 复核记录。当前验证了软件行为、嘉立创客户端读写（含多 PCB 工程主板择优与 USB-C 同号多实体焊盘 Protel2 逐脚核对）、部分电路的数值模型，以及 11 款最新国产推理/对话大模型在全部 6 套基准用例与电路顾问上的真机闭环兼容性（详见 `../eval/benchmark_report.md`）。未验证实物样板焊接性能与量产良率。
 
 ## 从一条指令到验证结果
 
@@ -71,4 +71,4 @@ python scripts/verify_studio_delivery.py --port 8766
 - [验收表](ACCEPTANCE_CHECKLIST.md)列出回归项。纯规则六项任务命中五项，Case 2 必须触发回滚并确认结构化文件摘要，Case 5 应为 RULE_LIMIT。任务结论与执行状态分别保留在 actual_status 和 execution_status。默认复跑输出到 runs/recheck，不覆盖 eval 下的历史报告。
 - client_verify.format_status 用 CHECKED 表示基线与改版后均有格式结果，POST_ONLY 表示只有改版后结果，SKIPPED 表示本机没有客户端，ERROR 表示执行失败。是否存在错误或退化，请另看审查明细。未执行的检查不计入通过项。
 - 静态模式结果不代表实机验证。CLI 和 MCP 省略工作目录时使用独立副本。对一般工程，副本位于原工程的同级新目录中，确保父目录可写或显式指定其他可写目录。请自行保留需要的副本和报告。Python API 显式将工作目录指定为源路径时仍可原地执行。
-- 按[比赛活动页](https://oshwhub.com/activities/ai-hardware-tool-ecosystem)及[官方答疑](https://oshwhub.com/article/article_lmhssouw)，正式提交需另查立项回执、GitHub 公开版本和真实开发记录、测试案例、可访问的演示视频和统一话题。AI Agent 赛道需要模型参与，准备展示时请记录实际调用、输入、拒绝条件和输出。没有在本轮替用户发布或提交。
+- 按[比赛活动页](https://oshwhub.com/activities/ai-hardware-tool-ecosystem)及[官方答疑](https://oshwhub.com/article/article_lmhssouw)，正式参赛提交需核对立项回执、GitHub 公开版本和真实开发记录、测试案例、可访问的演示视频和统一话题。AI Agent 赛道需要模型参与，展示时请记录实际调用、输入、拒绝条件和输出。

@@ -513,6 +513,111 @@ class ProviderRunRecord(BaseModel):
     raw_content: str | None = None
 
 
+def _stream_collect_chat_completion(
+    client: httpx.Client,
+    url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+) -> httpx.Response:
+    """使用 SSE stream=True 流式接收长思维链模型响应并无损聚合为标准 chat.completion JSON Response。
+
+    解决重型推理大模型（思考 >60s）在反向代理/中转网关非流式模式下因长时间无首字节被掐断超时的问题。
+    """
+    stream_payload = {**payload, "stream": True}
+    content_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    tc_by_index: dict[int, dict[str, Any]] = {}
+    usage_obj: dict[str, Any] = {}
+    model_name = str(payload.get("model") or "")
+    resp_id = "stream-collected"
+
+    with client.stream("POST", url, headers=headers, json=stream_payload) as sr:
+        if sr.status_code >= 400:
+            body_bytes = sr.read()
+            return httpx.Response(sr.status_code, content=body_bytes, headers=sr.headers, request=sr.request)
+        req_ref = sr.request
+        hdr_ref = sr.headers
+        for raw_line in sr.iter_lines():
+            if not raw_line:
+                continue
+            line = raw_line.strip()
+            if not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if not data_str or data_str == "[DONE]":
+                continue
+            try:
+                chunk = json.loads(data_str)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(chunk, dict):
+                continue
+            if chunk.get("id"):
+                resp_id = str(chunk["id"])
+            if chunk.get("model"):
+                model_name = str(chunk["model"])
+            if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
+                usage_obj = dict(chunk["usage"])
+            choices = chunk.get("choices")
+            if not isinstance(choices, list) or not choices:
+                continue
+            first = choices[0] if isinstance(choices[0], dict) else {}
+            delta = first.get("delta") if isinstance(first.get("delta"), dict) else {}
+            if isinstance(delta.get("content"), str) and delta["content"]:
+                content_parts.append(delta["content"])
+            if isinstance(delta.get("reasoning_content"), str) and delta["reasoning_content"]:
+                reasoning_parts.append(delta["reasoning_content"])
+            raw_tcs = delta.get("tool_calls")
+            if isinstance(raw_tcs, list):
+                for pos, tc_delta in enumerate(raw_tcs):
+                    if not isinstance(tc_delta, dict):
+                        continue
+                    idx = _safe_int(tc_delta.get("index"), pos)
+                    slot = tc_by_index.setdefault(
+                        idx,
+                        {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                    )
+                    if tc_delta.get("id"):
+                        slot["id"] = str(tc_delta["id"])
+                    if tc_delta.get("type"):
+                        slot["type"] = str(tc_delta["type"])
+                    fn_d = tc_delta.get("function")
+                    if isinstance(fn_d, dict):
+                        if fn_d.get("name"):
+                            slot["function"]["name"] += str(fn_d["name"])
+                        if isinstance(fn_d.get("arguments"), str):
+                            slot["function"]["arguments"] += fn_d["arguments"]
+
+    message_out: dict[str, Any] = {
+        "role": "assistant",
+        "content": "".join(content_parts),
+    }
+    if reasoning_parts:
+        message_out["reasoning_content"] = "".join(reasoning_parts)
+    if tc_by_index:
+        ordered_tcs: list[dict[str, Any]] = []
+        for idx in sorted(tc_by_index):
+            item = tc_by_index[idx]
+            if not item["id"]:
+                item["id"] = f"call_stream_{idx}"
+            ordered_tcs.append(item)
+        message_out["tool_calls"] = ordered_tcs
+
+    assembled = {
+        "id": resp_id,
+        "object": "chat.completion",
+        "model": model_name,
+        "choices": [{"index": 0, "message": message_out, "finish_reason": "tool_calls" if tc_by_index else "stop"}],
+        "usage": usage_obj,
+    }
+    return httpx.Response(
+        200,
+        content=json.dumps(assembled, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        request=req_ref,
+    )
+
+
 class UnifiedLLMClient:
     """统一 OpenAI-compatible 推理客户端，支持跨厂商、中转站自动映射、Tool-Calling 与语义审图。"""
 
@@ -522,7 +627,7 @@ class UnifiedLLMClient:
         model: str | None = None,
         api_key: str | None = None,
         base_url: str | None = None,
-        timeout_sec: float = 60.0,
+        timeout_sec: float | None = None,
     ) -> None:
         load_dotenv_if_present()
         self.no_proxy_removed = sanitize_no_proxy()
@@ -530,8 +635,16 @@ class UnifiedLLMClient:
             valid = ", ".join(PROVIDERS_BY_ID.keys())
             raise ValueError(f"未知厂商 ID '{provider_id}'，可选值: {valid}")
         self.spec = PROVIDERS_BY_ID[provider_id]
+        if timeout_sec is None:
+            env_to = os.environ.get("ECO_LLM_TIMEOUT_SEC", "").strip()
+            try:
+                timeout_sec = float(env_to) if env_to else 90.0
+            except ValueError:
+                timeout_sec = 90.0
         self.timeout_sec = timeout_sec
         self.uses_relay = False
+        self._force_temperature_one = False
+        self._prefer_streaming = os.environ.get("ECO_LLM_PREFER_STREAM", "").strip() == "1"
 
         env_prefixes = [provider_id.upper().replace("-", "_")]
         if provider_id == "anthropic-compat":
@@ -614,15 +727,35 @@ class UnifiedLLMClient:
         payload: dict[str, Any],
         max_attempts: int = 4,
     ) -> httpx.Response:
-        """对瞬态网络/TLS 握手超时或 429/502/503/504 网关抖动自动执行退避重试。"""
+        """对瞬态网络/TLS 握手超时或 429/502/503/504 网关抖动自动执行退避重试；非流式长思考超时自动无缝降级 SSE 流式聚合。"""
+        url = f"{self.base_url}/chat/completions"
+        can_stream = callable(getattr(type(client), "stream", None)) and type(client) is httpx.Client
         last_exc: Exception | None = None
         for attempt in range(1, max_attempts + 1):
             try:
-                resp = client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=payload)
+                if self._prefer_streaming and can_stream:
+                    resp = _stream_collect_chat_completion(client, url, self._headers(), payload)
+                else:
+                    resp = client.post(url, headers=self._headers(), json=payload)
                 if resp.status_code in (429, 502, 503, 504) and attempt < max_attempts:
                     time.sleep(2.0 * attempt)
                     continue
                 return resp
+            except (httpx.ReadTimeout, httpx.RemoteProtocolError) as exc:
+                last_exc = exc
+                if can_stream:
+                    try:
+                        self._prefer_streaming = True
+                        resp = _stream_collect_chat_completion(client, url, self._headers(), payload)
+                        if resp.status_code in (429, 502, 503, 504) and attempt < max_attempts:
+                            time.sleep(2.0 * attempt)
+                            continue
+                        return resp
+                    except (httpx.TransportError, TimeoutError) as stream_exc:
+                        last_exc = stream_exc
+                if attempt >= max_attempts:
+                    raise last_exc
+                time.sleep(2.0 * attempt)
             except (httpx.TransportError, TimeoutError) as exc:
                 last_exc = exc
                 if attempt >= max_attempts:
@@ -633,10 +766,19 @@ class UnifiedLLMClient:
 
     def _post_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
         with httpx.Client(timeout=self._http_timeout()) as client:
-            resp = self._post_with_retry(client, payload)
-            if resp.status_code in (400, 422) and "response_format" in payload:
-                fallback = {k: v for k, v in payload.items() if k != "response_format"}
-                resp = self._post_with_retry(client, fallback)
+            cur_payload = dict(payload)
+            if self._force_temperature_one and cur_payload.get("temperature") != 1.0:
+                cur_payload["temperature"] = 1.0
+            resp = self._post_with_retry(client, cur_payload)
+            if resp.status_code in (400, 422) and "response_format" in cur_payload:
+                cur_payload = {k: v for k, v in cur_payload.items() if k != "response_format"}
+                resp = self._post_with_retry(client, cur_payload)
+            if resp.status_code in (400, 422) and cur_payload.get("temperature") != 1.0:
+                # 兼容强制要求 temperature=1.0 的高阶推理大模型（如 Kimi-K3.1-Pro / K2.5 / o-series）
+                cur_payload = {**cur_payload, "temperature": 1.0}
+                resp = self._post_with_retry(client, cur_payload)
+                if resp.status_code < 400:
+                    self._force_temperature_one = True
             resp.raise_for_status()
             try:
                 data = resp.json()
@@ -653,11 +795,13 @@ class UnifiedLLMClient:
             return data
 
     def _apply_provider_payload_defaults(self, payload: dict[str, Any]) -> None:
-        """为 Claude / Anthropic 兼容中转补充足够 max_tokens，避免网关按过低默认值截断长 JSON。"""
+        """为特定厂商与推理模型补充兼容参数（如 max_tokens 或强制 temperature=1.0）。"""
         if self.spec.id == "scnet" and self.model.startswith("Qwen3-"):
             payload.setdefault("enable_thinking", False)
         if self.spec.id == "anthropic-compat" or "claude" in self.model.lower():
             payload.setdefault("max_tokens", 4096)
+        if self._force_temperature_one:
+            payload["temperature"] = 1.0
 
     def chat_json(
         self,
@@ -756,6 +900,15 @@ class UnifiedLLMClient:
                 }
                 self._apply_provider_payload_defaults(payload)
                 resp = self._post_with_retry(client, payload)
+                if resp.status_code in (400, 422) and payload.get("temperature") != 1.0:
+                    # 优先协商强制要求 temperature=1.0 的推理模型（如 Kimi-K3.1-Pro / K2.5），保住完整 Function Calling 能力
+                    retry_temp_payload = {**payload, "temperature": 1.0}
+                    resp_t1 = self._post_with_retry(client, retry_temp_payload)
+                    if resp_t1.status_code < 400:
+                        self._force_temperature_one = True
+                        resp = resp_t1
+                    else:
+                        resp = resp_t1
                 if resp.status_code in (400, 422):
                     # 部分中转站模型暂未开放 Function Calling，补充必要只读上下文后降级回单轮 JSON 规划
                     fallback_conv = list(conv)
@@ -800,6 +953,8 @@ class UnifiedLLMClient:
                 content_str = _normalize_message_content(msg.get("content"))
 
                 assistant_msg: dict[str, Any] = {"role": "assistant", "content": content_str}
+                if isinstance(msg.get("reasoning_content"), str) and msg["reasoning_content"]:
+                    assistant_msg["reasoning_content"] = msg["reasoning_content"]
                 if tool_calls:
                     assistant_msg["tool_calls"] = tool_calls
                 conv.append(assistant_msg)

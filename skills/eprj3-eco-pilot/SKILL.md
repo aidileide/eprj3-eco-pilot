@@ -5,7 +5,7 @@ description: 在嘉立创 EDA 的 .eprj3 工程中核对器件、网表、BOM、
 
 # EPRJ3-ECO-Pilot Agent Skill (v2.7)
 
-> **开发版调用说明。** 标题沿用 v2.7。基准报告对应历史版本，使用时以当前宿主的 `tools/list` 及每项 `inputSchema` 为准。
+> **公开主线调用说明。** 包内兼容版本号沿用 `2.7.0`，提供 14 个 stdio MCP 工具；使用时以当前宿主的 `tools/list` 及每项 `inputSchema` 为准。
 
 ## 方式一：标准 MCP Server
 
