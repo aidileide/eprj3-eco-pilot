@@ -431,6 +431,10 @@ async function runCase(args, pcbsOrder) {
     { uuid: 'main-uuid', title: 'PCB1' },
     { uuid: 'bezel-uuid', title: '外壳挡板' },
   ];
+  await assert.rejects(runCase({preferredPcbUuid: 'gone', preferredPcbTitle: 'PCB1'}, bezelFirst), /UUID/);
+  await assert.rejects(runCase({preferredPcbUuid: 'gone'}, mainFirst.slice(0,1)), /UUID/);
+  await assert.rejects(runCase({preferredPcbTitle: 'PCB1', importToPcb: true}, bezelFirst), /UUID/);
+  await assert.rejects(runCase({preferredPcbTitle: 'PCB1'}, bezelFirst.map(p => ({...p, title:'PCB1'}))), /标题/);
   // 场景 A: 显式传入 preferredPcbUuid，直接打开主板（不碰空挡板）
   const a = await runCase({ preferredPcbUuid: 'main-uuid', preferredPcbTitle: 'PCB1' }, bezelFirst);
   assert.equal(a.res.pcbUuid, 'main-uuid');
@@ -460,3 +464,22 @@ async function runCase(args, pcbsOrder) {
 })().catch(e => { console.error(e); process.exitCode = 1; });
 """
     subprocess.run([shutil.which("node"), "-e", js], input=json.dumps(pcb_script), text=True, check=True, timeout=30)
+
+
+@pytest.mark.parametrize("reverse_order", [False, True])
+def test_static_pcb_uuid_takes_precedence_over_another_boards_title(reverse_order):
+    from types import SimpleNamespace
+
+    from eprj3_eco_pilot.cli_bridge import resolve_primary_pcb_target
+
+    entries = [
+        {"uuid": "cover", "title": "main-id"},
+        {"uuid": "main-id", "title": "Controller"},
+    ]
+    if reverse_order:
+        entries.reverse()
+    project = SimpleNamespace(
+        pcb_files=[Path("pcb/main-id.epcb2")],
+        index_data={"profile": {"pcbs": {entry["uuid"]: entry for entry in entries}}},
+    )
+    assert resolve_primary_pcb_target(project) == ("main-id", "Controller")

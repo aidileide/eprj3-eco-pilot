@@ -851,8 +851,8 @@
   <header class="topbar">
     <div class="top-left">
       <div class="brand">
-        <svg class="pcb-logo" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="9" fill="#0c6253"/><path d="M7 10h10l6 6h5M7 23h5l6-6M9 16h3" fill="none" stroke="#fff" stroke-width="2.2"/><g fill="#fcda83"><circle cx="8" cy="10" r="2.6"/><circle cx="8" cy="23" r="2.6"/><circle cx="26" cy="16" r="2.6"/></g></svg>
-        <span class="app-title">EPRJ3-ECO-Pilot</span>
+        <svg class="pcb-logo" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="9" fill="#56e3bf"/><path d="M7 10h10l6 6h5M7 23h5l6-6M9 16h3" fill="none" stroke="#10252e" stroke-width="2.5"/><g fill="#10252e"><circle cx="8" cy="10" r="2.6"/><circle cx="8" cy="23" r="2.6"/><circle cx="26" cy="16" r="2.6"/></g></svg>
+        <span class="app-title">EPRJ3 <strong>ECO Pilot</strong></span>
         <span class="ver-tag">v2.7</span>
       </div>
       <div class="picker-wrap">
@@ -902,7 +902,7 @@
           <button type="button" data-export="report">单文件 HTML 签核报告</button>
         </div>
       </div>
-      <button id="btn-open-settings" title="切换 AI Agent 大模型 / 中转站测通 / 复制 Harness MCP 配置">⚙ <span id="engine-badge" style="font-size:11px;color:var(--text-2);margin-left:2px;">规则</span></button>
+      <button id="btn-open-settings" aria-label="模型设置" title="切换 AI Agent 大模型 / 中转站测通 / 复制 Harness MCP 配置"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7h6m4 0h8M3 17h10m4 0h4"/><circle cx="11" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg> <span id="engine-badge" style="font-size:11px;color:var(--text-2);margin-left:2px;">规则</span></button>
     </div>
   </header>
 
@@ -939,7 +939,9 @@
         <!-- 2) PCB 布局 HiDPI Canvas 视口 -->
         <div id="board-3d" hidden>
           <canvas id="board-gl" aria-label="电路板三维视图，可用方向键旋转，加减键缩放，Home 复位" tabindex="0"></canvas>
-          <div class="orbit-info"><b id="orbit-title">加载板数据…</b><span id="orbit-note"></span></div>
+          <div id="board-marks" aria-label="严重问题定位"></div>
+          <div class="orbit-info"><div class="orbit-kind">PCB &nbsp;/&nbsp; 3D</div><b id="orbit-title">加载板数据…</b><span id="orbit-note"></span></div>
+          <button type="button" id="toggle-marks" aria-pressed="true" hidden>问题标记</button>
           <div class="orbit-nav">
             <button id="orbit-home">复位</button><button id="orbit-face">正面</button>
             <button id="orbit-back">背面</button><button id="orbit-in" aria-label="放大三维视图">＋</button>
@@ -1004,6 +1006,7 @@
 
     <aside class="inspector" id="inspector">
       <div class="ins-overview">
+        <div class="inspection-title"><h2>工程检查</h2><span>静态规则评分</span></div>
         <div class="score-row">
           <div><span class="score-num" id="ov-score">--</span><span class="score-denom">/100</span></div>
           <div class="mini-stats">
@@ -1696,6 +1699,10 @@ function updateTopAndOverview() {
       (curSo.high_count ? curSo.high_count + " 项高风险" : curSo.review_count + " 项待确认");
     chip.className = "status-chip warn";
   }
+  chip.classList.toggle("initial-score", !res && !S.showingBaseline && !!curSo.critical_count);
+  document.querySelector(".inspection-title h2").textContent = S.showingBaseline ? "原始基线" :
+    (res?.status === "PASSED" ? "改版检查" : "工程检查");
+  scoreEl.classList.toggle("compare", scoreEl.textContent.includes("→"));
   chip.title = [txt.textContent, scope?.detail].filter(Boolean).join("　");
   critEl.textContent = String(curSo.critical_count);
   const count = document.getElementById("quick-count");
@@ -2254,11 +2261,22 @@ async function refresh3D(center = false) {
     const board = await boardModule;
     if (epoch === sceneEpoch) board.show(S, focusOnDesignator, center);
   } catch {
+    if (epoch !== sceneEpoch) return;
     boardModule = null;
     document.getElementById("orbit-title").textContent = "3D 加载失败，请检查 WebGL 或切换至 PCB 布局";
     document.getElementById("orbit-note").textContent = "";
     document.getElementById("board-gl").style.visibility = "hidden";
+    document.getElementById("board-marks").replaceChildren();
+    document.getElementById("toggle-marks").hidden = true;
+    if (epoch === sceneEpoch && S.viewMode === "3d") {
+      switchView("pcb");
+      document.getElementById("find-status").textContent = "3D 加载失败，已切换 PCB 布局";
+    }
   }
+}
+function startView() {
+  const requested = location.hash.slice(1);
+  return ["pcb", "viewer", "topo", "3d"].includes(requested) ? requested : "3d";
 }
 document.getElementById("view-3d").onclick = () => switchView("3d");
 // 窄屏把原有视图按钮移到同一行，保留事件、焦点和电路状态。
@@ -2289,8 +2307,7 @@ compactLayout.addEventListener("change", arrangeViews);
 quickCheck.onclick = () => showInspection(true);
 arrangeViews();
 window.addEventListener("hashchange", () => {
-  if (location.hash === "#3d") switchView("3d");
-  else if (!location.hash && S.viewMode === "3d") switchView("pcb");
+  switchView(startView());
 });
 
 function switchView(mode) {
@@ -2298,8 +2315,9 @@ function switchView(mode) {
   document.getElementById("view-3d").classList.toggle("active", mode === "3d");
   S.viewMode = mode;
   showInspection(false);
-  if ((mode === "3d") !== (location.hash === "#3d")) {
-    history.replaceState(null, "", location.pathname + location.search + (mode === "3d" ? "#3d" : ""));
+  const nextHash = "#" + mode;
+  if (location.hash !== nextHash) {
+    history.replaceState(null, "", location.pathname + location.search + nextHash);
   }
   refresh3D();
   document.getElementById("view-viewer").classList.toggle("active", mode === "viewer");
@@ -2346,7 +2364,7 @@ function renderIssuesPane() {
   } else if (S.lastRun?.status === "FAILED") {
     summaryHtml = '<div class="summary-box crit">本次任务未通过，请检查执行日志。当前显示原始工程。</div>';
   } else if (so.critical_count > 0 || so.total_potential_savings_rmb > 0) {
-    summaryHtml = `<div class="summary-box ${so.critical_count > 0 ? "crit" : ""}"><div class="summary-title">检出 ${so.critical_count} 项严重问题 + 可省换料费 ¥${so.total_potential_savings_rmb}</div><div class="summary-sub">点击位号在图中定位。修复仅写入工作副本。</div></div>`;
+    summaryHtml = '<p class="scope-note">点击位号定位器件。修复仅写入工作副本。</p>';
   } else if (so.medium_count || so.high_count || so.review_count) {
     summaryHtml = `<div class="summary-box"><div class="summary-title">仍有待核对事项 · ${so.health_score}/100</div><div class="summary-sub">请先核实下方提示。体检分数不能替代电气指标验证。</div></div>`;
   } else {
@@ -2387,19 +2405,22 @@ function renderIssuesPane() {
 
   if (actionable.length) {
     bodyHtml += `<div class="sec-hd"><span>待处理事项</span><span>${actionable.length} 项</span></div>`;
-    actionable.forEach((f) => {
+    actionable.forEach((f, index) => {
       const cls = f.severity === "CRITICAL" ? "crit" : "warn";
-      const pills = (f.designators || []).slice(0, 10).map((d) => `<span class="des-pill" data-pill-des="${esc(d)}">${esc(d)}</span>`).join("");
+      const pins = (f.designators || []).slice(0, 10);
+      const pills = pins.map(d => `<button type="button" class="des-pill" data-pill-des="${esc(d)}" aria-label="定位 ${esc(d)}">${esc(d)} ↗</button>`).join("");
+      const level = ({CRITICAL:"严重",HIGH:"高风险",MEDIUM:"注意",REVIEW:"待确认"})[f.severity] || f.severity;
+      const title = String(f.title || "").split("（")[0].trim() || f.title;
       bodyHtml += `
-        <div class="issue-item ${cls}" data-focus-des="${esc((f.designators || [])[0] || "")}">
-          <div class="issue-top">
-            <span class="issue-title">${esc(f.title)}</span>
-            <span class="badge ${cls}">${f.severity === "REVIEW" ? "待确认" : esc(f.severity)}</span>
-          </div>
-          <div class="issue-desc">${esc(f.detail)}</div>
-          ${f.severity === "REVIEW" && f.suggestion ? `<div class="issue-desc">${esc(f.suggestion)}</div>` : ""}
+        <article class="issue-item finding ${cls}" data-focus-des="${esc(pins[0] || "")}">
+          <div class="finding-line"><span class="finding-id">${esc(f.rule_id)}</span><span class="risk">${esc(level)}</span></div>
+          <details ${index === 0 ? "open" : ""}>
+            <summary class="issue-title">${esc(title)}</summary>
+            <div class="issue-desc">${title !== f.title ? esc(f.title.slice(title.length)) + " " : ""}${esc(f.detail)}</div>
+            ${f.suggestion ? `<div class="issue-desc advice">${esc(f.suggestion)}</div>` : ""}
+          </details>
           ${pills ? `<div class="des-pills">${pills}</div>` : ""}
-        </div>`;
+        </article>`;
     });
   }
 
@@ -2465,6 +2486,12 @@ function renderIssuesPane() {
 
   host.innerHTML = bodyHtml;
   const aiBtn = document.getElementById("btn-run-ai-review");
+  if (aiBtn && host.querySelector(".scope-note")) {
+    const row = aiBtn.closest(".sec-hd");
+    row.classList.add("review-action");
+    host.querySelector(".scope-note").replaceWith(row);
+    row.querySelector("span").textContent = "修复仅写入工作副本";
+  }
   if (aiBtn) aiBtn.addEventListener("click", runAiSemanticReview);
   host.querySelectorAll("[data-adopt-eco]").forEach((btnAdopt) => {
     btnAdopt.addEventListener("click", (e) => {
@@ -2483,6 +2510,7 @@ function renderIssuesPane() {
   });
   host.querySelectorAll("[data-focus-des], [data-focus-net]").forEach((elItem) => {
     elItem.addEventListener("click", (e) => {
+      if (e.target.closest(".finding details")) return;
       const netPill = e.target.closest("[data-pill-net]");
       if (netPill) {
         e.stopPropagation();
@@ -2504,10 +2532,10 @@ function renderIssuesPane() {
 
 function renderExecSteps(stateMap = {}) {
   const defs = [
-    { id: "topology", title: "1. 拓扑隔离与约束锁", defMsg: "切割最小影响子图并冻结非变动区" },
-    { id: "planner", title: "2. 自愈选型与立创查库", defMsg: "匹配经核验 Basic Part 方案" },
-    { id: "executor", title: "3. 快照执行与实机 DRC", defMsg: "format validate 及桌面客户端校验" },
-    { id: "auditor", title: "4. 健康分复验与字节回滚", defMsg: "三端 Diff 验收或 SHA-256 复原" },
+    { id: "topology", title: "确定改版范围", defMsg: "沿网络查找相关器件，锁定其余器件的位置" },
+    { id: "planner", title: "核对规格和物料", defMsg: "从已核验的立创基础库清单匹配替代料" },
+    { id: "executor", title: "备份并修改工作副本", defMsg: "检查文件格式。启用桌面联动后再运行 DRC" },
+    { id: "auditor", title: "比对修改结果", defMsg: "检查变更范围，失败时回滚并核对文件摘要" },
   ];
   document.getElementById("exec-steps").innerHTML = defs.map((d, i) => {
     const st = stateMap[d.id] || { cls: "", msg: d.defMsg };
@@ -2761,6 +2789,7 @@ async function loadCurrentProjectViews(instruction, targets, hops, _liveRecommen
     loadOfficialViewerProject(null, "baseline", expectedEpoch);
   } catch (err) {
     if (err?.name === "AbortError" || expectedEpoch !== S.projectEpoch) return;
+    document.getElementById("top-status").className = "status-chip crit";
     document.getElementById("top-status-text").textContent = "工程加载失败";
     document.getElementById("issues-host").innerHTML =
       `<div class="summary-box crit"><div class="summary-title">工程载入失败</div><div class="summary-sub">${esc(err?.message || "未知网络或解析错误")}</div></div>`;
@@ -2901,6 +2930,7 @@ async function bootstrap() {
     }
   } catch (err) {
     document.getElementById("picker-name").textContent = "服务端连接异常";
+    document.getElementById("top-status").className = "status-chip crit";
     document.getElementById("top-status-text").textContent = "初始化失败";
     document.getElementById("issues-host").innerHTML =
       `<div class="summary-box crit"><div class="summary-title">工作台初始化失败</div><div class="summary-sub">${esc(err?.message || "无法连接后端服务，请刷新重试")}</div></div>`;
@@ -3542,7 +3572,7 @@ async function runAiSemanticReview() {
     renderIssuesPane();
   } catch (e) {
     if (epoch !== S.projectEpoch) return;
-    alert("运行方向 9 AI 深度审图前，请先在右上角 ⚙ 填写 API Key（或配置本机 .env）：\n" + e.message);
+    alert("运行深度审图前，请先在右上角设置中配置模型：\n" + e.message);
     mask.classList.add("open");
     loadMcpConfigPreview();
   } finally {
@@ -3658,6 +3688,6 @@ document.getElementById("btn-activate-eda").addEventListener("click", async () =
 
 </script>
 <script src="/studio/review.js"></script>
-<script>switchView(location.hash === "#3d" ? "3d" : "pcb"); bootstrap();</script>
+<script>switchView(startView()); bootstrap();</script>
 </body>
 </html>

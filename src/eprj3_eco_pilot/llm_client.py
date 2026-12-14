@@ -308,6 +308,12 @@ def _safe_choice_message(data: Any) -> dict[str, Any]:
     if not isinstance(first, dict):
         return {}
     msg = first.get("message")
+    reason = first.get("finish_reason")
+    if data.get("error") is not None or reason not in (None, "stop", "tool_calls"):
+        kind = reason if reason in ("length", "content_filter") else "error"
+        raise RuntimeError(f"模型未正常完成响应（{kind}），本轮结果已丢弃")
+    if reason == "tool_calls" and not (isinstance(msg, dict) and msg.get("tool_calls")):
+        raise RuntimeError("模型声明调用工具，但没有完整调用")
     return msg if isinstance(msg, dict) else {}
 
 
@@ -536,7 +542,8 @@ def _stream_collect_chat_completion(
             body_bytes = sr.read()
             return httpx.Response(sr.status_code, content=body_bytes, headers=sr.headers, request=sr.request)
         req_ref = sr.request
-        hdr_ref = sr.headers
+        reason = None
+        done = False
         for raw_line in sr.iter_lines():
             if not raw_line:
                 continue
@@ -544,14 +551,17 @@ def _stream_collect_chat_completion(
             if not line.startswith("data:"):
                 continue
             data_str = line[5:].strip()
-            if not data_str or data_str == "[DONE]":
+            if data_str == "[DONE]":
+                done = True
+                break
+            if not data_str:
                 continue
             try:
                 chunk = json.loads(data_str)
             except json.JSONDecodeError:
-                continue
-            if not isinstance(chunk, dict):
-                continue
+                raise RuntimeError("流式响应含损坏的 JSON 分片") from None
+            if not isinstance(chunk, dict) or chunk.get("error") is not None:
+                raise RuntimeError("流式响应报告错误，本轮结果已丢弃")
             if chunk.get("id"):
                 resp_id = str(chunk["id"])
             if chunk.get("model"):
@@ -559,35 +569,57 @@ def _stream_collect_chat_completion(
             if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
                 usage_obj = dict(chunk["usage"])
             choices = chunk.get("choices")
-            if not isinstance(choices, list) or not choices:
+            if choices == [] or (choices is None and "usage" in chunk):
                 continue
-            first = choices[0] if isinstance(choices[0], dict) else {}
-            delta = first.get("delta") if isinstance(first.get("delta"), dict) else {}
+            if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+                raise RuntimeError("流式响应的候选分片无效")
+            if reason is not None:
+                raise RuntimeError("流式响应结束后仍有内容")
+            first = choices[0]
+            reason = first.get("finish_reason")
+            delta = first.get("delta") or {}
+            if not isinstance(delta, dict):
+                raise RuntimeError("流式响应增量格式无效")
             if isinstance(delta.get("content"), str) and delta["content"]:
                 content_parts.append(delta["content"])
             if isinstance(delta.get("reasoning_content"), str) and delta["reasoning_content"]:
                 reasoning_parts.append(delta["reasoning_content"])
             raw_tcs = delta.get("tool_calls")
-            if isinstance(raw_tcs, list):
-                for pos, tc_delta in enumerate(raw_tcs):
-                    if not isinstance(tc_delta, dict):
-                        continue
-                    idx = _safe_int(tc_delta.get("index"), pos)
+            if raw_tcs is not None:
+                if not isinstance(raw_tcs, list):
+                    raise RuntimeError("流式工具列表无效")
+                for tc_delta in raw_tcs:
+                    idx = tc_delta.get("index") if isinstance(tc_delta, dict) else None
+                    if type(idx) is not int or idx < 0:
+                        raise RuntimeError("流式工具缺少有效索引")
                     slot = tc_by_index.setdefault(
                         idx,
                         {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
                     )
                     if tc_delta.get("id"):
+                        if slot["id"] and slot["id"] != tc_delta["id"]:
+                            raise RuntimeError("同一流式索引对应多个工具调用")
                         slot["id"] = str(tc_delta["id"])
                     if tc_delta.get("type"):
                         slot["type"] = str(tc_delta["type"])
                     fn_d = tc_delta.get("function")
+                    if fn_d is not None and not isinstance(fn_d, dict):
+                        raise RuntimeError("流式工具函数格式无效")
                     if isinstance(fn_d, dict):
+                        if fn_d.get("arguments") is not None and not isinstance(fn_d["arguments"], str):
+                            raise RuntimeError("流式工具参数分片格式无效")
                         if fn_d.get("name"):
                             slot["function"]["name"] += str(fn_d["name"])
                         if isinstance(fn_d.get("arguments"), str):
                             slot["function"]["arguments"] += fn_d["arguments"]
 
+    if not done and reason is None:
+        raise RuntimeError("流式响应提前断开，缺少结束标志")
+    if tc_by_index and sorted(tc_by_index) != list(range(len(tc_by_index))):
+        raise RuntimeError("流式工具调用索引不连续")
+    # 部分兼容网关只发送 [DONE]。服务端显式给出的结束原因优先。
+    if reason is None:
+        reason = "tool_calls" if tc_by_index else "stop"
     message_out: dict[str, Any] = {
         "role": "assistant",
         "content": "".join(content_parts),
@@ -607,7 +639,7 @@ def _stream_collect_chat_completion(
         "id": resp_id,
         "object": "chat.completion",
         "model": model_name,
-        "choices": [{"index": 0, "message": message_out, "finish_reason": "tool_calls" if tc_by_index else "stop"}],
+        "choices": [{"index": 0, "message": message_out, "finish_reason": reason}],
         "usage": usage_obj,
     }
     return httpx.Response(
@@ -616,6 +648,64 @@ def _stream_collect_chat_completion(
         headers={"Content-Type": "application/json"},
         request=req_ref,
     )
+
+
+def _unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("字段重复")
+    return obj
+
+
+def _validate_argument(value: Any, schema: dict) -> None:
+    """检查本项目工具声明使用的类型、必填字段、数组元素和枚举。"""
+    kind = schema.get("type")
+    valid = {"object": dict, "array": list, "string": str, "integer": int,
+             "number": (int, float), "boolean": bool, "null": type(None)}
+    if kind and (kind not in valid or not isinstance(value, valid[kind])
+                 or (isinstance(value, bool) and kind != "boolean")):
+        raise ValueError("参数类型不符")
+    if "enum" in schema and value not in schema["enum"]:
+        raise ValueError("枚举值无效")
+    if isinstance(value, dict):
+        props = schema.get("properties", {})
+        if any(k not in value for k in schema.get("required", [])):
+            raise ValueError("缺少必填参数")
+        for key, item in value.items():
+            if key not in props and schema.get("additionalProperties", "properties" not in schema) is False:
+                raise ValueError("未声明的参数")
+            _validate_argument(item, props.get(key, {}))
+    if isinstance(value, list):
+        if len(value) < schema.get("minItems", 0):
+            raise ValueError("参数列表过短")
+        for item in value:
+            _validate_argument(item, schema.get("items", {}))
+
+
+def _checked_calls(calls: list[dict], tools: list[dict]) -> list[tuple[str, dict]]:
+    """整批预检。第二个调用无效时，第一个也不应产生副作用。"""
+    specs = {t["function"]["name"]: t["function"].get("parameters", {}) for t in tools}
+    result = []
+    ids = set()
+    for call in calls:
+        fn = call.get("function")
+        name = fn.get("name") if isinstance(fn, dict) else None
+        if call.get("type", "function") != "function" or not isinstance(name, str) or name not in specs:
+            raise RuntimeError("模型请求了未声明的工具")
+        if not isinstance(call["id"], str) or call["id"] in ids:
+            raise RuntimeError("工具调用标识无效或重复")
+        ids.add(call["id"])
+        raw = fn.get("arguments")
+        try:
+            args = json.loads(raw, object_pairs_hook=_unique_fields) if isinstance(raw, str) else raw
+            if not isinstance(args, dict):
+                raise ValueError("需要参数对象")
+            json.dumps(args, allow_nan=False)
+            _validate_argument(args, specs[name])
+        except (ValueError, TypeError, RecursionError):
+            raise RuntimeError(f"工具 {name} 的参数无效，本轮未执行任何工具") from None
+        result.append((name, args))
+    return result
 
 
 class UnifiedLLMClient:
@@ -942,10 +1032,12 @@ class UnifiedLLMClient:
                 msg = _safe_choice_message(data)
                 raw_tool_calls = msg.get("tool_calls")
                 tool_calls: list[dict[str, Any]] = []
-                if isinstance(raw_tool_calls, list):
+                if raw_tool_calls is not None:
+                    if not isinstance(raw_tool_calls, list):
+                        raise RuntimeError("工具调用列表格式无效")
                     for idx, tc in enumerate(raw_tool_calls):
                         if not isinstance(tc, dict):
-                            continue
+                            raise RuntimeError("工具调用格式无效")
                         tc_copy = dict(tc)
                         if not tc_copy.get("id"):
                             tc_copy["id"] = f"call_{round_idx}_{idx}"
@@ -960,23 +1052,8 @@ class UnifiedLLMClient:
                 conv.append(assistant_msg)
 
                 if tool_calls:
-                    for idx, tc in enumerate(tool_calls):
-                        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
-                        fn_name = str(fn.get("name") or "")
-                        raw_args = fn.get("arguments")
-                        if isinstance(raw_args, dict):
-                            args_dict = raw_args
-                        else:
-                            try:
-                                args_dict = json.loads(str(raw_args or "{}"))
-                                if not isinstance(args_dict, dict):
-                                    args_dict = {}
-                            except Exception:
-                                try:
-                                    args_dict = extract_json_object(str(raw_args or "{}"))
-                                except Exception:
-                                    args_dict = {}
-
+                    checked = _checked_calls(tool_calls, tools)
+                    for tc, (fn_name, args_dict) in zip(tool_calls, checked, strict=True):
                         result_text = tool_executor(fn_name, args_dict)
                         tool_trace.append(
                             {

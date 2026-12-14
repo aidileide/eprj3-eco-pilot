@@ -9,6 +9,52 @@ let yaw, tilt, zoom, span, drag, meshes = [], parts = new Map();
 const clamp = (n,a,b) => Math.min(b, Math.max(a,n));
 const note = $("orbit-note");
 
+// 每项严重问题标一个位号。按相机投影，背面和相互遮挡的标签不显示。
+const marks = $("board-marks"), toggle = $("toggle-marks");
+let anchors = [];
+toggle.onclick = () => {
+  toggle.setAttribute("aria-pressed", String(toggle.getAttribute("aria-pressed") !== "true"));
+  render();
+};
+function buildMarkers() {
+  const report = state.showingBaseline ? state.signoffBefore : state.signoffAfter || state.signoffBefore;
+  const used = new Set();
+  for (const item of report?.findings || []) {
+    if (item.severity !== "CRITICAL") continue;
+    const des = item.designators?.find(id => parts.has(id) && !used.has(id));
+    if (!des) continue;
+    used.add(des);
+    const el = document.createElement("button");
+    el.type = "button";
+    el.textContent = des;
+    el.title = item.title;
+    el.setAttribute("aria-label", "定位 " + des + " · " + item.title);
+    el.onclick = () => pick(des);
+    marks.append(el);
+    anchors.push({el, part: parts.get(des)});
+    if (anchors.length === 8) break;
+  }
+  toggle.hidden = !anchors.length;
+}
+function positionMarkers(w,h) {
+  const taken = [];
+  const enabled = toggle.getAttribute("aria-pressed") === "true";
+  for (const {el,part} of anchors) {
+    const side = part.bot ? -1 : 1;
+    const v = new T.Vector3(part.x,part.y,side*(half+12)).project(camera);
+    const x = Math.round((v.x+1)*w/2), y = Math.round((1-v.y)*h/2);
+    const dy = y > h*.54 ? 1 : -1;
+    const labelY = y + dy * 45;
+    el.hidden = !enabled || side*Math.cos(tilt)<.18 || x<34 || x>w-34 || labelY<68 || labelY>h-74 ||
+      taken.some(([px,py])=>Math.abs(px-x)<(w<540?48:70) && Math.abs(py-labelY)<33);
+    if (el.hidden) continue;
+    taken.push([x,labelY]);
+    el.classList.toggle("below",dy>0);
+    el.style.left = x+"px";
+    el.style.top = labelY+"px";
+  }
+}
+
 function render() {
   if (pending || host.hidden || !model) return;
   pending = true;
@@ -28,12 +74,39 @@ function render() {
     camera.lookAt(target);
     camera.updateProjectionMatrix();
     renderer.render(scene,camera);
+    positionMarkers(w,h);
   });
 }
-function reset(angle=34, rotation=-13) {
-  yaw=rotation*rad; tilt=angle*rad; zoom=1; target.set(0,0,0); render();
+// 相机转场只改变观察位置。拖动、缩放、换板和键盘操作立即打断。
+let motion = 0;
+function interrupt() {
+  cancelAnimationFrame(motion);
+  motion = 0;
 }
-function scale(k) { zoom=clamp(zoom*k,.3,18); render(); }
+function moveCamera(x,y,nextTilt,nextYaw,nextZoom,animate=true) {
+  interrupt();
+  if (!animate || !Number.isFinite(zoom) || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    target.set(x,y,0); tilt=nextTilt; yaw=nextYaw; zoom=nextZoom; render();
+    return;
+  }
+  const begin = performance.now(), from = target.clone(), to = new T.Vector3(x,y,0);
+  const a = yaw, b = tilt, z = zoom;
+  const turn = Math.atan2(Math.sin(nextYaw-a),Math.cos(nextYaw-a));
+  function step(now) {
+    const t = clamp((now-begin)/420,0,1), u = t*t*(3-2*t);
+    target.lerpVectors(from,to,u);
+    tilt = b + (nextTilt-b)*u;
+    yaw = a + turn*u;
+    zoom = z * Math.pow(nextZoom/z,u);
+    render();
+    motion = t < 1 ? requestAnimationFrame(step) : 0;
+  }
+  motion = requestAnimationFrame(step);
+}
+function reset(angle=36, rotation=-17, animate=true) {
+  moveCamera(0,0,angle*rad,rotation*rad,1,animate);
+}
+function scale(k) { interrupt(); zoom=clamp(zoom*k,.3,18); render(); }
 function hit(e) {
   const r=canvas.getBoundingClientRect(), ray=new T.Raycaster();
   ray.setFromCamera({x:2*(e.clientX-r.left)/r.width-1,y:1-2*(e.clientY-r.top)/r.height},camera);
@@ -58,6 +131,7 @@ function init() {
   canvas.onwheel=e=>{e.preventDefault();scale(Math.exp(-clamp(e.deltaY,-180,180)*.0017));};
   canvas.onpointerdown=e=>{
     if (!model) return;
+    interrupt();
     canvas.setPointerCapture(e.pointerId);
     drag={x:e.clientX,y:e.clientY,yaw,tilt,position:target.clone(),pan:e.shiftKey||e.button===2};
   };
@@ -82,6 +156,7 @@ function init() {
     drag=null;
   };
   canvas.onkeydown=e=>{
+    interrupt();
     switch(e.key){
       case "Home":reset();break;
       case "+":case "=":scale(1.2);break;
@@ -101,6 +176,7 @@ function init() {
 }
 
 function dispose() {
+  interrupt();
   if (!model) return;
   scene.remove(model);
   model.traverse(o=>{
@@ -286,6 +362,7 @@ export function show(s,onPick,center){
     dispose(); current=state.overview;
   }
   const title=$("orbit-title");
+  marks.replaceChildren(); toggle.hidden=true; anchors=[];
   if (!current?.bounds?.width || !current.bounds.height || !current.render_data){
     title.textContent=current?"此工程缺少有效板框":"等待载入工程…";note.textContent="";
     canvas.style.visibility="hidden";return;
@@ -293,13 +370,13 @@ export function show(s,onPick,center){
   if(!renderer)init();
   if(!model){
     try { build(); } catch(e){dispose();throw e;}
-    if (epoch!==state.projectEpoch){reset();epoch=state.projectEpoch;}
+    if (epoch!==state.projectEpoch){reset(36,-17,false);epoch=state.projectEpoch;}
   }
   canvas.style.visibility="visible";
+  buildMarkers();
   const active=parts.get(state.selectedDes);
   if(center && active){
-    target.set(active.x,active.y,0);tilt=(active.bot?153:27)*rad;
-    zoom=clamp(span/(active.size*5),1.3,5);
+    moveCamera(active.x,active.y,(active.bot?153:27)*rad,yaw,clamp(span/(active.size*5),1.3,5));
   }
   const mods=new Map(state.diffVisible?(state.lastRun?.eco_diff?.modified_components||[])
     .map(m=>[m.designator,m.changes?.value?0x79dfff:0xffdb6d]):[]);
@@ -312,6 +389,6 @@ export function show(s,onPick,center){
   if(inst.instanceColor)inst.instanceColor.needsUpdate=true;
   title.textContent=active?state.selectedDes+"  ·  "+active.c.value:
     current.board_width_mm+" × "+current.board_height_mm+" mm  ·  "+"PCB "+current.pcb_parts_count+" 个封装";
-  note.textContent="封装与位号示意 · 板厚假设 1.6 mm  /  拖动旋转，右键平移，滚轮缩放";
+  note.textContent="近似封装 · 假设板厚 1.6 mm　/　拖动旋转，滚轮缩放";
   render();
 }

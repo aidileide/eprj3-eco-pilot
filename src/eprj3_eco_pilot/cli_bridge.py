@@ -12,6 +12,8 @@ from urllib.parse import unquote
 
 from pydantic import BaseModel, Field
 
+from .pcb_identity import match_pcb
+
 
 class LcedaCliError(RuntimeError):
     """调用 `lceda-pro` CLI 失败或返回非 ok 信封时抛出的异常。"""
@@ -49,14 +51,11 @@ def resolve_primary_pcb_target(project: Any) -> tuple[str | None, str | None]:
     index_data = getattr(project, "index_data", None)
     profile = index_data.get("profile") if isinstance(index_data, dict) else None
     pcbs_meta = profile.get("pcbs") if isinstance(profile, dict) else None
-    if isinstance(pcbs_meta, dict):
-        for entry in pcbs_meta.values():
-            if not isinstance(entry, dict):
-                continue
-            p_uuid = str(entry.get("uuid") or "").strip()
-            p_title = str(entry.get("title") or entry.get("name") or "").strip()
-            if stem in (p_title, p_uuid):
-                return (p_uuid or None), (p_title or stem or None)
+    selected = match_pcb(stem, pcbs_meta)
+    if selected:
+        uuid = str(selected.get("uuid") or "").strip()
+        title = str(selected.get("title") or selected.get("name") or "").strip()
+        return uuid or None, title or stem
     return None, (stem or None)
 
 
@@ -476,10 +475,16 @@ const pcbs = await eda.dmt_Pcb.getAllPcbsInfo();
 if (!pcbs || !pcbs.length) return { hasPcb: false };
 const pcbLabel = p => String(p?.title || p?.name || '');
 let selectedPcb = pcbs[0];
+const matches = preferredPcbUuid ? pcbs.filter(p => p?.uuid === preferredPcbUuid)
+  : preferredPcbTitle ? pcbs.filter(p => pcbLabel(p) === preferredPcbTitle) : [];
+if (preferredPcbUuid && matches.length !== 1)
+  throw new Error('PCB UUID 未命中唯一目标，已停止操作');
 if (pcbs.length > 1) {
-  const matched =
-    (preferredPcbUuid && pcbs.find(p => p?.uuid === preferredPcbUuid)) ||
-    (preferredPcbTitle && pcbs.find(p => pcbLabel(p) === preferredPcbTitle));
+  if (!preferredPcbUuid && (__WRITE_PCB__ || importToPcb || rebuildPours))
+    throw new Error('多板工程写入需要唯一 PCB UUID');
+  if (preferredPcbTitle && matches.length !== 1)
+    throw new Error('PCB 标题未命中唯一目标，已停止操作');
+  const matched = matches[0];
   if (matched) {
     selectedPcb = matched;
     await openReady(selectedPcb.uuid);
@@ -534,7 +539,7 @@ if (rebuildPours && existingPours.length > 0) {
   const poured = await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
   pouredRegions = Array.isArray(poured) ? poured.length : 0;
 }
-""" + ("" if read_only else _PCB_SAVE) + r"""
+""".replace("__WRITE_PCB__", "false" if read_only else "true") + ("" if read_only else _PCB_SAVE) + r"""
 try { await eda.dmt_EditorControl.zoomToBoardOutline(); } catch (e) {
   try { await eda.dmt_EditorControl.zoomToAllPrimitives(); } catch (e2) {}
 }

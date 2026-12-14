@@ -7,6 +7,7 @@ import secrets
 from pathlib import Path
 from typing import Any
 
+from .pcb_identity import match_pcb
 from eprj3_eco_pilot.models import (
     BoardOutline,
     Eprj3Document,
@@ -427,16 +428,9 @@ def _select_primary_board_files(
             best_pcb_des: set[str] = set()
             if selected_pcb:
                 best_pf = selected_pcb[0]
-                pcbs_meta = profile.get("pcbs")
-                if isinstance(pcbs_meta, dict):
-                    for p_entry in pcbs_meta.values():
-                        if not isinstance(p_entry, dict):
-                            continue
-                        p_title = str(p_entry.get("title") or "")
-                        p_uuid = str(p_entry.get("uuid") or "")
-                        if best_pf.stem in (p_title, p_uuid) and p_entry.get("board"):
-                            pcb_board_uuid = str(p_entry["board"])
-                            break
+                selected = match_pcb(best_pf.stem, profile.get("pcbs"))
+                if selected:
+                    pcb_board_uuid = str(selected.get("board") or "")
                 try:
                     p_comps, *_ = _extract_pcb_data(parse_container_file(best_pf))
                     best_pcb_des = {c.designator for c in p_comps if c.designator}
