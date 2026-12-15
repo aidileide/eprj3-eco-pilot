@@ -1,0 +1,81 @@
+{
+  "name": "EdgeSense-S3-4L",
+  "owner_uuid": "27eb92d54c8d51d507b7cb2d029e91ef",
+  "creator_uuid": "27eb92d54c8d51d507b7cb2d029e91ef",
+  "created_at": "2026-12-15 19:07:39",
+  "updated_at": "2026-12-15 19:07:39",
+  "modifier_uuid": "27eb92d54c8d51d507b7cb2d029e91ef",
+  "content": "",
+  "archive": false,
+  "cbb_project": 0,
+  "thumb": "",
+  "ticket": 1,
+  "g_ticket": 1,
+  "boards": [],
+  "block_symbol_attrs_groups": {},
+  "default_sheet": "",
+  "branch_uuid": "",
+  "pcb_count": 1,
+  "format": "folder",
+  "profile": {
+    "boards": {
+      "aed0b61ef951e25c": {
+        "uuid": "aed0b61ef951e25c",
+        "title": "Board1",
+        "zIndex": 1
+      }
+    },
+    "schematics": {
+      "458bac249ce6246e": {
+        "uuid": "458bac249ce6246e",
+        "name": "Schematic1",
+        "board": "aed0b61ef951e25c",
+        "source": "",
+        "version": "1797332918312",
+        "updateTime": 1797332918312
+      }
+    },
+    "sheets": {
+      "083faf6c1fa70082": {
+        "uuid": "083faf6c1fa70082",
+        "title": "ESP32S3_Sensors_ADC",
+        "schematic_uuid": "458bac249ce6246e",
+        "zIndex": 1,
+        "source": "",
+        "version": "1797332917639",
+        "updateTime": 1797332917639
+      },
+      "b60c9663e61f969f": {
+        "uuid": "b60c9663e61f969f",
+        "title": "USBC_PD20V_PowerTree",
+        "schematic_uuid": "458bac249ce6246e",
+        "zIndex": 1.5,
+        "source": "",
+        "version": "1797332918312",
+        "updateTime": 1797332918312
+      }
+    },
+    "pcbs": {
+      "ee84497932b763ea": {
+        "uuid": "ee84497932b763ea",
+        "title": "PCB1",
+        "board": "aed0b61ef951e25c",
+        "parent_uuid": "",
+        "source": "",
+        "version": "1797333949049",
+        "updateTime": 1797333949049
+      }
+    },
+    "panels": {},
+    "blockSymbols": {},
+    "owner": {
+      "uuid": "27eb92d54c8d51d507b7cb2d029e91ef"
+    },
+    "simSchematics": {},
+    "simulations": {}
+  },
+  "config": {
+    "defaultSheet": "",
+    "settings": {}
+  }
+}

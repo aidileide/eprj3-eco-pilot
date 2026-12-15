@@ -5,6 +5,12 @@ from __future__ import annotations
 from eprj3_eco_pilot.discovery import discover_dividers
 from eprj3_eco_pilot.divider import divider, looks_like_divider_goal, parse_goal
 from eprj3_eco_pilot.divider_dc import ADCClockRequest, ADCRequest, DCRequest, plan_adc_clock, plan_dc
+from eprj3_eco_pilot.power_electronics import (
+    BuckFeedbackRequest,
+    CurrentShuntRequest,
+    plan_buck_feedback,
+    plan_current_shunt,
+)
 
 import json
 import math
@@ -36,6 +42,7 @@ from eprj3_eco_pilot.models import BomAuditReport, ImpactAnalysis, ProjectModel
 from eprj3_eco_pilot.pcb_dfm import run_pcb_dfm_audit
 from eprj3_eco_pilot.signoff import (
     ALL_VERIFIED_PARTS,
+    INDUSTRIAL_POWER_PARTS,
     VERIFIED_BASIC_PARTS,
     SignoffReport,
     find_basic_part,
@@ -46,7 +53,7 @@ from eprj3_eco_pilot.signoff import (
 
 EventCallback = Callable[[AgentEvent], None]
 
-# 直接从 signoff 共享已核验嘉立创基础库清单（52 项标准 E24 实测库）
+# 直接从 signoff 共享已核验嘉立创基础库 + 工业电源增补清单
 VERIFIED_LCSC_CATALOG: dict[str, dict[str, Any]] = {
     str(item["lcsc_part"]): {
         "name": str(item["manufacturer_part"]),
@@ -57,7 +64,7 @@ VERIFIED_LCSC_CATALOG: dict[str, dict[str, Any]] = {
         "lcsc_part_name": str(item["lcsc_part_name"]),
         "has_3d_model": bool(item.get("has_3d_model", True)),
     }
-    for item in ALL_VERIFIED_PARTS
+    for item in (*ALL_VERIFIED_PARTS, *INDUSTRIAL_POWER_PARTS)
 }
 
 _LCSC_PUBLIC_CACHE: dict[str, dict[str, Any] | None] = {}
@@ -161,6 +168,46 @@ def _physics_tools_schema() -> list[dict[str, Any]]:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "plan_buck_feedback",
+                "description": "只读核算 DC-DC 开关电源芯片（如 TPS54331/MP1584/SY8303）反馈分压最坏公差输出电压，穷举单阻 E24 修正方案并优选嘉立创基础库。",
+                "parameters": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "fb_net": {"type": "string", "description": "Buck 反馈网络名，如 BUCK_FB"},
+                        "vout_net": {"type": ["string", "null"], "description": "可选输出电源轨名，如 5V"},
+                        "vref_v": {"type": "number", "description": "芯片手册反馈基准电压 Vref (V)，如 TPS54331 为 0.8"},
+                        "target_vout_v": {"type": "number", "description": "期望标称输出电压 (V)，如 5.0"},
+                        "tolerance_pct": {"type": "number", "description": "输出允许总偏差 (%)，默认 3.0"},
+                        "resistor_pct": {"type": "number", "description": "电阻公差 (%)，默认 1.0"},
+                        "vref_pct": {"type": "number", "description": "基准公差 (%)，默认 1.5"},
+                    },
+                    "required": ["fb_net", "vref_v", "target_vout_v"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "plan_current_shunt",
+                "description": "只读核算低阻值检流电阻 I²R 热功耗降额、后端检流放大器 ADC 饱和边界与 IPC-2152 载流最小线宽，返回功率封装升级建议。",
+                "parameters": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "designator": {"type": "string", "description": "检流电阻位号，如 R9"},
+                        "max_current_a": {"type": "number", "description": "最大持续负载电流 (A)，如 5.0"},
+                        "amp_gain": {"type": "number", "description": "后端放大器电压增益 (V/V)，默认 50.0"},
+                        "adc_vref_v": {"type": "number", "description": "ADC 满量程参考电压 (V)，默认 3.3"},
+                        "max_power_derating": {"type": "number", "description": "热功耗降额上限，默认 0.70"},
+                    },
+                    "required": ["designator", "max_current_a"],
+                },
+            },
+        },
     ]
 
 
@@ -208,6 +255,18 @@ def _dispatch_physics_tool(project: ProjectModel, fn_name: str, args: dict[str, 
             clean = _coerce_clean_int_fields(args, ("bits", "adc_clock_hz"))
             req = ADCClockRequest.model_validate(clean)
             return _compact_solver_payload(plan_adc_clock(project, req))
+        except Exception as exc:
+            return {"error": str(exc)}
+    if fn_name == "plan_buck_feedback":
+        try:
+            req = BuckFeedbackRequest.model_validate(args)
+            return plan_buck_feedback(project, req)
+        except Exception as exc:
+            return {"error": str(exc)}
+    if fn_name == "plan_current_shunt":
+        try:
+            req = CurrentShuntRequest.model_validate(args)
+            return plan_current_shunt(project, req)
         except Exception as exc:
             return {"error": str(exc)}
     return None
@@ -1289,7 +1348,8 @@ class EcoPlannerAgent:
 
         log("plan_start", "started", f"正在使用引擎 [{request.provider}] 解析指令并规划最小变更动作...")
         inst = request.instruction
-        if not request.explicit_actions and not parse_goal(inst) and looks_like_divider_goal(inst):
+        is_full_board_heal = any(kw in inst.lower() for kw in ("排雷", "自愈", "急救", "signoff", "autoheal"))
+        if not request.explicit_actions and not is_full_board_heal and not parse_goal(inst) and looks_like_divider_goal(inst):
             # 两种规划器共用前置检查，避免未复算的分压任务退化成成功的空操作。
             # “不修改 R58，只调整输出”仍是改版；“只允许修改…”仅是范围限制。
             intent = re.sub(r"不修改|只允许修改", "", inst)

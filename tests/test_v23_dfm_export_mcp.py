@@ -28,9 +28,9 @@ CASE4_4LAYER_DIR = REPO_ROOT / "examples" / "case4-4layer-294part-audit" / "boar
 
 
 def test_pcb_dfm_audit_across_all_five_boards() -> None:
-    """验证 5 块官方真板均可无报错完成 PCB DFM 物理工艺体检并准确区分 2L/4L。"""
+    """验证 8 块内置工业/官方真板均可无报错完成 PCB DFM 物理工艺体检并准确区分 2L/4L。"""
     specs = discover_cases()
-    assert len(specs) == 6
+    assert len(specs) == 8
 
     by_id: dict[str, dict[str, object]] = {}
     for spec in specs:
@@ -107,6 +107,8 @@ def test_mcp_jsonrpc_protocol_and_tools(tmp_path: Path) -> None:
         "plan_adc_clock",
         "plan_divider_dc",
         "analyze_voltage_divider",
+        "plan_buck_feedback",
+        "plan_current_shunt",
         "signoff_eprj3",
         "inspect_eprj3_bom_cost",
         "compute_eco_impact",

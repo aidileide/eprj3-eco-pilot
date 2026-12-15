@@ -28,6 +28,7 @@ from eprj3_eco_pilot.netlist import compare_protel_pins
 from eprj3_eco_pilot.pcb_dfm import run_pcb_dfm_audit, verify_track_widening_clearance
 from eprj3_eco_pilot.signoff import (
     ALL_VERIFIED_PARTS,
+    INDUSTRIAL_POWER_PARTS,
     SignoffReport,
     normalize_footprint,
     parse_capacitance_farads,
@@ -65,7 +66,7 @@ _SMD_PKG_RE = re.compile(r"(?<!\d)(0201|0402|0603|0805|1206|1210|2010|2512)(?!\d
 
 _VERIFIED_KIND_BY_LCSC: dict[str, str] = {
     str(item["lcsc_part"]).upper(): str(item["kind"]).upper()
-    for item in ALL_VERIFIED_PARTS
+    for item in (*ALL_VERIFIED_PARTS, *INDUSTRIAL_POWER_PARTS)
     if item.get("lcsc_part") and item.get("kind")
 }
 

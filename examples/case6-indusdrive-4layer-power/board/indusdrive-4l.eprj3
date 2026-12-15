@@ -1,0 +1,90 @@
+{
+  "name": "IndusDrive-4L",
+  "owner_uuid": "dc004fd9ae66ea7b55dec7b08e2b8447",
+  "creator_uuid": "dc004fd9ae66ea7b55dec7b08e2b8447",
+  "created_at": "2026-12-15 17:19:21",
+  "updated_at": "2026-12-15 17:19:21",
+  "modifier_uuid": "dc004fd9ae66ea7b55dec7b08e2b8447",
+  "content": "",
+  "archive": false,
+  "cbb_project": 0,
+  "thumb": "",
+  "ticket": 1,
+  "g_ticket": 1,
+  "boards": [],
+  "block_symbol_attrs_groups": {},
+  "default_sheet": "",
+  "branch_uuid": "",
+  "pcb_count": 1,
+  "format": "folder",
+  "profile": {
+    "boards": {
+      "53b9b933bc0c0430": {
+        "uuid": "53b9b933bc0c0430",
+        "title": "Board1",
+        "zIndex": 1
+      }
+    },
+    "schematics": {
+      "22af842ae37be78a": {
+        "uuid": "22af842ae37be78a",
+        "name": "Schematic1",
+        "board": "53b9b933bc0c0430",
+        "source": "",
+        "version": "1797326464582",
+        "updateTime": 1797326464582
+      }
+    },
+    "sheets": {
+      "469e4327c0f6f895": {
+        "uuid": "469e4327c0f6f895",
+        "title": "Fieldbus_CAN_RS485_USB",
+        "schematic_uuid": "22af842ae37be78a",
+        "zIndex": 1,
+        "source": "",
+        "version": "1797326463891",
+        "updateTime": 1797326463891
+      },
+      "48b7f0d474df7b92": {
+        "uuid": "48b7f0d474df7b92",
+        "title": "MCU_STM32G4_Sense",
+        "schematic_uuid": "22af842ae37be78a",
+        "zIndex": 1.3333333,
+        "source": "",
+        "version": "1797326464582",
+        "updateTime": 1797326464582
+      },
+      "e99f59c362c76070": {
+        "uuid": "e99f59c362c76070",
+        "title": "Power_24V_Buck",
+        "schematic_uuid": "22af842ae37be78a",
+        "zIndex": 1.6666666,
+        "source": "",
+        "version": "1797326433882",
+        "updateTime": 1797326433882
+      }
+    },
+    "pcbs": {
+      "14262c1277434614": {
+        "uuid": "14262c1277434614",
+        "title": "PCB1",
+        "board": "53b9b933bc0c0430",
+        "parent_uuid": "",
+        "source": "",
+        "version": "1797332646793",
+        "updateTime": 1797332646793
+      }
+    },
+    "panels": {},
+    "blockSymbols": {},
+    "owner": {
+      "uuid": "dc004fd9ae66ea7b55dec7b08e2b8447"
+    },
+    "simSchematics": {},
+    "simulations": {}
+  },
+  "config": {
+    "defaultSheet": "",
+    "settings": {}
+  }
+}

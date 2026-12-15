@@ -1,0 +1,23 @@
+{
+  "case_id": "case7-edgesense-s3-4layer-pd",
+  "order": -1,
+  "title": "Case 7 (4层无线PD): ESP32-S3 + 20V USB-C PD 双电源域边缘传感节点 — 过压/跨域倒灌排雷与自愈",
+  "short_title": "4层无线PD双域节点排雷自愈",
+  "board_name": "EdgeSense-S3-4L 无线传感节点 (4层 · 45器件)",
+  "scenario_tag": "4层无线PD",
+  "category": "4层无线混合信号 + USB-C PD 20V / 双电源域倒灌 / ADC 过压排雷",
+  "project_dir": "board",
+  "target_designators": ["C3", "R12", "R13", "R15"],
+  "hops": 1,
+  "instruction": "投产前无线节点排雷与降本自愈：检出 20V USB-C PD 输入 16V 电容耐压隐患、20V 遥测分压超 ESP32-S3 3.3V ADC 耐压红线以及 3V3_AON/3V3_SW 跨域 I2C 休眠倒灌，原地修正并平替可扩展库阻容，锁定全部 45 颗 PCB 器件零漂移",
+  "expected_status": "PASSED",
+  "expected_rollback": false,
+  "lock_board_outline": true,
+  "live_recommended": true,
+  "keep_window_open": true,
+  "highlights": [
+    "全新实机 4 层无线边缘传感板（80×55mm · 2 页原理图 · 45 器件 · 1069 铜线 · 117 过孔 · ESP32-S3 天线伸出板边净空 + L15 GND / L16 3V3_AON 实铜平面），嘉立创实机 SCH/PCB DRC 双归零",
+    "揪出 3 项传统 DRC=0 的高隐蔽陷阱：VBUS_20V 挂 16V 电容(C3)、20V 遥测 100k/22k 输出 3.61V 击穿 ESP32-S3 3.3V IO(R15→15k C22809=2.61V)、BMP280(3V3_SW) 被 R12/R13 上拉至 3V3_AON 引发休眠倒灌",
+    "同步平替 3 组扩展库阻容（C14675/C22548/C105579，立省 ¥60 换料费），原地零位移锁死全部 45 颗封装与天线净空"
+  ]
+}

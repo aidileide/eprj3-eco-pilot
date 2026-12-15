@@ -52,7 +52,14 @@ def _mock_responses(monkeypatch: pytest.MonkeyPatch, payloads: list[dict[str, An
 
 def test_physics_tools_schema_and_dispatch() -> None:
     names = [t["function"]["name"] for t in _physics_tools_schema()]
-    assert names == ["discover_dividers", "plan_divider_dc", "plan_adc_sampling", "plan_adc_clock"]
+    assert names == [
+        "discover_dividers",
+        "plan_divider_dc",
+        "plan_adc_sampling",
+        "plan_adc_clock",
+        "plan_buck_feedback",
+        "plan_current_shunt",
+    ]
 
     proj = load_project(LOADTAP)
     disc = _dispatch_physics_tool(proj, "discover_dividers", {})

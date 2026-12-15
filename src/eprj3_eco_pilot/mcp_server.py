@@ -5,6 +5,12 @@ from __future__ import annotations
 from eprj3_eco_pilot.divider import divider, parse_goal
 from eprj3_eco_pilot.discovery import discover_dividers
 from eprj3_eco_pilot.divider_dc import ADCClockRequest, ADCRequest, DCRequest, plan_adc_clock, plan_dc
+from eprj3_eco_pilot.power_electronics import (
+    BuckFeedbackRequest,
+    CurrentShuntRequest,
+    plan_buck_feedback,
+    plan_current_shunt,
+)
 
 import json
 import sys
@@ -32,7 +38,16 @@ _SUPPORTED_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", MCP_PROTOCOL_VE
 _STATELESS_VERSION = "2026-07-28"
 _DISCOVERY_VERSIONS = [_STATELESS_VERSION, *reversed(_SUPPORTED_VERSIONS)]
 _META_KEY = "io.modelcontextprotocol/"
-_READ_ONLY_PLANNERS = {"plan_adc_clock", "inspect_net_topology", "discover_dividers", "plan_adc_sampling", "plan_divider_dc", "analyze_voltage_divider"}
+_READ_ONLY_PLANNERS = {
+    "plan_adc_clock",
+    "inspect_net_topology",
+    "discover_dividers",
+    "plan_adc_sampling",
+    "plan_divider_dc",
+    "analyze_voltage_divider",
+    "plan_buck_feedback",
+    "plan_current_shunt",
+}
 SERVER_INFO = {"name": "eprj3-eco-pilot", "version": "2.7.0"}
 
 
@@ -244,6 +259,26 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "provider": {"type": "string", "default": "deterministic", "description": "推理引擎 ID，默认 deterministic，可传 deepseek 等"},
             },
             "required": ["project_dir", "question"],
+        },
+    },
+    {
+        "name": "plan_buck_feedback",
+        "description": "只读核算开关电源 DC-DC Buck 芯片反馈分压的最坏公差输出电压，穷举单阻 E24 方案并给出基础库推荐。",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {"project_dir": {"type": "string"}, **BuckFeedbackRequest.model_json_schema()["properties"]},
+            "required": ["project_dir", *BuckFeedbackRequest.model_json_schema()["required"]],
+        },
+    },
+    {
+        "name": "plan_current_shunt",
+        "description": "只读核算低阻值检流电阻 I²R 热功耗降额、后端检流放大器 ADC 饱和边界与 IPC-2152 载流最小线宽。",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {"project_dir": {"type": "string"}, **CurrentShuntRequest.model_json_schema()["properties"]},
+            "required": ["project_dir", *CurrentShuntRequest.model_json_schema()["required"]],
         },
     },
 ]
@@ -559,6 +594,16 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             question=_require_nonempty_str(arguments, "question"),
             provider=_optional_str(arguments, "provider", "deterministic"),
         )
+
+    if name == "plan_buck_feedback":
+        path = Path(_require_nonempty_str(arguments, "project_dir"))
+        req = BuckFeedbackRequest.model_validate({k: v for k, v in arguments.items() if k != "project_dir"})
+        return plan_buck_feedback(load_project(path), req)
+
+    if name == "plan_current_shunt":
+        path = Path(_require_nonempty_str(arguments, "project_dir"))
+        req = CurrentShuntRequest.model_validate({k: v for k, v in arguments.items() if k != "project_dir"})
+        return plan_current_shunt(load_project(path), req)
 
     raise ValueError(f"未知 MCP 工具: {name}")
 

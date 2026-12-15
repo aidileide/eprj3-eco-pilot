@@ -1,0 +1,23 @@
+{
+  "case_id": "case6-indusdrive-4layer-power",
+  "order": -2,
+  "title": "Case 6 (4层工业旗舰): STM32G431 工业伺服驱控主板 — 24V Buck/CAN/检流 0-DRC 投产排雷与自愈",
+  "short_title": "4层工业驱控主板排雷与自愈",
+  "board_name": "IndusDrive-4L 工业驱控板 (4层 · 66器件)",
+  "scenario_tag": "4层工业旗舰",
+  "category": "4层混合信号工业板 + 开关电源/现场总线物理排雷 + SMT降本自愈",
+  "project_dir": "board",
+  "target_designators": ["C2", "R4", "R9", "R17"],
+  "hops": 1,
+  "instruction": "投产前工业级排雷与降本自愈：核查 4 层板 24V 输入电容耐压、TPS54331 降压反馈分压电压、CAN 总线 120Ω 终端电阻与 5A 检流热功耗风险，自动平替可扩展库阻容并严守全部 66 颗 PCB 器件与 4 层内电层 0.00 mil 锁死",
+  "expected_status": "PASSED",
+  "expected_rollback": false,
+  "lock_board_outline": true,
+  "live_recommended": true,
+  "keep_window_open": true,
+  "highlights": [
+    "全新实机 4 层工业混合信号主板（90×60mm · 3 页原理图 · 66 器件 · 1281 铜线 · 131 过孔 · L15 GND / L16 3V3 内电层实铜），嘉立创专业版实机 SCH/PCB DRC 双归零",
+    "揪出 4 项传统 DRC=0 但上电即炸板的工业隐蔽陷阱：VIN_24V 16V 电容耐压不足(C2)、TPS54331 反馈 51k/7.5k 飙升至 6.24V 烧毁 5V 轨(R4→39k C23153=4.96V)、CAN 10kΩ 错误终端(R17→120Ω C22787)、0603 0.1Ω 5A 检流 I²R=2.5W 烧毁预警(R9)",
+    "同步平替 3 组扩展库阻容（C14675/C22548/C105579，立省 ¥60 换料费），原地零位移锁死全部 66 颗封装与 4 层铺铜"
+  ]
+}

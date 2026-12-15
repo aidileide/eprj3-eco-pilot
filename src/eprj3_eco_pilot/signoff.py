@@ -360,6 +360,14 @@ EXTENDED_E24_BASIC_PARTS: tuple[dict[str, Any], ...] = (
 
 ALL_VERIFIED_PARTS: tuple[dict[str, Any], ...] = (*VERIFIED_BASIC_PARTS, *EXTENDED_E24_BASIC_PARTS)
 
+# 经立创商城官方接口实测核验的工业电源/总线专用增补目录（独立于 52 项标准基础库，供开关电源反馈、高压 MLCC 与现场总线排雷使用）
+INDUSTRIAL_POWER_PARTS: tuple[dict[str, Any], ...] = (
+    {"kind": "R", "footprint": "0603", "value": "39kΩ", "ohms": 39000.0, "lcsc_part": "C23153", "manufacturer_part": "0603WAF3902T5E", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 39kΩ ±1% 0603", "has_3d_model": True},
+    {"kind": "R", "footprint": "0603", "value": "15kΩ", "ohms": 15000.0, "lcsc_part": "C22809", "manufacturer_part": "0603WAF1502T5E", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 15kΩ ±1% 0603", "has_3d_model": True},
+    {"kind": "R", "footprint": "0603", "value": "120Ω", "ohms": 120.0, "lcsc_part": "C22787", "manufacturer_part": "0603WAF1200T5E", "jlcpcb_class": "Basic Part", "lcsc_part_name": "厚膜电阻 120Ω ±1% 0603", "has_3d_model": True},
+    {"kind": "C", "footprint": "1206", "value": "10uF 50V", "farads": 10e-6, "lcsc_part": "C13585", "manufacturer_part": "CL31A106KBHNNNE", "jlcpcb_class": "Extended Part", "lcsc_part_name": "贴片电容 10uF 50V X5R 1206", "has_3d_model": True},
+)
+
 
 class SignoffFixAction(BaseModel):
     """对应于单颗器件的原子级原理图自愈/省钱替换操作（与 EcoAction 字段对齐）。"""
@@ -640,9 +648,36 @@ def _build_updates(cat: dict[str, Any]) -> dict[str, str]:
 
 def _find_by_lcsc(lcsc_id: str) -> dict[str, Any] | None:
     target = lcsc_id.strip().upper()
-    for item in ALL_VERIFIED_PARTS:
+    for item in (*ALL_VERIFIED_PARTS, *INDUSTRIAL_POWER_PARTS):
         if item["lcsc_part"].upper() == target:
             return item
+    return None
+
+
+def find_industrial_part(
+    kind: Literal["R", "C"],
+    target_val: float,
+    footprint: str | None,
+    *,
+    min_voltage_v: float | None = None,
+) -> dict[str, Any] | None:
+    """在标准 52 项基础库 + 工业电源/总线专用增补目录中按严格同封装查找实测核验料号。"""
+    fp = normalize_footprint(footprint)
+    if fp not in ("0402", "0603", "0805", "1206"):
+        return None
+    for item in (*INDUSTRIAL_POWER_PARTS, *ALL_VERIFIED_PARTS):
+        if item["kind"] != kind or item["footprint"] != fp:
+            continue
+        ref_val = item.get("ohms") if kind == "R" else item.get("farads")
+        if ref_val is None or ref_val <= 0:
+            continue
+        if abs(ref_val - target_val) / max(target_val, 1e-15) > 0.015:
+            continue
+        if kind == "C" and min_voltage_v is not None:
+            cat_v = _extract_voltage_v(item.get("lcsc_part_name"))
+            if cat_v is None or cat_v + 1e-6 < min_voltage_v:
+                continue
+        return item
     return None
 
 
@@ -829,7 +864,21 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
         missing_cc_nets: list[str] = []
         cc_fixes: list[SignoffFixAction] = []
         ok_cc_des: list[str] = []
+        pd_sink_ics = {
+            c.designator
+            for c in sch_unique
+            if c.designator
+            and any(
+                k in f"{c.value or ''} {c.manufacturer_part or ''} {c.name or ''}".upper()
+                for k in ("CH224", "STUSB4500", "TPS25750", "IP2721", "FUSB302", "HUSB238", "LDR6328", "CYPD")
+            )
+        }
+        pd_handled_ics: list[str] = []
         for cn in sorted(cc_nets):
+            pd_on_net = sorted(net_to_des.get(cn, set()) & pd_sink_ics)
+            if pd_on_net:
+                pd_handled_ics.extend(pd_on_net)
+                continue
             res_on_net = [d for d in sorted(net_to_des.get(cn, set())) if d in sch_by_des and _is_resistor_comp(sch_by_des[d])]
             if not res_on_net:
                 missing_cc_nets.append(cn)
@@ -880,15 +929,20 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
                 )
             )
         else:
+            ok_detail = (
+                f"已确认由专用 USB-C PD 协议芯片 {', '.join(sorted(set(pd_handled_ics)))} 内置 Rd/BMC 握手接管 CC 线，无需外置 5.1kΩ 下拉。"
+                if pd_handled_ics and not ok_cc_des
+                else f"已确认 {', '.join(sorted(set(ok_cc_des)))} 为 5.1kΩ 合法接地(GND)下拉，兼容 C-to-C 5V 受电握手。"
+            )
             findings.append(
                 SignoffFinding(
                     rule_id="SIGNOFF-01",
                     severity="PASS",
                     category="接口供电协议",
-                    title="USB-C CC1/CC2 5.1kΩ 下拉配置合规",
-                    designators=sorted(set(ok_cc_des)),
+                    title="USB-C CC1/CC2 协议握手配置合规",
+                    designators=sorted(set(ok_cc_des) | set(pd_handled_ics)),
                     nets=sorted(cc_nets),
-                    detail=f"已确认 {', '.join(sorted(set(ok_cc_des)))} 为 5.1kΩ 合法接地(GND)下拉，兼容 C-to-C 5V 受电握手。",
+                    detail=ok_detail,
                 )
             )
 
@@ -1247,6 +1301,405 @@ def run_hardware_signoff(project: ProjectModel) -> SignoffReport:
                     category="可制造性完整度",
                     title="全板网络连通性 & BOM 料号绑定 100% 完整",
                     detail=f"已扫描 {len(net_to_pads)} 条网络（0 悬空单脚网）与 {len(sch_unique)} 颗物理器件（100% 绑定立创料号）。",
+                )
+            )
+
+    # =========================================================================
+    # SIGNOFF-11: 高压电源轨 (>=12V) 电容耐压、高压 ADC 遥测分压过压与双电源域 I²C 倒灌审计
+    # =========================================================================
+    if has_pad_topology:
+        hv_cap_bad: list[str] = []
+        hv_cap_fixes: list[SignoffFixAction] = []
+        hv_cap_details: list[str] = []
+        hv_nets_hit: set[str] = set()
+        for c in sch_unique:
+            if c.not_fitted or not _is_capacitor_comp(c) or not c.designator:
+                continue
+            cnets = des_to_nets.get(c.designator, set())
+            if not any(_is_gnd_net(n) for n in cnets):
+                continue
+            rail_pairs = [
+                (n, v)
+                for n in cnets
+                if not _is_gnd_net(n) and (v := _infer_net_voltage_v(n)) is not None and v >= 12.0
+            ]
+            if not rail_pairs:
+                continue
+            rail_name, rail_v = max(rail_pairs, key=lambda x: x[1])
+            spec_txt = " ".join(p for p in (c.value, c.name, c.description, c.manufacturer_part) if p)
+            rated_v = _extract_voltage_v(spec_txt)
+            if rated_v is not None and rated_v < rail_v * 1.25:
+                hv_cap_bad.append(c.designator)
+                hv_nets_hit.add(rail_name)
+                fp = _fp_for(c.designator)
+                hv_cap_details.append(f"{c.designator}({c.value}, {fp}) 挂接 {rail_name}({rail_v:g}V) 耐压不足(<{rail_v*1.25:.0f}V)")
+                # 同轨已有 >=10uF 电解/高压大电容时，0603 焊盘原地安全替换为 100nF 50V X7R 基础库高频退耦；1206 直接换 10uF 50V
+                has_bulk = any(
+                    other != c.designator
+                    and other in sch_by_des
+                    and _is_capacitor_comp(sch_by_des[other])
+                    and (parse_capacitance_farads(sch_by_des[other].value) or 0.0) >= 22e-6
+                    for other in net_to_des.get(rail_name, set())
+                )
+                repl = None
+                if fp == "1206":
+                    repl = find_industrial_part("C", 10e-6, "1206", min_voltage_v=rail_v * 1.5)
+                elif fp in ("0603", "0805") and has_bulk:
+                    repl = find_industrial_part("C", 100e-9, fp, min_voltage_v=rail_v * 1.5)
+                if repl:
+                    hv_cap_fixes.append(
+                        SignoffFixAction(
+                            designator=c.designator,
+                            updates=_build_updates(repl),
+                            rationale=(
+                                f"将挂接在 {rail_name}({rail_v:g}V) 的欠压电容 {c.designator} ({c.value}) "
+                                f"原地替换为同封装 50V 耐压电容 {repl['lcsc_part']} ({repl['value']})"
+                            ),
+                            source_rule="SIGNOFF-11",
+                        )
+                    )
+
+        # 检查高压 (>=12V) 电阻分压接入 3.3V MCU ADC 引脚是否超过 3.3V IO 耐压红线
+        hv_adc_bad: list[str] = []
+        hv_adc_fixes: list[SignoffFixAction] = []
+        hv_adc_details: list[str] = []
+        mcu_3v3_des = {
+            c.designator
+            for c in sch_unique
+            if c.designator
+            and any(k in f"{c.value or ''} {c.manufacturer_part or ''} {c.name or ''}".upper() for k in ("STM32", "ESP32", "RA6", "RP2040", "GD32", "NRF52"))
+        }
+        for net_name in sorted(project.nets):
+            nu = net_name.upper()
+            if not any(k in nu for k in ("ADC", "MON", "SENSE", "VBUS_DIV")) or any(k in nu for k in ("FB", "EN", "SHUNT")):
+                continue
+            des_on = net_to_des.get(net_name, set())
+            if not (des_on & mcu_3v3_des):
+                continue
+            r_on = [sch_by_des[d] for d in sorted(des_on) if d in sch_by_des and _is_resistor_comp(sch_by_des[d])]
+            if len(r_on) < 2:
+                continue
+            r_top_pair = None
+            r_bot_comp = None
+            for rc in r_on:
+                others = [on for on in des_to_nets.get(rc.designator or "", set()) if on != net_name]
+                if len(others) != 1:
+                    continue
+                other = others[0]
+                if _is_gnd_net(other):
+                    r_bot_comp = rc
+                elif (rv := _infer_net_voltage_v(other)) is not None and rv >= 12.0:
+                    r_top_pair = (rc, other, rv)
+            if r_top_pair and r_bot_comp and r_bot_comp.designator:
+                r_top_c, hv_rail, hv_v = r_top_pair
+                rt = parse_resistance_ohms(r_top_c.value)
+                rb = parse_resistance_ohms(r_bot_comp.value)
+                if rt and rb and rt > 0 and rb > 0:
+                    vtap = hv_v * rb / (rt + rb)
+                    if vtap > 3.30:
+                        hv_adc_bad.append(r_bot_comp.designator)
+                        hv_nets_hit.add(net_name)
+                        fp_b = _fp_for(r_bot_comp.designator)
+                        hv_adc_details.append(
+                            f"{net_name} ({r_top_c.designator}={r_top_c.value}/{r_bot_comp.designator}={r_bot_comp.value}) 在 {hv_rail}({hv_v:g}V) 下输出 {vtap:.2f}V > 3.30V MCU IO 极限"
+                        )
+                        # 从实测 0603/0402 基础库中挑选最贴近 2.6V (安全裕量 >20%) 的下臂单阻
+                        best_cand = None
+                        best_err = 1e9
+                        for cat in (*INDUSTRIAL_POWER_PARTS, *ALL_VERIFIED_PARTS):
+                            if cat["kind"] != "R" or cat["footprint"] != fp_b or not cat.get("ohms"):
+                                continue
+                            cand_v = hv_v * float(cat["ohms"]) / (rt + float(cat["ohms"]))
+                            if 1.80 <= cand_v <= 3.00 and abs(cand_v - 2.60) < best_err:
+                                best_err = abs(cand_v - 2.60)
+                                best_cand = (cat, cand_v)
+                        if best_cand:
+                            cat, new_v = best_cand
+                            hv_adc_fixes.append(
+                                SignoffFixAction(
+                                    designator=r_bot_comp.designator,
+                                    updates=_build_updates(cat),
+                                    rationale=(
+                                        f"将高压遥测分压下臂 {r_bot_comp.designator} ({r_bot_comp.value}, 输出 {vtap:.2f}V 过压) "
+                                        f"修正为同封装 {cat['value']} 基础库 {cat['lcsc_part']}（输出降至 {new_v:.2f}V < 3.3V 安全）"
+                                    ),
+                                    source_rule="SIGNOFF-11",
+                                )
+                            )
+
+        # 检查双电源域 I²C 跨域上拉倒灌（上拉至 *_AON 常供域，但从机 IC 挂载于 *_SW 开关域）
+        cross_domain_des: list[str] = []
+        cross_domain_nets: list[str] = []
+        for net_name in sorted(project.nets):
+            if not _BUS_LINE.search(net_name):
+                continue
+            des_on = net_to_des.get(net_name, set())
+            aon_pullups: list[tuple[str, str]] = []
+            sw_ics: list[tuple[str, str]] = []
+            for d in sorted(des_on):
+                c = sch_by_des.get(d)
+                if not c or c.not_fitted:
+                    continue
+                dnets = des_to_nets.get(d, set())
+                if _is_resistor_comp(c):
+                    for on in dnets - {net_name}:
+                        if on.upper().endswith("_AON"):
+                            aon_pullups.append((d, on))
+                elif re.fullmatch(r"(?:U|IC)\d+[A-Z]?", d, re.I):
+                    has_sw = [on for on in dnets if on.upper().endswith("_SW")]
+                    has_aon = [on for on in dnets if on.upper().endswith("_AON")]
+                    if has_sw and not has_aon:
+                        sw_ics.append((d, has_sw[0]))
+            if aon_pullups and sw_ics:
+                cross_domain_nets.append(net_name)
+                cross_domain_des.extend([r for r, _ in aon_pullups] + [ic for ic, _ in sw_ics])
+
+        if hv_cap_bad or hv_adc_bad:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-11",
+                    severity="CRITICAL",
+                    category="高压耐压与过压安全",
+                    title="高压电源轨电容耐压不足或 ADC 采样分压超 MCU 3.3V 耐压红线",
+                    designators=sorted(set(hv_cap_bad + hv_adc_bad)),
+                    nets=sorted(hv_nets_hit),
+                    detail="；".join(hv_cap_details + hv_adc_details) + "。传统 EDA DRC 全绿放行，上电极易导致电容击穿短路或烧毁 MCU IO 口。",
+                    suggestion="高压输入端须选用 >=1.5× 轨压的 50V 耐压电容，且高压遥测分压输出须控制在 2.6V~3.0V 以内。",
+                    auto_fixes=hv_cap_fixes + hv_adc_fixes,
+                )
+            )
+        if cross_domain_nets:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-11B",
+                    severity="HIGH",
+                    category="多电源域隔离",
+                    title="双电源域 I²C 跨域上拉休眠倒灌风险（3V3_AON → 3V3_SW）",
+                    designators=sorted(set(cross_domain_des)),
+                    nets=sorted(set(cross_domain_nets)),
+                    detail=(
+                        f"总线 {', '.join(sorted(set(cross_domain_nets)))} 的上拉电阻接在常供域 *_AON，而同网从机器件供电位于受控休眠域 *_SW，"
+                        "当 *_SW 关断休眠时，常供域会经从机 ESD 钳位二极管倒灌供电导致整机待机漏电与总线死锁。"
+                    ),
+                    suggestion="将 I²C 上拉电源改接至 *_SW 开关域，或在总线间加入双 N-MOS 电平/电源域隔离开关。",
+                )
+            )
+
+    # =========================================================================
+    # SIGNOFF-12: 开关电源 DC-DC Buck 反馈分压物理核算（基于 Vref 公式实算输出电压）
+    # =========================================================================
+    if has_pad_topology:
+        from eprj3_eco_pilot.power_electronics import BuckFeedbackRequest, identify_buck_vref, plan_buck_feedback
+
+        buck_bad: list[str] = []
+        buck_ok: list[str] = []
+        buck_fixes: list[SignoffFixAction] = []
+        buck_details: list[str] = []
+        buck_nets: list[str] = []
+        for ic in sch_unique:
+            if not ic.designator:
+                continue
+            vref_info = identify_buck_vref(ic)
+            if not vref_info:
+                continue
+            vref_v, ic_desc = vref_info
+            for bn in sorted(des_to_nets.get(ic.designator, set())):
+                if not any(k in bn.upper() for k in ("FB", "VSENSE", "VFB")):
+                    continue
+                try:
+                    # 自动从与 FB 同电阻相连的输出电源网推断标称目标电压（如 5V / 5V_BUCK / 3V3）
+                    r_on_fb = [sch_by_des[d] for d in net_to_des.get(bn, set()) if d in sch_by_des and _is_resistor_comp(sch_by_des[d])]
+                    target_net = None
+                    target_v = None
+                    for rfb in r_on_fb:
+                        for on in des_to_nets.get(rfb.designator or "", set()) - {bn}:
+                            if not _is_gnd_net(on) and (tv := _infer_net_voltage_v(on)) is not None and tv >= 1.2:
+                                target_net = on
+                                target_v = tv
+                    if target_net is None or target_v is None:
+                        continue
+                    sol = plan_buck_feedback(
+                        project,
+                        BuckFeedbackRequest(
+                            fb_net=bn,
+                            vout_net=target_net,
+                            vref_v=vref_v,
+                            target_vout_v=target_v,
+                            tolerance_pct=5.0,
+                        ),
+                    )
+                    buck_nets.extend([bn, target_net])
+                    cur = sol["current"]
+                    if abs(cur["error_pct"]) > 5.0:
+                        buck_bad.extend([ic.designator, sol["upper_designator"], sol["lower_designator"]])
+                        buck_details.append(
+                            f"{ic.designator} ({ic_desc}) 在 {bn}→{target_net} 实算输出 {cur['vout_nom_v']:.3f}V "
+                            f"（标称目标 {target_v:.2f}V，偏差 {cur['error_pct']:+.1f}%，下游芯片存在烧毁/欠压风险）"
+                        )
+                        rec = sol.get("recommended")
+                        if rec:
+                            r_des = rec["designator"]
+                            fp_r = _fp_for(r_des)
+                            cat = find_industrial_part("R", float(rec["proposed_ohm"]), fp_r)
+                            if cat:
+                                buck_fixes.append(
+                                    SignoffFixAction(
+                                        designator=r_des,
+                                        updates=_build_updates(cat),
+                                        rationale=(
+                                            f"修正 {ic.designator} 反馈分压 {r_des} → {cat['value']} 基础库 {cat['lcsc_part']}，"
+                                            f"将 {target_net} 从 {cur['vout_nom_v']:.2f}V 拉回 {rec['vout_nom_v']:.3f}V ({rec['error_pct']:+.2f}%)"
+                                        ),
+                                        source_rule="SIGNOFF-12",
+                                    )
+                                )
+                    else:
+                        buck_ok.append(f"{ic.designator}({target_net}={cur['vout_nom_v']:.2f}V)")
+                except ValueError:
+                    continue
+
+        if buck_bad:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-12",
+                    severity="CRITICAL",
+                    category="开关电源环路安全",
+                    title="DC-DC Buck 反馈分压比错误导致输出电压严重超标/偏移",
+                    designators=sorted(set(buck_bad)),
+                    nets=sorted(set(buck_nets)),
+                    detail="；".join(buck_details) + "。传统 DRC 仅检连通性，完全无法核验开关电源输出电压。",
+                    suggestion="按 Vout = Vref × (1 + R_top / R_bot) 原地更换标准 E24 1% 反馈电阻，将输出偏差收敛至 ±2% 内。",
+                    auto_fixes=buck_fixes,
+                )
+            )
+        elif buck_ok:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-12",
+                    severity="PASS",
+                    category="开关电源环路安全",
+                    title="DC-DC Buck 反馈分压输出电压核算合规",
+                    nets=sorted(set(buck_nets)),
+                    detail=f"已完成已知开关电源芯片反馈分压公式校验：{', '.join(buck_ok)}，输出偏差均在 ±5% 安全区间内。",
+                )
+            )
+
+    # =========================================================================
+    # SIGNOFF-13: 工业现场总线 CAN/RS-485 120Ω 终端匹配 & 毫欧检流电阻 I²R 过热审计
+    # =========================================================================
+    if has_pad_topology:
+        bus_term_bad: list[str] = []
+        bus_term_fixes: list[SignoffFixAction] = []
+        bus_term_details: list[str] = []
+        bus_term_nets: list[str] = []
+        bus_term_ok: list[str] = []
+        net_upper_map = {n.upper(): n for n in project.nets}
+        diff_pairs = [
+            ("CANH", "CANL", "CAN"),
+            ("CAN_H", "CAN_L", "CAN"),
+            ("RS485_A", "RS485_B", "RS-485"),
+            ("RS485A", "RS485B", "RS-485"),
+        ]
+        for p_hi, p_lo, proto in diff_pairs:
+            if p_hi in net_upper_map and p_lo in net_upper_map:
+                nh, nl = net_upper_map[p_hi], net_upper_map[p_lo]
+                bridge_res = [
+                    d
+                    for d in sorted(net_to_des.get(nh, set()) & net_to_des.get(nl, set()))
+                    if d in sch_by_des and _is_resistor_comp(sch_by_des[d])
+                ]
+                for rdes in bridge_res:
+                    ohms = parse_resistance_ohms(sch_by_des[rdes].value)
+                    if ohms is None:
+                        continue
+                    bus_term_nets.extend([nh, nl])
+                    if not (100.0 <= ohms <= 150.0):
+                        bus_term_bad.append(rdes)
+                        bus_term_details.append(f"{proto} 总线 {nh}/{nl} 端接电阻 {rdes}={sch_by_des[rdes].value} 偏离标准 120Ω 特征阻抗")
+                        fp_t = _fp_for(rdes)
+                        cat_120 = find_industrial_part("R", 120.0, fp_t)
+                        if cat_120:
+                            bus_term_fixes.append(
+                                SignoffFixAction(
+                                    designator=rdes,
+                                    updates=_build_updates(cat_120),
+                                    rationale=f"将 {proto} 终端电阻 {rdes} ({sch_by_des[rdes].value}) 修正为标准 120Ω 基础库 {cat_120['lcsc_part']}",
+                                    source_rule="SIGNOFF-13",
+                                )
+                            )
+                    else:
+                        bus_term_ok.append(f"{rdes}={sch_by_des[rdes].value}({proto})")
+
+        if bus_term_bad:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-13",
+                    severity="CRITICAL",
+                    category="工业现场总线阻抗",
+                    title="CAN / RS-485 差分总线 120Ω 终端电阻错配（信号反射导致通信丢帧）",
+                    designators=sorted(set(bus_term_bad)),
+                    nets=sorted(set(bus_term_nets)),
+                    detail="；".join(bus_term_details) + "。传统 DRC 不会检查差分终端阻抗，高速总线将因驻波反射彻底失联。",
+                    suggestion="原地替换为标准 120Ω ±1% 电阻（0603→C22787）。",
+                    auto_fixes=bus_term_fixes,
+                )
+            )
+        elif bus_term_ok:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-13",
+                    severity="PASS",
+                    category="工业现场总线阻抗",
+                    title="CAN / RS-485 差分终端 120Ω 匹配合规",
+                    nets=sorted(set(bus_term_nets)),
+                    detail=f"已核验现场总线端接电阻 {', '.join(bus_term_ok)} 满足 100–150Ω 差分匹配要求。",
+                )
+            )
+
+        # 低阻值检流电阻 I²R 小封装热烧毁预警（须改封装，不做破坏 0.00 mil 物理锁的原地静默改动）
+        shunt_bad: list[str] = []
+        shunt_details: list[str] = []
+        shunt_nets: list[str] = []
+        from eprj3_eco_pilot.power_electronics import CurrentShuntRequest, plan_current_shunt
+
+        for rcomp in sch_unique:
+            if rcomp.not_fitted or not _is_resistor_comp(rcomp) or not rcomp.designator:
+                continue
+            ohms = parse_resistance_ohms(rcomp.value)
+            if ohms is None or not (0.001 <= ohms <= 0.5):
+                continue
+            rnets = des_to_nets.get(rcomp.designator, set())
+            if not any(any(k in rn.upper() for k in ("SHUNT", "ISENSE", "LOAD_RET", "MOTOR", "CS_")) for rn in rnets):
+                continue
+            fp_s = _fp_for(rcomp.designator)
+            if fp_s in ("0201", "0402", "0603"):
+                try:
+                    sh = plan_current_shunt(
+                        project,
+                        CurrentShuntRequest(designator=rcomp.designator, max_current_a=5.0, amp_gain=48.0),
+                    )
+                    if not sh["current"]["thermal_ok"]:
+                        shunt_bad.append(rcomp.designator)
+                        shunt_nets.extend(sorted(rnets))
+                        rec = sh.get("recommended")
+                        rec_str = f"，推荐改版升级为 {rec['proposed_value']} {rec['footprint']} ({rec['rated_power_w']:.0f}W, 温升负载率 {rec['thermal_utilization_pct']:.1f}%)" if rec else ""
+                        shunt_details.append(
+                            f"{rcomp.designator}({rcomp.value}, {fp_s} 额定 {sh['current']['rated_power_w']:.2f}W) "
+                            f"在 5A 工业负载下功耗高达 {sh['current']['dissipated_w']:.2f}W（过载 {sh['current']['thermal_utilization_pct']:.0f}%）{rec_str}"
+                        )
+                except ValueError:
+                    continue
+        if shunt_bad:
+            findings.append(
+                SignoffFinding(
+                    rule_id="SIGNOFF-13B",
+                    severity="HIGH",
+                    category="功率热可靠性",
+                    title="低阻值电机/功率检流电阻封装过小存在 I²R 烧毁风险（需封装改版）",
+                    designators=sorted(set(shunt_bad)),
+                    nets=sorted(set(shunt_nets)),
+                    detail="；".join(shunt_details) + "。因涉及 0603→2512 物理焊盘重布，本系统严守 0.00 mil 物理锁不静默改焊盘，须人工确认布局改版。",
+                    suggestion="调用 plan_current_shunt 核对实际持续电流与运放增益，并在下次 PCB 改版中升级为 1206/2512 合金检流电阻。",
                 )
             )
 

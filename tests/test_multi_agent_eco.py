@@ -16,6 +16,8 @@ def test_discover_and_run_all_five_distinct_board_cases(tmp_path: Path) -> None:
     """串行执行五大独立硬件基准用例（Case0 自愈 / Case1 RA6E2 降本 / Case2 eprj3-example 回滚 / Case3 KiCad 迁移 / Case4 4 层大板）。"""
     specs = discover_cases()
     assert [s.case_id for s in specs] == [
+        "case6-indusdrive-4layer-power",
+        "case7-edgesense-s3-4layer-pd",
         "case0-tapeout-rescue-autoheal",
         "case1-ra6e2-mcu-devboard",
         "case2-official-eprj3-rollback",
@@ -24,7 +26,7 @@ def test_discover_and_run_all_five_distinct_board_cases(tmp_path: Path) -> None:
         "case5-agent-semantic-eco",
     ]
     det_specs = discover_cases(deterministic_only=True)
-    assert len(det_specs) == 5
+    assert len(det_specs) == 7
 
     results = {}
     for spec in det_specs:

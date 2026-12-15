@@ -29,7 +29,7 @@ def test_web_studio_v22_viewer_five_boards_and_local_inspect(tmp_path: Path) -> 
     assert res_health.status_code == 200
     health_data = res_health.json()
     assert health_data["version"] == "2.7.0"
-    assert health_data["cases_count"] == 6
+    assert health_data["cases_count"] == 8
     assert health_data["viewer_available"] is True
     if health_data["lceda_available"]:
         assert "error" not in (health_data.get("lceda_doctor") or {})
@@ -38,6 +38,8 @@ def test_web_studio_v22_viewer_five_boards_and_local_inspect(tmp_path: Path) -> 
     assert res_cases.status_code == 200
     cases = res_cases.json()["cases"]
     assert [c["case_id"] for c in cases] == [
+        "case6-indusdrive-4layer-power",
+        "case7-edgesense-s3-4layer-pd",
         "case0-tapeout-rescue-autoheal",
         "case1-ra6e2-mcu-devboard",
         "case2-official-eprj3-rollback",
