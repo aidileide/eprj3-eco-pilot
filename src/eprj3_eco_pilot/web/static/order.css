@@ -1,0 +1,61 @@
+/* 目标改版复核面板 */
+#order-open:not([hidden]){display:inline-flex;color:#09271d;background:#9bf0ce;border:0;font-weight:650;align-items:center;white-space:nowrap;padding:8px 13px}
+#order-open[hidden],#order[hidden],.ordering .inspector>:not(#order),
+.ordering :is(#btn-run,#replay-open,#btn-export-menu,#btn-open-settings,#top-status,.top-right .check-inline,#btn-activate-eda,#rev-switch-wrap){display:none!important}
+.ordering .main{grid-template-columns:minmax(0,1fr) clamp(410px,34vw,545px)}
+.ordering .inspector{display:block;overflow:hidden}
+.ordering .stage{background:#14242f}
+.ordering .top-right:after{content:"本地规则 Agent";color:#a9cccf;font-size:13px}
+#order{height:100%;overflow:auto;background:#f9fbfa;padding:27px clamp(21px,2.25vw,40px);color:#162829;box-sizing:border-box;line-height:1.55}
+#order button{font-family:inherit;cursor:pointer}
+#order button:disabled{opacity:.6;cursor:default}
+#order .ord-head,#order .ord-pair,#order .ord-diff,#order dl div,#order .ord-primary{display:flex;align-items:center;justify-content:space-between}
+.ord-head span{font-size:15px;font-weight:700;display:flex;align-items:center;gap:9px}
+.ord-head i{display:inline-block;width:11px;height:15px;border:2px solid #087459;border-radius:1px;box-shadow:3px -3px #b0dbce}
+#ord-close,#order .ord-back{background:none!important;color:#49605f;box-shadow:none;border:0;font-size:13px;padding:4px}
+#order .ord-back{display:block;margin:12px auto}
+#order .ord-steps,#order .ord-files{display:flex;gap:7px;margin:24px 0 0}
+.ord-steps span{flex:1;padding-top:8px;border-top:3px solid #d9e5e2;font-size:12px;color:#5c716d}
+.ord-steps .lit{border-color:#097759;color:#06634d;font-weight:650}
+#order h2{font-size:clamp(25px,2vw,33px);letter-spacing:-.6px;line-height:1.3;margin:32px 0 6px}
+#order h3{font:650 29px "Segoe UI",sans-serif;color:#07604c}
+#order p,.ord-rule{font-size:14px;color:#4f6866;margin:0 0 22px}
+.ord-fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:15px 16px}
+.ord-fields label{font-size:13px;color:#324846;font-weight:550}
+.ord-fields span,.ord-fields select{box-sizing:border-box;margin-top:6px;display:flex;align-items:center;background:white;color:#536d69;border:1px solid #c6d6d1;padding:0 11px;height:45px;width:100%;border-radius:6px}
+.ord-fields span:focus-within{outline:2px solid #0a8061}
+#order .ord-fields :is(input,select){color:#142e2a;font:600 17px "Segoe UI",sans-serif}
+#order .ord-fields input{min-width:0;width:100%;padding:0;outline:0;border:0;background:none;box-shadow:none}
+#ord-params{font-size:13px;margin:21px 0}
+#ord-params summary{cursor:pointer;color:#09654f}
+#ord-params[open] summary{margin-bottom:11px}
+.ord-rule{padding:14px 0 0;border-top:1px solid #dce5e2;line-height:1.8;margin-top:17px}
+#order .ord-primary,.ord-files a{width:100%;padding:14px 18px;background:#08634e;color:white;border:0;font-size:16px;border-radius:6px;box-shadow:none;font-weight:600;text-decoration:none}
+.ord-files a{font-size:14px;padding:12px 2px;text-align:center}
+#order .ord-primary:hover,.ord-files a:hover{background:#084738}
+.ord-live{display:flex;align-items:center;gap:9px;margin:15px 0 18px;font-size:14px}
+.ord-live input{width:17px;height:17px;accent-color:#04755a}
+.ord-graph{margin:23px 0 20px}
+.ord-pair span{font-size:13px;color:#4b6061}
+.ord-pair b{display:block;font:600 clamp(34px,2.9vw,51px)/1.28 "Segoe UI",sans-serif;letter-spacing:-1.6px;font-variant-numeric:tabular-nums}
+.ord-pair small{font-size:18px;font-weight:500}
+.ord-pair span.ord-next{text-align:right;color:#086149}
+.ord-small{font-size:12px;color:#216753;text-align:right}
+.ord-graph svg{margin:7px 0 0;animation:ord-trace .55s cubic-bezier(.2,.7,.2,1)}
+@keyframes ord-trace{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0)}}
+#order .ord-diff{width:100%;color:#344846;border:1px solid #b7cdc7;background:#fff;box-shadow:none;padding:14px 17px;font-size:16px;border-radius:5px}
+.ord-diff b,.ord-diff strong{color:#076350}
+#ord-log{font-size:14px;list-style:none;margin:0;border-left:1px solid #b7d4cb;padding-left:21px}
+#ord-log li{margin-bottom:18px;position:relative;overflow-wrap:anywhere;color:#556567}
+#ord-log li:before{content:"";position:absolute;left:-26px;top:.55em;width:9px;height:9px;background:#629787;border-radius:50%}
+#ord-log li:last-child{color:#055941;font-weight:650}
+.ord-facts{font-size:15px}
+.ord-facts div{padding:11px 0;border-bottom:1px solid #dae6e2}
+.ord-facts dd{font-weight:650;margin:0}
+.material-note,#ord-error:not(:empty){color:#754311;background:#fff2db;border-left:3px solid #b46a0d;padding:11px 13px;font-size:13px;line-height:1.65;margin:12px 0;overflow-wrap:anywhere}
+.material-note summary{cursor:pointer}
+@media(max-height:820px){#order{padding-block:15px}.ord-graph{margin-block:12px}#order h2{margin-top:15px}#order p{margin-bottom:12px}.ord-rule{margin:10px 0}#order .ord-steps{margin-top:14px}.ord-fields{gap:10px}.ord-fields span,.ord-fields select{height:40px}}
+@media(max-width:760px){.ordering .main{grid-template-columns:minmax(0,1fr)}.ordering .main:not(.checking) .inspector{display:none}.ordering .top-right:after{display:none}#order{padding:18px}#order-open:not([hidden]){font-size:12px;padding-inline:6px}}
+@media(prefers-reduced-motion:reduce){.ord-graph svg{animation:none}}
+
+.ordering #comp-card{display:none!important}

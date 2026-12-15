@@ -27,6 +27,7 @@ from eprj3_eco_pilot.agents.schemas import EcoAction
 from eprj3_eco_pilot.cases import CaseSpec, discover_cases
 from eprj3_eco_pilot.cli_bridge import LcedaCliBridge, LcedaCliError, find_lceda_executable
 from eprj3_eco_pilot.export_pack import (
+    material_review,
     generate_jlcpcb_bom_csv,
     generate_jlcpcb_cpl_csv,
     generate_signoff_html_report,
@@ -362,7 +363,8 @@ def create_app(
 
     @app.get("/studio/{asset}")
     def studio_asset(asset: str, request: Request) -> Response:
-        types = {"review.js": "text/javascript", "studio.css": "text/css",
+        types = {"order.js": "text/javascript", "order.css": "text/css",
+                 "review.js": "text/javascript", "studio.css": "text/css",
                  "board3d.js": "text/javascript", "three.module.min.js": "text/javascript",
                  "three-LICENSE.txt": "text/plain"}
         if asset not in types:
@@ -705,6 +707,7 @@ def create_app(
             "bounds": bounds,
             "pcb_components": pcb_items,
             "divider_scan": discover_dividers(proj),
+            "material_review": material_review(proj),
             "tracks_by_layer": {str(k): v for k, v in sorted(tracks_by_layer.items())},
             "vias": vias,
             "bom": bom.model_dump(mode="json"),

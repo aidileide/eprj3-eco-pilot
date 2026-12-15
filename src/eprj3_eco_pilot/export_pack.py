@@ -79,17 +79,29 @@ def _clean_footprint(raw_sch_fp: str | None, raw_pcb_fp: str | None) -> str:
     return (raw_sch_fp or raw_pcb_fp or "").strip()
 
 
+def _unfitted_refs(project: ProjectModel) -> set[str]:
+    """一个位号可能有多条原理图单元。仅在全部单元明确不装配时剔除。"""
+    flags: dict[str, set[bool]] = {}
+    for part in project.sch_components:
+        if part.designator and not part.is_power_or_port:
+            key = part.designator.strip().casefold()
+            if key:
+                flags.setdefault(key, set()).add(part.not_fitted)
+    return {key for key, states in flags.items() if states == {True}}
+
+
 def generate_jlcpcb_bom_csv(project: ProjectModel) -> str:
     """生成可直接上传嘉立创 SMT 下单系统的 UTF-8-SIG 标准 BOM CSV。"""
     pcb_by_des = {c.designator: c for c in project.pcb_components if c.designator}
 
+    omitted = _unfitted_refs(project)
     seen_des: set[str] = set()
     grouped: dict[tuple[str, str, str, str, str], list[str]] = {}
     for comp in project.sch_components:
         if comp.is_power_or_port or not comp.designator:
             continue
         des = comp.designator.strip()
-        if des in seen_des:
+        if not des or comp.not_fitted or des.casefold() in omitted or des in seen_des:
             continue
         seen_des.add(des)
 
@@ -132,6 +144,38 @@ def generate_jlcpcb_bom_csv(project: ProjectModel) -> str:
     return buf.getvalue()
 
 
+def material_review(project: ProjectModel) -> dict[str, list[str]]:
+    """按实际导出的 BOM 分组逐位号检查。缺料号不代表器件不可采购。"""
+    rows = csv.reader(io.StringIO(generate_jlcpcb_bom_csv(project)))
+    next(rows)
+    missing, packages = [], []
+    for _, refs, footprint, code, *_ in rows:
+        if not code.strip():
+            missing.extend(refs.split(","))
+        if not footprint.strip() or _HEX_UUID_RE.fullmatch(footprint):
+            packages.extend(refs.split(","))
+    return {"missing_codes": missing, "unknown_packages": packages}
+
+
+def _material_warning(project: ProjectModel) -> str:
+    review = material_review(project)
+    lines = []
+    omitted = _unfitted_refs(project)
+    if omitted:
+        refs = sorted({c.designator.strip() for c in project.sch_components
+                       if c.designator and c.designator.strip().casefold() in omitted}, key=_natural_designator_key)
+        lines.append("不装配，已从 BOM 和 CPL 排除　" + "、".join(html.escape(x) for x in refs))
+    for key, title in (("missing_codes", "缺少立创料号"), ("unknown_packages", "封装名缺失或只有内部编号")):
+        refs = review[key]
+        if refs:
+            sample = "、".join(html.escape(x) for x in refs[:18])
+            lines.append(f"{title}（{len(refs)} 个位号）　{sample}" + (" …" if len(refs) > 18 else ""))
+    if not lines:
+        return ""
+    return ('<section style="border-left:4px solid #bb7100;padding:12px;background:#fff6df">'
+            '<strong>下单前需核对物料</strong><br>' + "<br>".join(lines) + "</section>")
+
+
 def generate_jlcpcb_cpl_csv(project: ProjectModel) -> str:
     """生成以板框左下角为基准原点、毫米为单位的嘉立创标准贴片坐标（CPL）CSV。"""
     bounds = extract_board_bounds(project)
@@ -143,6 +187,7 @@ def generate_jlcpcb_cpl_csv(project: ProjectModel) -> str:
     writer = csv.writer(buf, lineterminator="\n")
     writer.writerow(["Designator", "Mid X", "Mid Y", "Layer", "Rotation"])
 
+    omitted = _unfitted_refs(project)
     seen_des: set[str] = set()
     comps = sorted(
         (c for c in project.pcb_components if c.designator),
@@ -150,7 +195,7 @@ def generate_jlcpcb_cpl_csv(project: ProjectModel) -> str:
     )
     for comp in comps:
         des = comp.designator.strip()
-        if not des or _HEX_UUID_RE.match(des) or des in seen_des:
+        if not des or des.casefold() in omitted or _HEX_UUID_RE.match(des) or des in seen_des:
             continue
         seen_des.add(des)
         mid_x_mm = (comp.x - x0) * 0.0254
@@ -344,6 +389,7 @@ def generate_signoff_html_report(
     <div class="meta">生成时间：{html.escape(now_str)}<br/>EPRJ3-ECO-Pilot v2.7.0</div>
   </header>
 
+  {_material_warning(project)}
   <div class="kpis">
     <div class="kpi"><div class="kpi-label">电路逻辑健康分</div><div class="kpi-val">{so.health_score}/100</div></div>
     <div class="kpi"><div class="kpi-label">PCB DFM 工艺分</div><div class="kpi-val">{dfm_rep.dfm_score}/100</div></div>

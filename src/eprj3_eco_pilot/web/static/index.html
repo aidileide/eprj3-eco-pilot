@@ -845,6 +845,7 @@
     }
   </style>
   <link rel="stylesheet" href="/studio/studio.css" />
+<link rel="stylesheet" href="/studio/order.css" />
 <style>
 .pullup-list {margin:12px 0 6px;font-size:12px}
 .pullup-path {display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin-top:6px}
@@ -927,6 +928,7 @@
           <button type="submit" title="定位（按 / 聚焦搜索）">定位</button>
         </form>
         <span id="find-status" role="status"></span>
+        <button id="order-open" type="button" hidden>目标改版</button>
         <button type="button" id="replay-open" disabled>Agent 案例复核</button>
       </div>
       <div class="stage">
@@ -1013,6 +1015,7 @@
     </section>
 
     <aside class="inspector" id="inspector">
+      <section id="order" hidden aria-label="目标改版工作单"></section>
       <div class="ins-overview">
         <div class="inspection-title"><h2>工程检查</h2><span>静态规则评分</span></div>
         <div class="score-row">
@@ -1320,6 +1323,7 @@ function currentDfm() {
 }
 
 function beginProjectSwitch() {
+  ecoOrder.clear();
   document.getElementById("sample-net-notice")?.remove();
   S.projectEpoch += 1;
   invalidateViewer();
@@ -2394,6 +2398,12 @@ function renderIssuesPane() {
   const passed = (so.findings || []).filter((f) => f.severity === "PASS");
 
   let bodyHtml = summaryHtml;
+  const mr = S.overview?.material_review;
+  if (mr && (mr.missing_codes.length || mr.unknown_packages.length)) {
+    bodyHtml += `<details class="material-note"><summary>物料待核对 · ${mr.missing_codes.length} 个位号缺料号</summary>
+      <div>缺立创料号　${esc(mr.missing_codes.slice(0,20).join("、") || "无")}${mr.missing_codes.length>20 ? "…" : ""}</div>
+      <div>封装名缺失或仅有内部编号　${mr.unknown_packages.length} 个</div></details>`;
+  }
   if (/(?:^|[\\/])runs[\\/]review-samples[\\/]TraceveilV2$/i.test(S.customProjectDir || "")) {
     bodyHtml += `<div class="summary-box warn" role="note">
       <div class="summary-title">公开工程 · 分析副本</div>
@@ -2799,6 +2809,7 @@ async function loadCurrentProjectViews(instruction, targets, hops, _liveRecommen
     document.getElementById("find-part").disabled = false;
     S.baselineOverview = ov;
     resetDivider(ov);
+    ecoOrder.ready(ov);
     S.signoffBefore = so;
     S.dfmBefore = dfmRep;
     S.dfmAfter = null;
@@ -2963,15 +2974,16 @@ async function bootstrap() {
   }
 }
 
-async function runWorkflow() {
+async function runWorkflow(order = null) {
+  if (order instanceof Event) order = null;
   if (S.running || (!S.activeCaseId && !S.customProjectDir)) return;
-  if (S.activeCaseId === "case5-agent-semantic-eco" && document.getElementById("sel-engine").value !== "custom") {
+  if (!order && S.activeCaseId === "case5-agent-semantic-eco" && document.getElementById("sel-engine").value !== "custom") {
     document.getElementById("btn-open-settings").click();
     document.getElementById("sel-engine").focus();
     document.getElementById("model-tip").hidden = false;
     return;
   }
-  if (document.getElementById("sel-engine").value === "custom" && !validateApiKeyNotUrl()) {
+  if (!order && document.getElementById("sel-engine").value === "custom" && !validateApiKeyNotUrl()) {
     mask.classList.add("open");
     document.getElementById("llm-key").focus();
     return;
@@ -3014,6 +3026,14 @@ async function runWorkflow() {
     lock_board_outline: true,
   };
 
+  if (order) {
+    Object.assign(payload, {
+      provider: "deterministic", model: null, custom_api_key: null, custom_base_url: null,
+      instruction: order.instruction, target_designators: [order.ref], hops: 1,
+      keep_window_open: false, live_eda: order.live,
+    });
+  }
+  let outcome = null;
   const processBlock = async (blk) => {
     if (!blk.trim() || epoch !== S.projectEpoch) return;
     let evName = "message", dataLines = [];
@@ -3028,6 +3048,7 @@ async function runWorkflow() {
     if (epoch !== S.projectEpoch) return;
 
     if (evName === "agent_event") {
+      if (order) order.event(parsed);
       logs.push(`[${parsed.timestamp}] [${parsed.agent}:${parsed.phase}] ${parsed.message}`);
       document.getElementById("raw-logs").textContent = logs.join("\n");
       if (parsed.agent === "planner" && parsed.phase === "tool_call") {
@@ -3054,6 +3075,7 @@ async function runWorkflow() {
       S.qaHistory = [];
       document.getElementById("qa-messages").textContent = "本次执行已结束，已重置之前的问答上下文。";
       S.lastRun = parsed;
+      outcome = parsed;
       S.aiReview = parsed.ai_review || null;
       if (parsed.signoff_before) S.signoffBefore = parsed.signoff_before;
       if (parsed.status === "PASSED" && parsed.signoff_after) S.signoffAfter = parsed.signoff_after;
@@ -3110,7 +3132,7 @@ async function runWorkflow() {
         (parsed.dfm_after && parsed.dfm_before &&
           parsed.dfm_after.dfm_score > parsed.dfm_before.dfm_score)
       ) {
-        openReview();
+        if (!order) openReview();
       }
     } else if (evName === "error") {
       gotTerminal = true;
@@ -3175,6 +3197,7 @@ async function runWorkflow() {
       btn.textContent = prevLabel;
     }
   }
+  return outcome;
 }
 
 /* ==================== 交互事件绑定 ==================== */
@@ -3714,6 +3737,7 @@ document.getElementById("btn-activate-eda").addEventListener("click", async () =
 
 </script>
 <script src="/studio/review.js"></script>
+<script src="/studio/order.js"></script>
 <script>switchView(startView()); bootstrap();</script>
 </body>
 </html>
