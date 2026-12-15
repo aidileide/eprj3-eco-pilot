@@ -573,13 +573,21 @@ def _stream_collect_chat_completion(
                 continue
             if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
                 raise RuntimeError("流式响应的候选分片无效")
-            if reason is not None:
-                raise RuntimeError("流式响应结束后仍有内容")
             first = choices[0]
-            reason = first.get("finish_reason")
             delta = first.get("delta") or {}
             if not isinstance(delta, dict):
                 raise RuntimeError("流式响应增量格式无效")
+            next_reason = first.get("finish_reason")
+            if reason is not None:
+                has_payload = bool(
+                    delta.get("content")
+                    or delta.get("reasoning_content")
+                    or delta.get("tool_calls")
+                )
+                if next_reason is None and not has_payload:
+                    continue
+                raise RuntimeError("流式响应结束后仍有内容")
+            reason = next_reason
             if isinstance(delta.get("content"), str) and delta["content"]:
                 content_parts.append(delta["content"])
             if isinstance(delta.get("reasoning_content"), str) and delta["reasoning_content"]:
@@ -662,8 +670,14 @@ def _validate_argument(value: Any, schema: dict) -> None:
     kind = schema.get("type")
     valid = {"object": dict, "array": list, "string": str, "integer": int,
              "number": (int, float), "boolean": bool, "null": type(None)}
-    if kind and (kind not in valid or not isinstance(value, valid[kind])
-                 or (isinstance(value, bool) and kind != "boolean")):
+    if isinstance(kind, list):
+        if not any(
+            k in valid and isinstance(value, valid[k]) and not (isinstance(value, bool) and k != "boolean")
+            for k in kind
+        ):
+            raise ValueError("参数类型不符")
+    elif kind and (kind not in valid or not isinstance(value, valid[kind])
+                   or (isinstance(value, bool) and kind != "boolean")):
         raise ValueError("参数类型不符")
     if "enum" in schema and value not in schema["enum"]:
         raise ValueError("枚举值无效")

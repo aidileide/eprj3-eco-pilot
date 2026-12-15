@@ -1138,7 +1138,7 @@
           <div id="bom-host"></div>
         </div>
         <div class="pane" id="pane-qa">
-          <div style="font-size:11.5px;color:var(--text-2);margin-bottom:7px;">只读交互式电路顾问（可调用 5 项网表/线宽/料库工具定量解答，不修改原文件）：</div>
+          <div style="font-size:11.5px;color:var(--text-2);margin-bottom:7px;">只读交互式电路顾问（可调用 9 项网表/线宽/料库/分压/ADC 物理工具定量解答，不修改原文件）：</div>
           <div id="qa-presets" style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px;">
             <button type="button" class="seg-btn qa-chip" data-q="请查询芯片引脚网表，计算当前板上电源/充电电流参数与关键定时周期">核算关键电路参数</button>
             <button type="button" class="seg-btn qa-chip" data-q="请检查本板主电源网络的最小铜皮线宽、载流裕量及是否需要加粗">检查电源线宽载流</button>
@@ -1212,7 +1212,7 @@
       <details class="pass-fold" style="margin-bottom:10px;">
         <summary>使用 MCP 连接外部客户端（含 SCNet Token Plan）</summary>
         <div style="padding-top:8px;font-size:12px;color:var(--text-2);">
-          <div style="margin-bottom:6px;">将下方 MCP JSON 配置贴入 Harness 的 <code class="mono">mcpServers</code>，即可用宿主订阅模型直接调用我们的 <b>9 项专业硬件工具</b>：</div>
+          <div style="margin-bottom:6px;">将下方 MCP JSON 配置贴入 Harness 的 <code class="mono">mcpServers</code>，即可用宿主订阅模型直接调用我们的 <b>14 项专业硬件工具</b>：</div>
           <pre id="mcp-cfg-pre" class="mono" style="margin:0 0 6px;padding:8px;background:#f8fafc;border:1px solid var(--border);border-radius:6px;font-size:11px;overflow:auto;">载入中...</pre>
           <button type="button" id="btn-copy-mcp">一键复制 MCP 配置</button>
           <span id="mcp-copy-msg" style="font-size:11.5px;color:var(--ok);margin-left:8px;"></span>
@@ -3027,10 +3027,17 @@ async function runWorkflow(order = null) {
   };
 
   if (order) {
+    const orderLlm = Boolean(order.useLlm && isCustomLlm);
     Object.assign(payload, {
-      provider: "deterministic", model: null, custom_api_key: null, custom_base_url: null,
-      instruction: order.instruction, target_designators: [order.ref], hops: 1,
-      keep_window_open: false, live_eda: order.live,
+      provider: orderLlm ? selectedProvider : "deterministic",
+      model: orderLlm ? (document.getElementById("llm-model").value.trim() || null) : null,
+      custom_api_key: orderLlm ? (document.getElementById("llm-key").value.trim() || null) : null,
+      custom_base_url: orderLlm ? (document.getElementById("llm-url").value.trim() || null) : null,
+      instruction: order.instruction,
+      target_designators: [order.ref],
+      hops: 1,
+      keep_window_open: false,
+      live_eda: order.live,
     });
   }
   let outcome = null;
@@ -3586,6 +3593,7 @@ function syncEngineBadge() {
   const customMod = document.getElementById("llm-model").value.trim();
   badge.textContent = isCustom ? (customMod || spec?.effective_model || "AI Agent") : "规则";
   badge.style.color = isCustom ? "var(--accent)" : "var(--text-2)";
+  if (typeof ecoOrder !== "undefined" && ecoOrder.refreshEngine) ecoOrder.refreshEngine();
 }
 async function runAiSemanticReview() {
   const btn = document.getElementById("btn-run-ai-review");

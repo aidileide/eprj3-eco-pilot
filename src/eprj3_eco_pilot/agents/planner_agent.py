@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from eprj3_eco_pilot.discovery import discover_dividers
 from eprj3_eco_pilot.divider import divider, looks_like_divider_goal, parse_goal
+from eprj3_eco_pilot.divider_dc import ADCClockRequest, ADCRequest, DCRequest, plan_adc_clock, plan_dc
 
 import json
+import math
 import re
 import time
 from collections.abc import Callable
@@ -58,6 +61,156 @@ VERIFIED_LCSC_CATALOG: dict[str, dict[str, Any]] = {
 }
 
 _LCSC_PUBLIC_CACHE: dict[str, dict[str, Any] | None] = {}
+
+
+def _physics_tools_schema() -> list[dict[str, Any]]:
+    """返回内置 4 项确定性分压发现与 ADC 采样/时钟物理求解工具定义（OpenAI 兼容平铺 Schema）。"""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "discover_dividers",
+                "description": "只读扫描当前工程中的全部对地电阻分压网络候选、板载固定负载候选及待复核支路。",
+                "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "plan_divider_dc",
+                "description": "只读复算独立分压器的带载/空载直流工作点与阻值公差最坏范围，枚举 286 种单阻 E24 替换方案。",
+                "parameters": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "tap": {"type": "string", "description": "分压输出网络名，如 MON_OUT"},
+                        "vin": {"type": "number", "description": "输入电压 V"},
+                        "target": {"type": "number", "description": "目标输出电压 V"},
+                        "percent": {"type": "number", "description": "目标允许偏差百分比，例如 2 表示 ±2%"},
+                        "load_ref": {"type": ["string", "null"], "description": "可选板载固定对地负载位号（如 R45），无则省略"},
+                        "load_ohm": {"type": ["number", "null"], "description": "可选外接对地负载阻值 Ω，与 load_ref 二选一"},
+                        "resistor_pct": {"type": "number", "description": "默认电阻公差百分比，默认 1"},
+                        "vin_pct": {"type": "number", "description": "输入电压偏差百分比，默认 0"},
+                    },
+                    "required": ["tap", "vin", "target", "percent"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "plan_adc_sampling",
+                "description": "只读联合校核直流分压公差、ADC 输入量程与半 LSB RC 采集残差，穷举 286 种单阻 E24 方案并返回可行解或无解理由。",
+                "parameters": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "tap": {"type": "string", "description": "分压输出网络名，如 MON_OUT"},
+                        "vin": {"type": "number", "description": "输入电压 V"},
+                        "target": {"type": "number", "description": "目标输出电压 V"},
+                        "percent": {"type": "number", "description": "允许偏差百分比"},
+                        "bits": {"type": "integer", "description": "ADC 分辨率（位），如 12"},
+                        "reference_v": {"type": "number", "description": "ADC 量程参考电压 V，如 3.3"},
+                        "sample_pf": {"type": "number", "description": "ADC 采样保持电容上限 pF，如 12"},
+                        "switch_ohm": {"type": "number", "description": "ADC 内部开关串联电阻上限 Ω，如 1000"},
+                        "acquisition_ns": {"type": "number", "description": "有效采样充电窗口 ns，如 500 或 600"},
+                        "load_ref": {"type": ["string", "null"], "description": "可选板载固定负载位号（如 R45）"},
+                        "load_ohm": {"type": ["number", "null"], "description": "可选外接固定负载阻值 Ω"},
+                        "resistor_pct": {"type": "number", "description": "默认电阻公差百分比，默认 1"},
+                        "vin_pct": {"type": "number", "description": "输入电压偏差百分比，默认 0"},
+                    },
+                    "required": [
+                        "tap", "vin", "target", "percent",
+                        "bits", "reference_v", "sample_pf", "switch_ohm", "acquisition_ns",
+                    ],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "plan_adc_clock",
+                "description": "只读按离散 ADC 采样周期档位、时钟 ppm 偏差与最低采样速率约束，联合筛选最优单阻与采样档位。",
+                "parameters": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "tap": {"type": "string"},
+                        "vin": {"type": "number"},
+                        "target": {"type": "number"},
+                        "percent": {"type": "number"},
+                        "bits": {"type": "integer"},
+                        "reference_v": {"type": "number"},
+                        "sample_pf": {"type": "number"},
+                        "switch_ohm": {"type": "number"},
+                        "adc_clock_hz": {"type": "integer"},
+                        "clock_tolerance_ppm": {"type": "number"},
+                        "sample_cycles": {"type": "array", "items": {"type": "number"}},
+                        "conversion_cycles": {"type": "number"},
+                        "min_rate_sps": {"type": "number"},
+                        "load_ref": {"type": ["string", "null"]},
+                        "load_ohm": {"type": ["number", "null"]},
+                        "resistor_pct": {"type": "number"},
+                        "vin_pct": {"type": "number"},
+                    },
+                    "required": [
+                        "tap", "vin", "target", "percent", "bits", "reference_v",
+                        "sample_pf", "switch_ohm", "adc_clock_hz", "sample_cycles",
+                        "conversion_cycles", "min_rate_sps",
+                    ],
+                },
+            },
+        },
+    ]
+
+
+def _compact_solver_payload(data: Any) -> Any:
+    """裁掉冗长的原始 SPICE 文本网表，保留全部定量数值、决策与边界证据以节省模型上下文。"""
+    if isinstance(data, dict):
+        return {
+            k: _compact_solver_payload(v)
+            for k, v in data.items()
+            if k not in ("spice_deck", "transient_deck", "spice", "transient_spice")
+        }
+    if isinstance(data, list):
+        return [_compact_solver_payload(x) for x in data]
+    return data
+
+
+def _coerce_clean_int_fields(args: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+    out = dict(args)
+    for k in keys:
+        val = out.get(k)
+        if isinstance(val, float) and val.is_integer():
+            out[k] = int(val)
+    return out
+
+
+def _dispatch_physics_tool(project: ProjectModel, fn_name: str, args: dict[str, Any]) -> dict[str, Any] | None:
+    """执行 4 项确定性分压发现与 ADC 物理求解工具；非该类工具返回 None。"""
+    if fn_name == "discover_dividers":
+        return discover_dividers(project)
+    if fn_name == "plan_divider_dc":
+        try:
+            req = DCRequest.model_validate(args)
+            return _compact_solver_payload(plan_dc(project, req))
+        except Exception as exc:
+            return {"error": str(exc)}
+    if fn_name == "plan_adc_sampling":
+        try:
+            clean = _coerce_clean_int_fields(args, ("bits",))
+            req = ADCRequest.model_validate(clean)
+            return _compact_solver_payload(plan_dc(project, req))
+        except Exception as exc:
+            return {"error": str(exc)}
+    if fn_name == "plan_adc_clock":
+        try:
+            clean = _coerce_clean_int_fields(args, ("bits", "adc_clock_hz"))
+            req = ADCClockRequest.model_validate(clean)
+            return _compact_solver_payload(plan_adc_clock(project, req))
+        except Exception as exc:
+            return {"error": str(exc)}
+    return None
 
 
 def fetch_lcsc_public_part(lcsc_id: str, timeout_sec: float = 3.5) -> dict[str, Any] | None:
@@ -795,6 +948,7 @@ class EcoPlannerAgent:
                     "parameters": {"type": "object", "properties": {}},
                 },
             },
+            *_physics_tools_schema(),
         ]
 
         def _tool_exec(fn_name: str, args: dict[str, Any]) -> str:
@@ -886,7 +1040,8 @@ class EcoPlannerAgent:
                     "dfm_findings": [f.model_dump(mode="json") for f in dfm.findings if f.severity != "PASS"],
                 }
             else:
-                res_obj = {"error": f"未知工具: {fn_name}"}
+                phys = _dispatch_physics_tool(project, fn_name, args)
+                res_obj = phys if phys is not None else {"error": f"未知工具: {fn_name}"}
 
             if emit:
                 emit(
@@ -1373,6 +1528,7 @@ def answer_circuit_question(
                 },
             },
         },
+        *_physics_tools_schema(),
     ]
 
     existing_bom_ids = {
@@ -1465,6 +1621,9 @@ def answer_circuit_question(
                 existing_bom_footprints=existing_bom_fps,
             )
             return json.dumps({"verifications": [v.model_dump(mode="json") for v in res_v]}, ensure_ascii=False)
+        phys = _dispatch_physics_tool(project, fn_name, args)
+        if phys is not None:
+            return json.dumps(phys, ensure_ascii=False)
         return json.dumps({"error": f"未知工具: {fn_name}"}, ensure_ascii=False)
 
     def _qa_fallback_ctx() -> str:
@@ -1522,4 +1681,310 @@ def answer_circuit_question(
         "duration_ms": rec.duration_ms,
         "prompt_tokens": rec.prompt_tokens,
         "completion_tokens": rec.completion_tokens,
+    }
+
+
+def _summarize_tool_result(fn_name: str, res_obj: dict[str, Any]) -> str:
+    """将工具返回提炼成一行面向工程师的简体中文摘要，供工作单决策时间轴实时展示。"""
+    if isinstance(res_obj, dict) and res_obj.get("error"):
+        return f"参数/校验提示：{res_obj['error']}"
+    if fn_name == "discover_dividers":
+        rows = res_obj.get("rows") or []
+        taps = []
+        for r in rows[:4]:
+            refs = "/".join(sorted((r.get("branches") or {}).keys())) or "-"
+            loads = "/".join(r.get("load_choices") or [])
+            suffix = f"，负载候选 {loads}" if loads else ""
+            taps.append(f"{r.get('tap')}({refs}{suffix})")
+        return f"发现 {len(rows)} 条分压候选：{', '.join(taps) or '无'}"
+    if fn_name in ("plan_adc_sampling", "plan_divider_dc"):
+        dec = res_obj.get("decision")
+        checked = res_obj.get("checked", 0)
+        feasible = res_obj.get("feasible", 0)
+        cand = res_obj.get("candidate")
+        cur = res_obj.get("current") or {}
+        if dec == "propose" and isinstance(cand, dict):
+            err = (cand.get("sampling") or {}).get("error_lsb")
+            err_txt = f"，残差 {err:.3f} LSB" if isinstance(err, (int, float)) else ""
+            return f"枚举 {checked} 种 E24 方案 → {feasible} 种可行：建议 {cand.get('designator')} → {cand.get('ohm')} Ω（{cand.get('output_v', 0):.3f} V{err_txt}）"
+        if dec == "keep":
+            return f"现有设计已满足全部目标与约束（当前 {cur.get('output_v', 0):.3f} V）"
+        err = (cur.get("sampling") or {}).get("error_lsb")
+        err_txt = f"，当前残差 {err:.3f} LSB" if isinstance(err, (int, float)) else ""
+        return f"枚举 {checked} 种 E24 方案 → 0 种满足全部约束（no_solution{err_txt}）"
+    if fn_name == "inspect_component_detail":
+        comps = res_obj.get("components") or []
+        parts = [f"{c.get('designator')}={c.get('value') or '?'}" for c in comps[:4]]
+        return f"查核 {len(comps)} 颗器件：{', '.join(parts) or '无'}"
+    if fn_name == "inspect_net_connections":
+        nets = res_obj.get("nets") or {}
+        parts = [f"{k}({len(v)} 焊盘)" for k, v in list(nets.items())[:4]]
+        return f"查核网络拓扑：{', '.join(parts) or '无'}"
+    return "工具返回结构化实据"
+
+
+def plan_order_with_llm(
+    project: ProjectModel,
+    order_params: dict[str, Any],
+    *,
+    provider: str = "deepseek",
+    model: str | None = None,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    goal_note: str | None = None,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """工作单真大模型自主规划 + 项目独立确定性物理复算双检门禁。
+
+    纪律：
+    1. 绝不静默降级为本地规则：未配置密钥、网络失败、工具参数非法或响应截断时直接抛错停止；
+    2. 大模型必须真实调用工程工具获取电路拓扑与物理求解实据，严禁凭空臆造阻值；
+    3. 大模型输出提案后，由独立确定性求解器对同一约束做二次复算对照，不一致时明确拦截写入。
+    """
+    if provider == "deterministic":
+        raise ValueError("AI Agent 工作单模式必须选择外部或本地大模型，不能传入 deterministic")
+    adc_req = ADCRequest.model_validate(order_params)
+    client = UnifiedLLMClient(provider_id=provider, model=model, api_key=api_key, base_url=base_url)
+    if not client.is_configured():
+        raise RuntimeError(
+            f"当前模型通道 {client.spec.vendor} 未配置 API Key，已中止 AI 规划（不会静默降级为本地规则）。"
+        )
+
+    sch_by_des: dict[str, Any] = {}
+    sch_by_des_upper: dict[str, Any] = {}
+    for c in project.sch_components:
+        if not c.is_power_or_port and c.designator and c.designator not in sch_by_des:
+            sch_by_des[c.designator] = c
+            sch_by_des_upper[c.designator.upper()] = c
+    pcb_by_des = {c.designator: c for c in project.pcb_components if c.designator}
+    pcb_by_des_upper = {k.upper(): v for k, v in pcb_by_des.items()}
+    pads_by_des_upper: dict[str, list[dict[str, str]]] = {}
+    pads_by_net: dict[str, list[dict[str, str]]] = {}
+    for pn in project.pad_nets:
+        if pn.designator and pn.net_name:
+            pads_by_des_upper.setdefault(pn.designator.upper(), []).append({"pad": pn.pad_num, "net": pn.net_name})
+            pads_by_net.setdefault(pn.net_name.upper(), []).append(
+                {"designator": pn.designator, "pad": pn.pad_num, "net": pn.net_name}
+            )
+
+    tools_schema = [
+        *_physics_tools_schema()[:3],
+        {
+            "type": "function",
+            "function": {
+                "name": "inspect_component_detail",
+                "description": "查询指定位号的原理图阻值、封装、料号及全部焊盘网络。",
+                "parameters": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {"designators": {"type": "array", "items": {"type": "string"}}},
+                    "required": ["designators"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "inspect_net_connections",
+                "description": "查询指定网络名关联的全部器件位号与焊盘。",
+                "parameters": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {"net_names": {"type": "array", "items": {"type": "string"}}},
+                    "required": ["net_names"],
+                },
+            },
+        },
+    ]
+
+    step_counter = 0
+    rich_trace: list[dict[str, Any]] = []
+
+    def _emit(evt: dict[str, Any]) -> None:
+        if on_event:
+            on_event(evt)
+
+    def _exec(fn_name: str, args: dict[str, Any]) -> str:
+        nonlocal step_counter
+        step_counter += 1
+        phys = _dispatch_physics_tool(project, fn_name, args)
+        if phys is not None:
+            res_obj = phys
+        elif fn_name == "inspect_component_detail":
+            items = []
+            for d in _ensure_str_list(args.get("designators")):
+                k = d.strip()
+                ku = k.upper()
+                sc = sch_by_des.get(k) or sch_by_des_upper.get(ku)
+                pc = pcb_by_des.get(k) or pcb_by_des_upper.get(ku)
+                items.append({
+                    "designator": sc.designator if sc else (pc.designator if pc else k),
+                    "value": sc.value if sc else None,
+                    "footprint": sc.footprint_name if sc else (pc.footprint if pc else None),
+                    "lcsc_part": sc.lcsc_part if sc else None,
+                    "not_fitted": sc.not_fitted if sc else False,
+                    "pads": pads_by_des_upper.get(ku, []),
+                })
+            res_obj = {"components": items}
+        elif fn_name == "inspect_net_connections":
+            res_obj = {"nets": {n: pads_by_net.get(n.strip().upper(), []) for n in _ensure_str_list(args.get("net_names"))}}
+        else:
+            res_obj = {"error": f"未知工具: {fn_name}"}
+
+        summary = _summarize_tool_result(fn_name, res_obj)
+        entry = {
+            "step": step_counter,
+            "tool": fn_name,
+            "arguments": args,
+            "result_summary": summary,
+        }
+        rich_trace.append(entry)
+        _emit({"phase": "tool_call", **entry})
+        return json.dumps(res_obj, ensure_ascii=False)
+
+    _emit({
+        "phase": "started",
+        "message": f"正在连接 {client.spec.vendor} ({client.model}) 执行多轮工具调研与物理校核…",
+        "provider_id": client.spec.id,
+        "model": client.model,
+    })
+
+    sys_prompt = (
+        "你是 EPRJ3-ECO-Pilot 硬件改版 AI Agent。你必须严格依据工程实测工具做决策，严禁凭空猜测或编造阻值。\n"
+        "工作步骤：\n"
+        "1. 先调用 discover_dividers 确认当前工程中的分压拓扑与固定负载候选；\n"
+        "2. 严格按用户给定的全部电压、偏差、负载与 ADC 采样参数调用 plan_adc_sampling 校核 286 种单阻 E24 方案；\n"
+        "3. 若存在唯一可行解（decision == 'propose'），调用 inspect_component_detail 核实拟修改电阻的当前阻值与状态；\n"
+        "4. 若 plan_adc_sampling 返回 no_solution（例如采集残差超 0.5 LSB），绝对禁止自行放宽采集时间或编造替代阻值，必须如实返回 decision='no_solution' 且 proposed_designator=null, proposed_ohm=null；\n"
+        "5. 最终仅输出严格合法 JSON：\n"
+        '{"decision": "propose|keep|no_solution", "proposed_designator": "R81 或 null", '
+        '"proposed_ohm": 9100 或 null, "summary": "一句简体中文工程结论", '
+        '"reasoning": "分点写出你调用工具查到的拓扑、公差电压区间、ADC 采集残差及为什么采纳或拒绝", '
+        '"risk_notes": ["下单前仍需人工核实的边界或料号风险"]}'
+    )
+    user_req = {
+        "project_name": project.name,
+        "engineering_goal": {
+            "tap": adc_req.tap,
+            "vin_v": adc_req.vin,
+            "target_v": adc_req.target,
+            "tolerance_pct": adc_req.percent,
+            "load_ref": adc_req.load_ref,
+            "load_ohm": adc_req.load_ohm,
+            "resistor_pct": adc_req.resistor_pct,
+            "vin_pct": adc_req.vin_pct,
+            "adc_bits": adc_req.bits,
+            "adc_reference_v": adc_req.reference_v,
+            "adc_sample_pf": adc_req.sample_pf,
+            "adc_switch_ohm": adc_req.switch_ohm,
+            "adc_acquisition_ns": adc_req.acquisition_ns,
+        },
+        "rule": "只允许替换一颗 E24 电阻，不得擅自更改采样窗口或负载。",
+    }
+    if goal_note and goal_note.strip():
+        user_req["engineer_note"] = goal_note.strip()
+
+    raw_proposal, rec, _ = client.chat_with_tools(
+        [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": json.dumps(user_req, ensure_ascii=False)},
+        ],
+        tools_schema,
+        _exec,
+        max_rounds=6,
+    )
+
+    _emit({"phase": "verifying", "message": "大模型提案已生成，项目独立物理引擎正在执行交叉复算核验…"})
+    solver = plan_dc(project, adc_req)
+
+    llm_decision = str(raw_proposal.get("decision") or "").strip().lower()
+    raw_des = raw_proposal.get("proposed_designator")
+    llm_des = str(raw_des).strip() if isinstance(raw_des, str) and raw_des.strip() else None
+    raw_ohm = raw_proposal.get("proposed_ohm")
+    llm_ohm: float | None = None
+    if isinstance(raw_ohm, (int, float)) and not isinstance(raw_ohm, bool) and math.isfinite(raw_ohm):
+        llm_ohm = float(raw_ohm)
+    elif isinstance(raw_ohm, str) and raw_ohm.strip():
+        parsed_r = parse_resistance_ohms(raw_ohm)
+        if parsed_r is not None:
+            llm_ohm = float(parsed_r)
+
+    called_physics = any(t["tool"] == "plan_adc_sampling" for t in rich_trace)
+    solver_dec = solver["decision"]
+    solver_cand = solver.get("candidate")
+
+    verified_match = False
+    verification_message = ""
+    if not rich_trace or not called_physics:
+        verification_message = "独立复核拦截：大模型未调用 plan_adc_sampling 物理校核工具即直接下结论，拒绝放行。"
+    elif llm_decision != solver_dec:
+        verification_message = (
+            f"独立复核不一致：大模型给出 {llm_decision or '空'}，而项目独立物理引擎判定为 {solver_dec}，已拦截写入。"
+        )
+    elif solver_dec == "propose":
+        cand_des = (solver_cand or {}).get("designator")
+        cand_ohm = (solver_cand or {}).get("ohm")
+        if solver.get("feasible") != 1 or solver.get("unchecked_refs"):
+            verification_message = "独立复核提示：当前工程存在多解或未核对位号，需先人工确认。"
+        elif (
+            llm_des
+            and cand_des
+            and llm_des.upper() == str(cand_des).upper()
+            and llm_ohm is not None
+            and cand_ohm is not None
+            and math.isclose(llm_ohm, float(cand_ohm), rel_tol=1e-4)
+        ):
+            verified_match = True
+            verification_message = f"双重复核通过：大模型提案（{cand_des} → {cand_ohm:g} Ω）与独立物理引擎复算 100% 一致。"
+        else:
+            verification_message = (
+                f"独立复核拦截：大模型提案（{llm_des} → {llm_ohm} Ω）与独立物理引擎唯一解"
+                f"（{cand_des} → {cand_ohm} Ω）不符，已阻止写入。"
+            )
+    elif solver_dec in ("keep", "no_solution"):
+        if llm_des is not None or llm_ohm is not None:
+            verification_message = f"独立复核拦截：独立物理引擎判定 {solver_dec}，但大模型仍试图建议修改 {llm_des}，已拦截。"
+        else:
+            verified_match = True
+            verification_message = (
+                "双重复核通过：大模型与独立物理引擎一致判定当前参数无可行单阻解，拒绝盲改原板。"
+                if solver_dec == "no_solution"
+                else "双重复核通过：大模型与独立物理引擎一致判定现有设计已满足目标，无需改件。"
+            )
+
+    can_apply = bool(
+        verified_match
+        and solver_dec == "propose"
+        and solver_cand
+        and solver.get("feasible") == 1
+        and not solver.get("unchecked_refs")
+    )
+
+    raw_reasoning = raw_proposal.get("reasoning")
+    if isinstance(raw_reasoning, list):
+        reasoning_text = "\n".join(str(x).strip() for x in raw_reasoning if x is not None and str(x).strip())
+    else:
+        reasoning_text = str(raw_reasoning or "").strip()
+
+    return {
+        "mode": "llm",
+        "provider_id": rec.provider_id,
+        "vendor": rec.vendor,
+        "model": rec.model,
+        "duration_ms": rec.duration_ms,
+        "prompt_tokens": rec.prompt_tokens,
+        "completion_tokens": rec.completion_tokens,
+        "tool_trace": rich_trace,
+        "llm_proposal": {
+            "decision": llm_decision,
+            "proposed_designator": llm_des,
+            "proposed_ohm": llm_ohm,
+            "summary": str(raw_proposal.get("summary") or ""),
+            "reasoning": reasoning_text,
+            "risk_notes": _ensure_str_list(raw_proposal.get("risk_notes")),
+        },
+        "solver": solver,
+        "verified_match": verified_match,
+        "verification_message": verification_message,
+        "can_apply": can_apply,
     }

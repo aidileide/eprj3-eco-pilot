@@ -414,8 +414,14 @@ def test_p2_3_circuit_advisor_registers_fifth_tool_and_guards_dispatch(
     proj = load_project(CLEAN_BREATH_DIR)
     ans = answer_circuit_question(proj, question="查一下 C23162", provider="deepseek", api_key="sk-dummy")
     assert ans["answer"] == "ok"
-    assert len(captured_tool_names) == 5
-    assert "lookup_lcsc_part" in captured_tool_names
+    assert len(captured_tool_names) == 9
+    assert {
+        "lookup_lcsc_part",
+        "discover_dividers",
+        "plan_divider_dc",
+        "plan_adc_sampling",
+        "plan_adc_clock",
+    }.issubset(captured_tool_names)
     assert tool_outputs["lcsc"]["verifications"][0]["found"] is True
     assert "error" in tool_outputs["unknown"] and "未知工具" in tool_outputs["unknown"]["error"]
 

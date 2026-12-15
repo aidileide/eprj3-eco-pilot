@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from eprj3_eco_pilot.agents import EcoMultiAgentOrchestrator, EcoRequest
 from eprj3_eco_pilot.agents.orchestrator import build_semantic_review_context
-from eprj3_eco_pilot.agents.planner_agent import answer_circuit_question
+from eprj3_eco_pilot.agents.planner_agent import answer_circuit_question, plan_order_with_llm
 from eprj3_eco_pilot.agents.schemas import EcoAction
 from eprj3_eco_pilot.cases import CaseSpec, discover_cases
 from eprj3_eco_pilot.cli_bridge import LcedaCliBridge, LcedaCliError, find_lceda_executable
@@ -148,6 +148,16 @@ class DCWebRequest(DCRequest):
 class ADCWebRequest(ADCRequest):
     case_id: str | None = Field(default=None, max_length=256)
     project_dir: str | None = Field(default=None, max_length=1024)
+
+
+class OrderLlmPlanPayload(ADCWebRequest):
+    """工作单真大模型自主规划与独立物理复算的请求载荷。"""
+
+    provider: str = "deepseek"
+    model: str | None = None
+    custom_api_key: str | None = Field(default=None, repr=False)
+    custom_base_url: str | None = None
+    goal_note: str | None = Field(default=None, max_length=1000)
 
 
 class EcoRunPayload(BaseModel):
@@ -907,6 +917,81 @@ def create_app(
                 dumped = res.model_dump(mode="json")
                 _record_eco_cache(req, res, dumped)
                 q.put(("result", dumped))
+            except Exception as exc:
+                safe_msg = _redact_sensitive_text(
+                    str(exc),
+                    extra_secrets=(payload.custom_api_key, env_api_key, env_base_url),
+                    allow_urls=(payload.custom_base_url,),
+                )
+                q.put(("error", {"message": safe_msg}))
+            finally:
+                q.put(None)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+        def _gen():
+            while True:
+                try:
+                    item = q.get(timeout=15.0)
+                except queue.Empty:
+                    yield ": keepalive\n\n"
+                    continue
+                if item is None:
+                    break
+                ev_name, data = item
+                yield f"event: {ev_name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(
+            _gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.post("/api/eco/order-plan/stream")
+    def api_eco_order_plan_stream(payload: OrderLlmPlanPayload) -> StreamingResponse:
+        """工作单真大模型多轮工具规划 + 独立确定性物理复算 SSE 接口（失败即停止，绝不静默降级）。"""
+        env_base_url: str | None = None
+        env_api_key: str | None = None
+        try:
+            if payload.provider == "deterministic":
+                raise ValueError("工作单 AI 规划模式需要选择大模型服务商，离线规则模式请使用 /api/project/divider/adc")
+            probe_client = UnifiedLLMClient(
+                provider_id=payload.provider,
+                model=payload.model,
+                api_key=payload.custom_api_key,
+                base_url=payload.custom_base_url,
+            )
+            env_base_url = None if payload.custom_base_url else probe_client.base_url
+            env_api_key = probe_client.api_key
+            proj_path = _resolve_project_dir(payload.case_id, payload.project_dir)
+            project = _load_cached(proj_path)
+            order_params = payload.model_dump(include=set(ADCRequest.model_fields))
+        except HTTPException:
+            raise
+        except (ValueError, KeyError, FileNotFoundError) as exc:
+            msg = exc.args[0] if isinstance(exc, KeyError) and exc.args else str(exc)
+            safe_msg = _redact_sensitive_text(
+                msg,
+                extra_secrets=(payload.custom_api_key, env_api_key, env_base_url),
+                allow_urls=(payload.custom_base_url,),
+            )
+            raise HTTPException(status_code=400, detail=f"工作单规划参数错误: {safe_msg}") from exc
+
+        q: queue.Queue[tuple[str, Any] | None] = queue.Queue()
+
+        def _worker() -> None:
+            try:
+                res = plan_order_with_llm(
+                    project,
+                    order_params,
+                    provider=payload.provider,
+                    model=payload.model,
+                    api_key=payload.custom_api_key,
+                    base_url=payload.custom_base_url,
+                    goal_note=payload.goal_note,
+                    on_event=lambda evt: q.put(("tool_event", evt)),
+                )
+                q.put(("result", res))
             except Exception as exc:
                 safe_msg = _redact_sensitive_text(
                     str(exc),
