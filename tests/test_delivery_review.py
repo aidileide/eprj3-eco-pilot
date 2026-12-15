@@ -219,3 +219,38 @@ def test_capped_rename_examples_do_not_truncate_counts():
     r = compare_protel_pins(_board({"J1": [f"X{i}" for i in range(24)]}),
                             _netlist({f"Y{i}": [i+1] for i in range(24)}))
     assert len(r["renamed_nets"]) == 20 and r["renamed_nets_count"] == r["name_only_pins"] == 24
+
+
+@pytest.mark.parametrize("supply, state", [
+    ("1V8_AON", "PASS"), ("3.3V_AON", "PASS"), ("3V3_SW", "REVIEW"),
+    ("0V_AON", "HIGH"), ("3V3_ENABLE", "HIGH"), ("GND", "HIGH"),
+])
+def test_pullup_domain_and_evidence(supply, state):
+    board = _board({"R44": ["SCL", supply], "C44": [supply, "GND"], "U4": [supply]})
+    finding = _bus(board, state)
+    if state == "HIGH":
+        assert not finding.pullup_paths
+    else:
+        path, = finding.pullup_paths
+        assert (path.net, path.ref, path.rail, path.ohms) == ("SCL", "R44", supply, 4700)
+        assert path.needs_review == (state == "REVIEW")
+
+
+@pytest.mark.parametrize("dnp", ["C4", "U4", "R4"])
+def test_domain_requires_populated_parts(dnp):
+    board = _board({"R4": ["SDA", "1V8_AON"], "C4": ["1V8_AON", "GND"], "U4": ["1V8_AON"]})
+    next(c for c in board.sch_components if c.designator == dnp).not_fitted = True
+    finding = _bus(board, "HIGH" if dnp == "R4" else "REVIEW")
+    assert bool(finding.pullup_paths) == (dnp != "R4")
+
+
+def test_bad_record_reports_location_only(tmp_path):
+    from eprj3_eco_pilot.parser import parse_container_file
+
+    path = tmp_path / "sensor.esch2"
+    raw = b'\r\n{"type":"PART"}||{"name":"private"}{"type":"PART"}||{}|'
+    path.write_bytes(raw)
+    with pytest.raises(ValueError, match="sensor.esch2:2") as err:
+        parse_container_file(path)
+    assert "private" not in str(err.value)
+    assert path.read_bytes() == raw

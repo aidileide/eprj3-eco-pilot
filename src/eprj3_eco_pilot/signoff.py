@@ -371,6 +371,14 @@ class SignoffFixAction(BaseModel):
     source_rule: str = ""
 
 
+class PullupPath(BaseModel):
+    net: str
+    ref: str
+    rail: str
+    ohms: float
+    needs_review: bool
+
+
 class SignoffFinding(BaseModel):
     """单条投产前电路逻辑/供应链体检项结论。"""
 
@@ -382,6 +390,7 @@ class SignoffFinding(BaseModel):
     nets: list[str] = Field(default_factory=list)
     detail: str
     suggestion: str = ""
+    pullup_paths: list[PullupPath] = Field(default_factory=list)
     auto_fixes: list[SignoffFixAction] = Field(default_factory=list)
     estimated_savings_rmb: float = 0.0
 
@@ -669,6 +678,23 @@ _PULL_RAIL = re.compile(
 _HEADER = re.compile(r"排针|排母|插孔结构|连接器|接插件|\b(?:HEADER|CONNECTOR|HDR)\b", re.I)
 
 
+def _rail_has_support(
+    rail: str, components: dict[str, SchComponent],
+    net_refs: dict[str, set[str]], ref_nets: dict[str, set[str]],
+) -> bool:
+    """带域名的电源需同时有已装配芯片和接地电容佐证，仍不证明上电状态。"""
+    ic = bypass = False
+    for ref in net_refs.get(rail, ()):
+        part = components.get(ref)
+        if not part or part.not_fitted:
+            continue
+        if re.fullmatch(r"(?:U|IC)\d+[A-Z]?", ref, re.I):
+            ic = True
+        if _is_capacitor_comp(part) and len(ref_nets[ref]) == 2:
+            bypass |= any(_is_gnd_net(n) for n in ref_nets[ref] if n != rail)
+    return ic and bypass
+
+
 def _bus_review(
     project: ProjectModel, components: dict[str, SchComponent],
     net_refs: dict[str, set[str]], ref_nets: dict[str, set[str]],
@@ -679,10 +705,12 @@ def _bus_review(
         return None
     review, missing, evidence, valid = [], [], set(), set()
     reasons = []
+    paths = []
     for net in nets:
         refs = sorted(net_refs.get(net, ()))
         taps, headers, display = [], [], []
         other_rails = []
+        uncertain = []
         for ref in refs:
             c = components.get(ref)
             if not c or c.not_fitted:
@@ -702,13 +730,19 @@ def _bus_review(
                 continue
             far, = adjacent - {net}
             ohms = parse_resistance_ohms(c.value)
-            if _PULL_RAIL.fullmatch(far) and far.upper() not in ("0V", "0V0"):
+            base, _, domain = far.upper().rpartition("_")
+            qualified = domain in {"AON", "SW"} and bool(_PULL_RAIL.fullmatch(base))
+            supply = base if qualified else far.upper()
+            if _PULL_RAIL.fullmatch(supply) and not re.fullmatch(r"\+?0+(?:\.0+)?V0*", supply):
                 # 仅核对电阻接到候选电源，不推断 VDDIO 的具体电压。
-                voltage = _infer_net_voltage_v(far)
+                voltage = _infer_net_voltage_v(supply)
                 if voltage is not None and voltage <= 0:
                     continue
                 if ohms is not None and 800 <= ohms <= 15000:
-                    taps.append(ref)
+                    check = qualified and (domain == "SW" or not _rail_has_support(
+                        far, components, net_refs, ref_nets))
+                    paths.append(PullupPath(net=net, ref=ref, rail=far, ohms=ohms, needs_review=check))
+                    (uncertain if check else taps).append(ref)
                 else:
                     other_rails.append(ref)
         if display:
@@ -717,10 +751,12 @@ def _bus_review(
             reasons.append("同组信号还包含 CS 和 DC，可能是四线 SPI 显示接口。先核对屏幕引脚定义。")
         elif taps:
             valid.update(taps)
-        elif headers or other_rails or not refs:
+        elif headers or other_rails or uncertain or not refs:
             review.append(net)
-            evidence.update(headers + other_rails)
-            if headers:
+            evidence.update(headers + other_rails + uncertain)
+            if uncertain:
+                reasons.append("存在候选上拉支路。电源受控或旁证不足，请核对电源域和上电时序。")
+            elif headers:
                 reasons.append("信号接到连接器，板上未确认上拉。请核对外接模块原理图及其供电电压。")
             if other_rails:
                 reasons.append("找到接电源的支路，阻值缺失或超出 0.8–15 kΩ 初筛范围。")
@@ -734,18 +770,19 @@ def _bus_review(
         if missing:
             detail.append("、".join(missing) + " 未找到已装配且接到可识别电源的上拉电阻。")
         if review:
-            detail.append("、".join(review) + " 需要确认接口类型或板外连接。")
+            detail.append("、".join(review) + " 需要确认接口类型、供电或板外连接。")
             detail.extend(dict.fromkeys(reasons))
         return SignoffFinding(
             rule_id="SIGNOFF-04", category="数字通信总线",
             severity="HIGH" if missing else "REVIEW",
             title="I²C 候选网络缺少明确的板上上拉" if missing else "先确认接口类型和上拉位置",
             nets=missing + review, designators=sorted(evidence), detail="".join(detail),
+            pullup_paths=paths,
             suggestion="确认使用开漏 I²C 后，再按电压、总线电容和上升时间核算上拉阻值。",
         )
     return SignoffFinding(
         rule_id="SIGNOFF-04", severity="PASS", category="数字通信总线",
-        title="I²C 候选网络已识别板上上拉", designators=sorted(valid), nets=nets,
+        title="I²C 候选网络已识别板上上拉", designators=sorted(valid), nets=nets, pullup_paths=paths,
         detail=f"{len(nets)} 条候选网络均有接电源的电阻，阻值在 0.8–15 kΩ 初筛范围。仍需核对电压和上升时间。",
     )
 

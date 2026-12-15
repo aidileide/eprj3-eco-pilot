@@ -845,6 +845,14 @@
     }
   </style>
   <link rel="stylesheet" href="/studio/studio.css" />
+<style>
+.pullup-list {margin:12px 0 6px;font-size:12px}
+.pullup-path {display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin-top:6px}
+.pullup-path button {padding:4px 2px;color:inherit;font:11px Consolas,monospace;border:0;background:transparent;cursor:pointer}
+.pullup-path button:nth-child(2) {border:1px solid #91b2ac;border-radius:4px;padding:4px}
+.pullup-path button:hover,.pullup-path button:focus-visible {background:#d6f2ee;color:#11403d}
+.pullup-path small {color:#975a16}
+</style>
 </head>
 <body>
 <div class="shell">
@@ -2371,10 +2379,27 @@ function renderIssuesPane() {
     summaryHtml = `<div class="summary-box ok"><div class="summary-title">静态规则未检出风险 · ${so.health_score}/100</div><div class="summary-sub">当前规则未发现严重问题，请结合使用条件复核。</div></div>`;
   }
 
+  const pathsHtml = f => !(f.pullup_paths || []).length ? "" : `
+    <div class="pullup-list">
+      <strong>上拉路径</strong>
+      ${f.pullup_paths.map(p => `
+        <div class="pullup-path">
+          <button type="button" data-pill-net="${esc(p.net)}">${esc(p.net)}</button>
+          <button type="button" data-pill-des="${esc(p.ref)}">${esc(p.ref)} · ${Number(p.ohms)/1000} kΩ</button>
+          <button type="button" data-pill-net="${esc(p.rail)}">${esc(p.rail)}</button>
+          ${p.needs_review ? "<small>核对供电</small>" : ""}
+        </div>`).join("")}
+    </div>`;
   const actionable = (so.findings || []).filter((f) => f.severity !== "PASS" && !(f.rule_id === "SIGNOFF-10" && so.cost_optimizations?.length));
   const passed = (so.findings || []).filter((f) => f.severity === "PASS");
 
   let bodyHtml = summaryHtml;
+  if (/(?:^|[\\/])runs[\\/]review-samples[\\/]TraceveilV2$/i.test(S.customProjectDir || "")) {
+    bodyHtml += `<div class="summary-box warn" role="note">
+      <div class="summary-title">公开工程 · 分析副本</div>
+      <div class="summary-sub">原文件第 579 行缺少分隔符。副本补齐分隔符后，MCU 页仍有 3 个引用错误。仅供核对连接，不能作为投产依据。</div>
+    </div>`;
+  }
   // 方向 9：AI 深度电路语义审图（紧凑呈现或触发入口）
   if (S.aiReview) {
     const rev = S.aiReview;
@@ -2419,6 +2444,7 @@ function renderIssuesPane() {
             <div class="issue-desc">${title !== f.title ? esc(f.title.slice(title.length)) + " " : ""}${esc(f.detail)}</div>
             ${f.suggestion ? `<div class="issue-desc advice">${esc(f.suggestion)}</div>` : ""}
           </details>
+          ${pathsHtml(f)}
           ${pills ? `<div class="des-pills">${pills}</div>` : ""}
         </article>`;
     });
@@ -2480,7 +2506,7 @@ function renderIssuesPane() {
 
   if (passed.length) {
     bodyHtml += `<details class="pass-fold"><summary>已通过 ${passed.length} 项体检规则</summary>` +
-      passed.map((f) => `<div class="pass-row"><b>${esc(f.rule_id)} · ${esc(f.title)}</b><div style="color:var(--text-3)">${esc(f.detail)}</div></div>`).join("") +
+      passed.map((f) => `<div class="pass-row" ${f.pullup_paths?.length ? 'data-focus-des=""' : ""}><b>${esc(f.rule_id)} · ${esc(f.title)}</b><div style="color:var(--text-3)">${esc(f.detail)}</div>${pathsHtml(f)}</div>`).join("") +
       `</details>`;
   }
 
@@ -2891,8 +2917,8 @@ async function bootstrap() {
     // 仅允许固定的样例目录，URL 不接收本机路径。公开样例需另行放入 runs。
     const query = new URLSearchParams(location.search);
     const sample = query.get("sample");
-    if (sample === "h610" || sample === "x86") {
-      const folder = sample === "h610" ? "H610-eprj3" : "X86-PC-eprj3";
+    if (sample === "h610" || sample === "x86" || sample === "gps") {
+      const folder = sample === "gps" ? "TraceveilV2" : sample === "h610" ? "H610-eprj3" : "X86-PC-eprj3";
       const path = "runs/review-samples/" + folder;
       document.getElementById("picker-name").textContent = "正在读取 " + folder + "…";
       const before = S.projectEpoch;

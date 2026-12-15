@@ -114,10 +114,16 @@ def parse_container_file(path: Path) -> list[Eprj3Document]:
     documents: list[Eprj3Document] = []
     current_doc: Eprj3Document | None = None
 
-    for line in lines:
+    for line_no, line in enumerate(lines, 1):
         if not line:
             continue
-        record = parse_record_line(line)
+        try:
+            record = parse_record_line(line)
+        except ValueError as exc:
+            hint = "容器记录格式异常，请检查头部和正文分隔符"
+            if isinstance(exc, json.JSONDecodeError) and exc.msg == "Extra data":
+                hint = "JSON 后有多余内容，请检查相邻记录是否缺少换行或结束符"
+            raise ValueError(f"{path.name}:{line_no} {hint}") from None
         # 必须依据头 JSON 的 type 判断 DOCHEAD，不可依赖字符串前缀匹配
         if record.type == "DOCHEAD":
             current_doc = Eprj3Document(
